@@ -1,0 +1,92 @@
+"""Frames of a video: list, image, thumbnail, annotation."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+
+from fastapi import APIRouter
+from fastapi.responses import FileResponse
+
+from app.api.deps import FrameIndex, StateDep, VideoKey, WorkspaceDep
+from app.core import errors
+from app.repositories.labels import Annotation, Box
+from app.repositories.videos import frame_name
+from app.schemas.common import error_statuses
+from app.schemas.frames import (
+    AnnotationResponse,
+    BoxItem,
+    FrameItem,
+    FrameListResponse,
+    SaveAnnotationRequest,
+)
+
+router = APIRouter(prefix="/api/videos/{key}/frames", tags=["frames"])
+
+# The key contains a hash of the video and frame numbers are stable, so a URL always means the same picture
+_CACHE = {"Cache-Control": "private, max-age=31536000, immutable"}
+
+
+def _annotation(annotation: Annotation) -> AnnotationResponse:
+    return AnnotationResponse(
+        status=annotation.status,
+        version=annotation.version,
+        boxes=[BoxItem(**asdict(box)) for box in annotation.boxes],
+    )
+
+
+@router.get(
+    "",
+    response_model=FrameListResponse,
+    summary="List the frames of a video",
+    description="按时间顺序返回全部帧和标注状态（不分页）。",
+    responses=error_statuses(404, 503),
+)
+def list_frames(state: StateDep, workspace: WorkspaceDep, key: VideoKey) -> FrameListResponse:
+    frames = state.browse_videos.frames(workspace, key)
+    return FrameListResponse(frames=[FrameItem(**asdict(frame)) for frame in frames])
+
+
+@router.get("/{index}/image", response_class=FileResponse, summary="Full-size image", responses=error_statuses(404, 503))
+def frame_image(state: StateDep, workspace: WorkspaceDep, key: VideoKey, index: FrameIndex) -> FileResponse:
+    return FileResponse(state.videos.image_path(workspace, key, index), media_type="image/jpeg", headers=_CACHE)
+
+
+@router.get("/{index}/thumb", response_class=FileResponse, summary="Thumbnail", responses=error_statuses(404, 503))
+def frame_thumbnail(state: StateDep, workspace: WorkspaceDep, key: VideoKey, index: FrameIndex) -> FileResponse:
+    return FileResponse(state.videos.thumbnail_path(workspace, key, index), media_type="image/jpeg", headers=_CACHE)
+
+
+@router.get(
+    "/{index}/annotation",
+    response_model=AnnotationResponse,
+    summary="Read the boxes of a frame",
+    responses=error_statuses(404, 409, 503),
+)
+def read_annotation(state: StateDep, workspace: WorkspaceDep, key: VideoKey, index: FrameIndex) -> AnnotationResponse:
+    state.videos.image_path(workspace, key, index)  # FRAME_NOT_FOUND
+    return _annotation(state.labels.read(workspace, key, frame_name(key, index)))
+
+
+@router.put(
+    "/{index}/annotation",
+    response_model=AnnotationResponse,
+    summary="Replace the boxes of a frame",
+    description=(
+        "整体替换这一帧的标注，写成 labels/ 下的 YOLO txt。version 要用读到的那个；"
+        "文件在这之后被改过就返回 FRAME_CONFLICT（409），不会覆盖。"
+    ),
+    responses=error_statuses(404, 409, 503),
+)
+def save_annotation(
+    state: StateDep, workspace: WorkspaceDep, key: VideoKey, index: FrameIndex, body: SaveAnnotationRequest
+) -> AnnotationResponse:
+    with workspace.lock:  # neither the frame nor a class may disappear between the checks and the write
+        state.videos.image_path(workspace, key, index)  # FRAME_NOT_FOUND
+        class_count = len(state.classes.list(workspace))
+        if any(box.class_id >= class_count for box in body.boxes):
+            raise errors.validation_error("有标注框使用了不存在的类别，请刷新类别后重试")
+        saved = state.labels.write(
+            workspace, key, frame_name(key, index),
+            version=body.version, status=body.status, boxes=[Box(**box.model_dump()) for box in body.boxes],
+        )
+    return _annotation(saved)

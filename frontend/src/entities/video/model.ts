@@ -1,0 +1,87 @@
+import type { VideoItemWire, VideoListResponseWire, VideoResponseWire, VideoStatusWire } from '../../shared/api'
+import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../shared/lib'
+
+export type VideoStatus = VideoStatusWire
+
+export interface Video {
+  /** Also the folder name under images/ and labels/. */
+  key: string
+  name: string
+  sizeBytes: number
+  width: number
+  height: number
+  /** 0: the file does not say. */
+  fps: number
+  /** 0: the file does not say. */
+  durationSeconds: number
+  intervalSeconds: number
+  importedAt: string
+  status: VideoStatus
+  /** 0..1 of the extraction. */
+  progress: number
+  /** Frames the latest import added; null after the backend was restarted. */
+  added: number | null
+  error: string | null
+  warning: string | null
+  frameCount: number
+  doneCount: number
+  skippedCount: number
+  coverIndex: number | null
+}
+
+const STATUSES: readonly VideoStatus[] = ['queued', 'extracting', 'ready', 'failed', 'interrupted']
+
+export const VIDEO_STATUS_TEXT: Record<VideoStatus, string> = {
+  queued: '等待抽帧',
+  extracting: '正在抽帧',
+  ready: '抽帧完成',
+  failed: '抽帧失败',
+  interrupted: '抽帧中断',
+}
+
+export function toVideo(value: unknown): Video | null {
+  const body = untrusted<VideoItemWire>(value)
+  const key = asText(body?.key)
+  const status = asOneOf(body?.status, STATUSES)
+  if (!body || !key || !status) return null
+  return {
+    key,
+    name: asText(body.name) ?? key,
+    sizeBytes: asCount(body.size_bytes) ?? 0,
+    width: asCount(body.width) ?? 0,
+    height: asCount(body.height) ?? 0,
+    fps: asFiniteNumber(body.fps) ?? 0,
+    durationSeconds: asFiniteNumber(body.duration_seconds) ?? 0,
+    intervalSeconds: asFiniteNumber(body.interval_seconds) ?? 0,
+    importedAt: asText(body.imported_at) ?? '',
+    status,
+    progress: asFiniteNumber(body.progress) ?? 0,
+    added: asCount(body.added),
+    error: asText(body.error),
+    warning: asText(body.warning),
+    frameCount: asCount(body.frame_count) ?? 0,
+    doneCount: asCount(body.done_count) ?? 0,
+    skippedCount: asCount(body.skipped_count) ?? 0,
+    coverIndex: asCount(body.cover_index),
+  }
+}
+
+export function toVideoList(value: unknown): Video[] | null {
+  const body = untrusted<VideoListResponseWire>(value)
+  if (!Array.isArray(body?.videos)) return null
+  return body.videos.flatMap(entry => toVideo(entry) ?? [])
+}
+
+export function toVideoDetail(value: unknown): Video | null {
+  return toVideo(untrusted<VideoResponseWire>(value)?.video)
+}
+
+/** Frames are still being added. */
+export function isExtracting(video: Pick<Video, 'status'>): boolean {
+  return video.status === 'queued' || video.status === 'extracting'
+}
+
+/** How many frames a video of this length gives; the backend counts the same way. */
+export function expectedFrames(durationSeconds: number, intervalSeconds: number): number {
+  return Math.ceil(durationSeconds / intervalSeconds - 1e-6)
+}

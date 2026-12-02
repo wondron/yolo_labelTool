@@ -1,0 +1,66 @@
+import type { Box, FrameStatus } from '../../entities/frame'
+
+/** A box on the canvas. The id exists only in the browser; label files have none. */
+export interface EditorBox extends Box {
+  readonly id: string
+}
+
+/** What a frame's annotation looks like at one moment. */
+export interface Snapshot {
+  readonly status: FrameStatus
+  readonly boxes: readonly EditorBox[]
+}
+
+let lastBoxId = 0
+export function editorBox(box: Box): EditorBox {
+  return { ...box, id: `box-${++lastBoxId}` }
+}
+
+/** The state after the boxes were edited by hand: with boxes it is annotated, without any it is not. */
+export function withBoxes(boxes: readonly EditorBox[]): Snapshot {
+  return { status: boxes.length > 0 ? 'done' : 'pending', boxes }
+}
+
+/** Skip a frame, or take it back. The boxes are kept either way. */
+export function toggleSkipped({ status, boxes }: Snapshot): Snapshot {
+  return status === 'skipped' ? withBoxes(boxes) : { status: 'skipped', boxes }
+}
+
+/** Add the boxes of another frame, leaving out those already there; the same snapshot when nothing is new. */
+export function addBoxes(current: Snapshot, boxes: readonly Box[]): Snapshot {
+  const same = (a: Box, b: Box) => a.classId === b.classId
+    && a.x1 === b.x1 && a.y1 === b.y1 && a.x2 === b.x2 && a.y2 === b.y2
+  const added = boxes.filter(box => !current.boxes.some(existing => same(existing, box)))
+  return added.length > 0 ? withBoxes([...current.boxes, ...added.map(editorBox)]) : current
+}
+
+// -- undo / redo ------------------------------------------------------------------------------
+
+export interface History {
+  readonly past: readonly Snapshot[]
+  readonly present: Snapshot
+  readonly future: readonly Snapshot[]
+}
+
+const MAX_UNDO = 100
+
+export function startHistory(present: Snapshot): History {
+  return { past: [], present, future: [] }
+}
+
+export function record(history: History, next: Snapshot): History {
+  if (next === history.present) return history
+  return { past: [...history.past, history.present].slice(-MAX_UNDO), present: next, future: [] }
+}
+
+export function undo(history: History): History {
+  const previous = history.past.at(-1)
+  if (!previous) return history
+  return { past: history.past.slice(0, -1), present: previous, future: [history.present, ...history.future] }
+}
+
+export function redo(history: History): History {
+  const [next, ...future] = history.future
+  if (!next) return history
+  return { past: [...history.past, history.present], present: next, future }
+}

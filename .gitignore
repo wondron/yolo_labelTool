@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+
+# 默认保存位置（视频帧、标注、数据集）和日志、页面上选过的保存位置
+backend/data/
+backend/output/
+
+frontend/node_modules/
+frontend/dist/

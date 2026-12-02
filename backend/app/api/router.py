@@ -1,0 +1,29 @@
+from __future__ import annotations
+
+from fastapi import APIRouter
+from fastapi.responses import RedirectResponse
+
+from app.api.v1.classes import router as classes_router
+from app.api.v1.dataset import router as dataset_router
+from app.api.v1.frames import router as frames_router
+from app.api.v1.health import router as health_router
+from app.api.v1.videos import router as videos_router
+from app.api.v1.workspace import router as workspace_router
+from app.schemas.common import ERROR_RESPONSES
+
+router = APIRouter()
+
+for sub_router in (
+    health_router,
+    workspace_router,
+    classes_router,
+    videos_router,
+    frames_router,
+    dataset_router,
+):
+    router.include_router(sub_router, responses=ERROR_RESPONSES)
+
+
+@router.get("/", include_in_schema=False)
+async def root() -> RedirectResponse:
+    return RedirectResponse(url="/docs")

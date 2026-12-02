@@ -1,0 +1,136 @@
+import { useCallback, useEffect, useState } from 'react'
+import {
+  CircleHelp, Clapperboard, FolderCog, FolderOpen, Menu, PackageCheck, PanelLeftClose, PanelLeftOpen, RefreshCw, SquareDashedMousePointer, Tags, UploadCloud,
+} from 'lucide-react'
+import { Dialog } from './components/Dialog'
+import { MessageBanner } from './components/MessageBanner'
+import { AnnotatePanel, type FramePlace } from './features/annotate'
+import { ClassConfigPanel } from './features/class-config'
+import { DatasetPanel } from './features/dataset-build'
+import { SaveLocationDialog } from './features/save-location'
+import { VideoImportPanel, useUploadQueue } from './features/video-import'
+import { VideoLibraryPanel } from './features/video-library'
+import { useWorkbench } from './features/workbench'
+
+type View = 'annotate' | 'import' | 'videos' | 'classes' | 'dataset'
+
+const NAVIGATION = [
+  { key: 'annotate' as const, name: '标注工作台', icon: SquareDashedMousePointer, description: '逐帧画框，自动保存' },
+  { key: 'import' as const, name: '视频导入', icon: UploadCloud, description: '多选视频，自动抽帧' },
+  { key: 'videos' as const, name: '视频数据', icon: Clapperboard, description: '标注进度与删除' },
+  { key: 'classes' as const, name: '类别配置', icon: Tags, description: '要识别的目标' },
+  { key: 'dataset' as const, name: '生成数据集', icon: PackageCheck, description: '划分训练集与验证集，用于 YOLO26' },
+]
+
+const SHORTCUTS: readonly { keys: readonly string[]; action: string }[] = [
+  { keys: ['拖动'], action: '画框；在选中的框里拖动是移动，拖边角是改大小' },
+  { keys: ['Shift', '拖动'], action: '在选中的框里面再画一个框' },
+  { keys: ['1', '…', '9'], action: '选择类别；选中框时改它的类别' },
+  { keys: ['D', '→'], action: '下一帧' },
+  { keys: ['A', '←'], action: '上一帧' },
+  { keys: ['C'], action: '复制上一帧的框' },
+  { keys: ['N'], action: '画面里没有目标（负样本），并到下一帧' },
+  { keys: ['X'], action: '跳过这一帧，不放进数据集' },
+  { keys: ['Delete'], action: '删除选中的框' },
+  { keys: ['Ctrl', 'Z'], action: '撤销；Ctrl+Y 重做' },
+  { keys: ['滚轮'], action: '缩放；按住空格或中键拖动画面，F 适应窗口' },
+]
+
+function readAddress(): { view: View; place: FramePlace } {
+  const params = new URLSearchParams(window.location.search)
+  const view = NAVIGATION.find(entry => entry.key === params.get('view'))?.key ?? 'annotate'
+  const frame = params.get('frame') ?? ''
+  return { view, place: { videoKey: params.get('video'), index: /^\d+$/.test(frame) ? Number(frame) : null } }
+}
+
+export default function App() {
+  const { connection, workspace, problem, classes, videos, reconnect, refreshVideos, adoptWorkspace } = useWorkbench()
+  const [{ view, place }, setAddress] = useState(readAddress)
+  const [mobileNav, setMobileNav] = useState(false)
+  const [navCollapsed, setNavCollapsed] = useState(false)
+  const [locationOpen, setLocationOpen] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [interval, setInterval] = useState<string | null>(null)
+  const queue = useUploadQueue(() => void refreshVideos())
+
+  // A reload comes back to the same page and frame
+  useEffect(() => {
+    const params = new URLSearchParams()
+    if (view !== 'annotate') params.set('view', view)
+    if (place.videoKey) params.set('video', place.videoKey)
+    if (place.index !== null) params.set('frame', String(place.index))
+    const search = params.toString()
+    window.history.replaceState(null, '', `${window.location.pathname}${search ? `?${search}` : ''}`)
+  }, [view, place])
+
+  const setPlace = useCallback((next: FramePlace) => setAddress(current => ({ ...current, place: next })), [])
+
+  function navigate(next: View) {
+    setAddress(current => ({ ...current, view: next }))
+    setMobileNav(false)
+    void refreshVideos() // the counts of what was just annotated
+  }
+
+  function annotate(videoKey?: string) {
+    if (videoKey !== undefined && videoKey !== place.videoKey) setPlace({ videoKey, index: null })
+    navigate('annotate')
+  }
+
+  const page = NAVIGATION.find(entry => entry.key === view)!
+  const usable = connection === 'online' && workspace?.available === true
+  const badges: Partial<Record<View, number>> = { videos: videos.length, classes: classes.length }
+  const locationName = workspace?.path.split(/[\\/]/).filter(Boolean).at(-1) ?? '—'
+
+  return <div className={`app-shell ${navCollapsed ? 'nav-collapsed' : ''}`}>
+    {mobileNav && <button type="button" className="sidebar-scrim" aria-label="关闭导航" onClick={() => setMobileNav(false)} />}
+    <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
+      <div className="sidebar-heading"><span>导航</span><button type="button" className="icon-button collapse-navigation" aria-label={navCollapsed ? '展开侧栏' : '收起侧栏'} title={navCollapsed ? '展开侧栏' : '收起侧栏'} aria-expanded={!navCollapsed} onClick={() => setNavCollapsed(value => !value)}>{navCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}</button></div>
+      <nav aria-label="主导航"><span className="nav-group-label">标注</span>
+        {NAVIGATION.map(({ key, icon: Icon, name }, position) => <div key={key}>
+          {position === 1 && <span className="nav-group-label nav-group-second">数据管理</span>}
+          <button type="button" className={`nav-item ${view === key ? 'active' : ''}`} onClick={() => navigate(key)} aria-label={name} title={name} aria-current={view === key ? 'page' : undefined}>
+            <span className="nav-icon"><Icon size={16} strokeWidth={1.6} /></span><span className="nav-label">{name}</span>{badges[key] ? <small>{badges[key]}</small> : null}
+          </button>
+        </div>)}
+      </nav>
+      <div className="sidebar-bottom">
+        <button type="button" className="sidebar-connection" title="重新检查连接" onClick={reconnect}><span className={`status-dot ${connection}`} /><span>{connection === 'online' ? '标注服务已连接' : connection === 'checking' ? '正在连接…' : '标注服务未连接'}</span><RefreshCw size={14} /></button>
+        <button type="button" className="sidebar-footer" disabled={!workspace || queue.running} title={queue.running ? '正在上传，完成后才能更换保存位置' : workspace ? `保存位置：${workspace.path}` : undefined} onClick={() => setLocationOpen(true)}><span className="avatar"><FolderOpen size={16} /></span><span>保存位置<small>{locationName}</small></span></button>
+      </div>
+    </aside>
+
+    <div className="main-shell">
+      <header className="topbar">
+        <div className="topbar-left">
+          <button type="button" className="icon-button mobile-menu" aria-label="展开导航" onClick={() => setMobileNav(true)}><Menu size={20} /></button>
+          <div className="topbar-title"><h1>{page.name}</h1><span>YOLO26 视频标注 / {page.description}</span></div>
+        </div>
+        <div className="topbar-actions">
+          <button type="button" className="icon-button" title="快捷键" aria-label="快捷键" onClick={() => setHelpOpen(true)}><CircleHelp size={17} /></button>
+          <button type="button" className="icon-button" title="保存位置" aria-label="保存位置" disabled={!workspace || queue.running} onClick={() => setLocationOpen(true)}><FolderCog size={17} /></button>
+        </div>
+      </header>
+      <main className={view === 'annotate' ? 'annotate-page' : 'management-page'}>
+        {connection === 'offline' && <MessageBanner kind="error">无法连接标注服务，请在 backend 目录运行 <code>python main.py</code>。会自动重试，已画的框不会丢。</MessageBanner>}
+        {workspace?.problem && <MessageBanner kind="error">{workspace.problem} <button type="button" className="mg-text-button" onClick={() => setLocationOpen(true)}>换一个保存位置</button></MessageBanner>}
+        {problem && <MessageBanner kind="error">{problem} <button type="button" className="mg-text-button" onClick={reconnect}>重试</button></MessageBanner>}
+        {/* Stays mounted: switching pages must not lose the frame, the zoom or a change being saved */}
+        {workspace?.available && <div className="an-view" hidden={view !== 'annotate'}>
+          <AnnotatePanel key={workspace.path} visible={view === 'annotate'} place={place} onPlace={setPlace} onImport={() => navigate('import')} />
+        </div>}
+        {usable && view === 'import' && <VideoImportPanel queue={queue} interval={interval ?? String(workspace.limits.defaultIntervalSeconds)} onIntervalChange={setInterval} workspace={workspace} onAnnotate={annotate} />}
+        {usable && view === 'videos' && <VideoLibraryPanel onAnnotate={annotate} onImport={() => navigate('import')} />}
+        {usable && view === 'classes' && <ClassConfigPanel />}
+        {usable && view === 'dataset' && <DatasetPanel key={workspace.path} onAnnotate={() => annotate()} />}
+      </main>
+    </div>
+
+    {locationOpen && workspace && <SaveLocationDialog workspace={workspace} onClose={() => setLocationOpen(false)}
+      onChosen={next => { adoptWorkspace(next); setPlace({ videoKey: null, index: null }) }} />}
+    {helpOpen && <Dialog title="标注快捷键" onClose={() => setHelpOpen(false)}>
+      <div className="dialog-content"><dl className="shortcuts">{SHORTCUTS.map(({ keys, action }) => <div key={action} style={{ display: 'contents' }}>
+        <dt>{keys.map(key => key === '…' ? key : <kbd key={key}>{key}</kbd>)}</dt><dd>{action}</dd>
+      </div>)}</dl></div>
+    </Dialog>}
+  </div>
+}

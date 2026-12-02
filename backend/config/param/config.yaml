@@ -1,0 +1,19 @@
+# 生效配置。改完需要重启后端。
+
+STORAGE_CONFIG:
+  # 默认保存位置：抽出的帧、标注、数据集清单都写在这个目录里（没有数据库）。
+  # 相对路径从 backend/ 算起，也可以写绝对路径，如 D:/datasets/kitchen。
+  # 在页面上改过保存位置后，以页面上选的为准（记在 backend/output/save_dir.txt，删掉它就恢复这里的值）
+  save_dir: data
+
+VIDEO_CONFIG:
+  # 允许上传的扩展名；真正能不能用，以上传后能否解码为准
+  extensions: [mp4, mov, m4v, avi, mkv, webm, flv, wmv, mpg, mpeg, ts]
+  # 单个视频的大小上限（GB）
+  max_video_gb: 10
+  # 抽帧间隔的默认值（秒），上传时可以改
+  default_interval_seconds: 1.0
+  # 单个视频最多抽多少帧；超过就报错，请调大间隔，不会悄悄截断
+  max_frames_per_video: 5000
+  # 抽出的图片的 JPEG 质量
+  jpeg_quality: 95

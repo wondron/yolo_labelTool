@@ -1,0 +1,9 @@
+# Python 3.11+。下限是实际测试过的版本
+fastapi>=0.165,<1
+uvicorn>=0.54,<1
+opencv-python-headless>=4.10,<5   # 视频解码（自带 FFmpeg）、抽帧、缩略图
+numpy>=1.26,<3
+pyyaml>=6.0
+
+# 只有跑测试才需要
+httpx2>=2.14,<3

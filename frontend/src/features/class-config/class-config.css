@@ -1,0 +1,6 @@
+.cc-table th:first-child, .cc-table td:first-child { width: 76px; }
+.cc-table th:last-child, .cc-table td:last-child { width: 110px; }
+.cc-name { display: inline-flex; align-items: center; gap: 9px; }
+.cc-actions { display: flex; gap: 6px; }
+.cc-rename { display: flex; align-items: center; gap: 4px; max-width: 360px; }
+.cc-rename input { flex: 1; min-width: 0; height: 30px; padding: 0 9px; border: 1px solid #9ab4dc; border-radius: 8px; background: #fff; font-size: 14px; }

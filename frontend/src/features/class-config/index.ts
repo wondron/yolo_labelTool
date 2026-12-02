@@ -1,0 +1,1 @@
+export { ClassConfigPanel } from './ClassConfigPanel'

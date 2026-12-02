@@ -1,0 +1,53 @@
+import { describe, expect, it } from 'vitest'
+import { addBoxes, editorBox, record, redo, startHistory, toggleSkipped, undo, withBoxes, type Snapshot } from './editor'
+
+const box = { classId: 1, x1: 0.1, y1: 0.1, x2: 0.2, y2: 0.2 }
+
+describe('frame state', () => {
+  it('follows the boxes', () => {
+    expect(withBoxes([editorBox(box)]).status).toBe('done')
+    expect(withBoxes([]).status).toBe('pending')
+  })
+
+  it('skipping keeps the boxes, and un-skipping brings the state back', () => {
+    const done = withBoxes([editorBox(box)])
+    const skipped = toggleSkipped(done)
+    expect(skipped).toEqual({ status: 'skipped', boxes: done.boxes })
+    expect(toggleSkipped(skipped)).toEqual(done)
+    expect(toggleSkipped({ status: 'skipped', boxes: [] }).status).toBe('pending')
+  })
+
+  it('copies boxes from another frame once', () => {
+    const empty: Snapshot = { status: 'pending', boxes: [] }
+    const copied = addBoxes(empty, [box, { ...box, classId: 2 }])
+    expect(copied.status).toBe('done')
+    expect(copied.boxes.map(entry => entry.classId)).toEqual([1, 2])
+    expect(new Set(copied.boxes.map(entry => entry.id)).size).toBe(2)
+    expect(addBoxes(copied, [box])).toBe(copied)
+  })
+})
+
+describe('history', () => {
+  const [a, b, c] = [1, 2, 3].map(classId => withBoxes([editorBox({ ...box, classId })]))
+
+  it('undoes and redoes', () => {
+    let history = record(record(startHistory(a), b), c)
+    history = undo(history)
+    expect(history.present).toBe(b)
+    history = undo(undo(history))
+    expect(history.present).toBe(a)
+    history = redo(redo(redo(history)))
+    expect(history.present).toBe(c)
+  })
+
+  it('a new change drops what was undone', () => {
+    const history = record(undo(record(startHistory(a), b)), c)
+    expect(redo(history)).toBe(history)
+    expect(undo(history).present).toBe(a)
+  })
+
+  it('an unchanged snapshot is not a step', () => {
+    const history = startHistory(a)
+    expect(record(history, a)).toBe(history)
+  })
+})
