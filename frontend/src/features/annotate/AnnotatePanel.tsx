@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  ArrowLeft, ArrowRight, Ban, Check, Copy, Film, LoaderCircle, Redo2, SquareDashed, Trash2, TriangleAlert, Undo2,
+  ArrowLeft, ArrowRight, Ban, Check, CheckCheck, Copy, Film, LoaderCircle, Redo2, SquareDashed, Trash2, TriangleAlert, Undo2,
 } from 'lucide-react'
 import { MessageBanner } from '../../components/MessageBanner'
+import { isLabelling } from '../../entities/auto-label'
 import { classColor, className, type LabelClass } from '../../entities/label-class'
-import { frameImageUrl, getAnnotation } from '../../entities/frame'
+import { frameImageUrl, getAnnotation, isOpen, type FrameStatus } from '../../entities/frame'
 import { isExtracting } from '../../entities/video'
 import { errorMessage } from '../../shared/api'
 import { formatDuration } from '../../shared/lib'
@@ -13,7 +14,7 @@ import { useWorkbench } from '../workbench'
 import { BoxCanvas, type BoxCanvasHandle } from './BoxCanvas'
 import { ClassPicker } from './ClassPicker'
 import { FrameList, matches, type FrameFilter } from './FrameList'
-import { addBoxes, toggleSkipped, withBoxes, type Snapshot } from './editor'
+import { addBoxes, confirmSuggestion, toggleSkipped, withBoxes, type Snapshot } from './editor'
 import type { SaveState } from './saver'
 import { useAnnotationSession } from './useAnnotationSession'
 import { useFrames } from './useFrames'
@@ -26,30 +27,37 @@ export interface FramePlace {
   index: number | null
 }
 
+const STATUS_HINT: Partial<Record<FrameStatus, string>> = {
+  suggested: '模型标的，等你确认：都对就按 S；有错直接改，改完就算已标注',
+  skipped: '这一帧已跳过，不会进入数据集',
+}
+
 const SAVE_TEXT: Record<SaveState['kind'], string> = {
   saved: '已保存', unsaved: '待保存…', saving: '正在保存…', failed: '保存失败',
 }
 
-/** 无目标 and 跳过 move on to the next frame, so a double press would also mark that one, unseen. */
+/** 确认, 无目标 and 跳过 move on to the next frame, so a double press would also decide that one, unseen. */
 const MIN_LOOK_MS = 250
 
 function isTyping(target: EventTarget | null): boolean {
   return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement
 }
 
-export function AnnotatePanel({ visible, place, onPlace, onImport }: {
+export function AnnotatePanel({ visible, place, filter, onPlace, onFilter, onImport }: {
   /** The panel stays mounted on the other pages, but must not react to their keys. */
   visible: boolean
   place: FramePlace
+  /** Which frames the list shows and 上一帧 / 下一帧 stop at. */
+  filter: FrameFilter
   onPlace: (place: FramePlace) => void
+  onFilter: (filter: FrameFilter) => void
   onImport: () => void
 }) {
-  const { videos, classes, loaded, setClasses } = useWorkbench()
+  const { videos, classes, autoLabel, loaded, countFrame, setClasses } = useWorkbench()
   const usable = videos.filter(video => video.frameCount > 0)
   const video = usable.find(entry => entry.key === place.videoKey) ?? usable[0] ?? null
   const key = video?.key ?? null
-  const { frames, error: framesError, retry: retryFrames, update: updateFrame } = useFrames(key, video?.frameCount ?? 0)
-  const [filter, setFilter] = useState<FrameFilter>('all')
+  const { frames, error: framesError, retry: retryFrames, update: updateFrame } = useFrames(key, video?.frameCount ?? 0, video?.suggestedCount ?? 0)
   const [chosenClass, setChosenClass] = useState<number | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -61,13 +69,16 @@ export function AnnotatePanel({ visible, place, onPlace, onImport }: {
   /** C pressed right after moving on, before the annotation of this frame arrived. */
   const copyWhenLoaded = useRef<FramePlace | null>(null)
 
-  // Where to start when no frame is given, or it does not exist: the first one still to annotate
+  // Where to start when no frame is given, or it does not exist: the first one still to annotate or confirm
   const wanted = place.videoKey === key ? place.index : null
   const frame = frames?.find(entry => entry.index === wanted)
-    ?? frames?.find(entry => entry.status === 'pending') ?? frames?.[0] ?? null
+    ?? frames?.find(entry => isOpen(entry) && matches(entry, filter)) ?? frames?.find(isOpen) ?? frames?.[0] ?? null
   const index = frame?.index ?? null
 
-  const session = useAnnotationSession(key, index, updateFrame)
+  const session = useAnnotationSession(key, index, (savedKey, savedIndex, now, before) => {
+    updateFrame(savedKey, savedIndex, now)
+    countFrame(savedKey, before.status, now.status)
+  })
   const { snapshot, saveState } = session
   const boxes = snapshot?.boxes ?? []
   const selected = boxes.find(box => box.id === selectedId) ?? null
@@ -84,9 +95,20 @@ export function AnnotatePanel({ visible, place, onPlace, onImport }: {
     return () => window.clearTimeout(timer)
   }, [notice])
 
+  // A model labelled the open frame, or its suggestion was cleared: show that, unless the user is working on it
+  const { flush, reload, canUndo, canRedo } = session
+  const listedStatus = frame?.status
+  const showListed = useRef(() => {})
+  useEffect(() => {
+    showListed.current = () => {
+      const untouched = snapshot !== null && !canUndo && !canRedo && saveState.kind === 'saved' && !canvas.current?.isDragging()
+      if (untouched && listedStatus !== snapshot.status) reload()
+    }
+  })
+  useEffect(() => showListed.current(), [listedStatus])
+
   // -- moving between frames ------------------------------------------------------------------
 
-  const { flush } = session
   /** Saves first; when that fails the page stays on the frame and shows why. */
   const open = useCallback(async (next: FramePlace) => {
     if (movingTo.current) return
@@ -142,7 +164,7 @@ export function AnnotatePanel({ visible, place, onPlace, onImport }: {
 
   function finish(next: Snapshot) {
     session.apply(next)
-    if (following) openFrame(following.index)
+    goNext()
   }
 
   /** The user has had the chance to see this frame, and is not on the way to another one. */
@@ -151,9 +173,14 @@ export function AnnotatePanel({ visible, place, onPlace, onImport }: {
     return !movingTo.current && videoKey === key && shownIndex === index && performance.now() - since >= MIN_LOOK_MS
   }
 
+  function confirm() {
+    if (snapshot?.status === 'suggested' && wasSeen()) finish(confirmSuggestion(snapshot))
+  }
+
   function markEmpty() {
     if (!snapshot || !wasSeen()) return
-    if (boxes.length > 0) setNotice('这一帧有标注框。确实没有目标的话，先删除框再标记')
+    // Suggested boxes are not the user's work: they may go without asking
+    if (boxes.length > 0 && snapshot.status !== 'suggested') setNotice('这一帧有标注框。确实没有目标的话，先删除框再标记')
     else finish({ status: 'done', boxes: [] })
   }
 
@@ -209,6 +236,7 @@ export function AnnotatePanel({ visible, place, onPlace, onImport }: {
     else if (name === 'escape') setSelectedId(null)
     else if (event.repeat) return // held down, the keys below would run through the video
     else if (name === 'c') run(() => void copyPrevious())
+    else if (name === 's') run(confirm)
     else if (name === 'n') run(markEmpty)
     else if (name === 'x') run(skip)
     else if (name === 'f') run(() => canvas.current?.fit())
@@ -236,8 +264,10 @@ export function AnnotatePanel({ visible, place, onPlace, onImport }: {
     </section>
   }
   const done = frames?.filter(entry => entry.status === 'done').length ?? video.doneCount
+  const suggested = frames?.filter(entry => entry.status === 'suggested').length ?? video.suggestedCount
   const skipped = frames?.filter(entry => entry.status === 'skipped').length ?? video.skippedCount
   const total = frames?.length ?? video.frameCount
+  const atWork = isExtracting(video) ? '，还在抽帧' : isLabelling(autoLabel?.job) && autoLabel!.job!.videoKeys.includes(video.key) ? '，正在自动标注' : ''
 
   return <div className="an-layout">
     <section className="mg-panel an-side" aria-label="视频与帧">
@@ -246,10 +276,10 @@ export function AnnotatePanel({ visible, place, onPlace, onImport }: {
           {usable.map(entry => <option key={entry.key} value={entry.key}>{entry.name}</option>)}
         </select>
         <progress className="mg-progress" aria-label="标注进度" value={done + skipped} max={Math.max(total, 1)} />
-        <small>已标注 {done}{skipped > 0 && ` · 跳过 ${skipped}`} · 共 {total} 帧{isExtracting(video) && '，还在抽帧'}</small>
+        <small>已标注 {done}{suggested > 0 && ` · 待确认 ${suggested}`}{skipped > 0 && ` · 跳过 ${skipped}`} · 共 {total} 帧{atWork}</small>
       </div>
       {framesError && !frames && <div className="an-note" role="alert">{framesError}<button type="button" className="mg-text-button" onClick={retryFrames}>重试</button></div>}
-      {frames && <FrameList videoKey={video.key} frames={frames} currentIndex={index} filter={filter} onFilter={setFilter} onOpen={openFrame} />}
+      {frames && <FrameList videoKey={video.key} frames={frames} currentIndex={index} filter={filter} onFilter={onFilter} onOpen={openFrame} />}
     </section>
 
     <section className="mg-panel an-main" aria-label="标注">
@@ -264,6 +294,7 @@ export function AnnotatePanel({ visible, place, onPlace, onImport }: {
         <button type="button" className="mg-btn mg-secondary mg-small" title="把上一帧的框复制过来（C）" disabled={!snapshot} onClick={() => void copyPrevious()}><Copy size={14} />复制上一帧</button>
         <button type="button" className="mg-btn mg-secondary mg-small" title="画面里没有要标的目标，作为负样本（N）" disabled={!snapshot} onClick={markEmpty}><SquareDashed size={14} />无目标</button>
         <button type="button" className="mg-btn mg-secondary mg-small" title="不放进数据集，如模糊的画面（X）" disabled={!snapshot} onClick={skip}><Ban size={14} />{snapshot?.status === 'skipped' ? '取消跳过' : '跳过'}</button>
+        {snapshot?.status === 'suggested' && <button type="button" className="mg-btn mg-primary mg-small" title="模型标的框都对，确认并到下一帧（S）" onClick={confirm}><CheckCheck size={14} />确认</button>}
         <span className={`an-save is-${saveState.kind}`} role="status">
           {saveState.kind === 'saved' ? <Check size={13} /> : saveState.kind === 'failed' ? <TriangleAlert size={13} /> : <LoaderCircle size={13} className="spin" />}
           {SAVE_TEXT[saveState.kind]}
@@ -275,13 +306,14 @@ export function AnnotatePanel({ visible, place, onPlace, onImport }: {
       </MessageBanner>}
       {session.loadError && <MessageBanner kind="error">{session.loadError} <button type="button" className="mg-text-button" onClick={session.reload}>重试</button></MessageBanner>}
       {index !== null && <BoxCanvas
-        ref={canvas} imageUrl={frameImageUrl(video.key, index)} boxes={boxes} classes={classes} selectedId={selectedId}
+        ref={canvas} imageUrl={frameImageUrl(video.key, index)} boxes={boxes} suggested={snapshot?.status === 'suggested'}
+        classes={classes} selectedId={selectedId}
         activeClassId={activeClassId} disabled={!snapshot} onSelect={setSelectedId}
         onChange={(next, id) => { session.apply(withBoxes(next)); setSelectedId(id) }}
         onClassMissing={() => setNotice('先在右侧添加类别，再画框')}
         onShown={() => { shown.current = { videoKey: video.key, index, since: performance.now() } }}
       />}
-      <p className="an-notice" role="status">{notice ?? (snapshot?.status === 'skipped' ? '这一帧已跳过，不会进入数据集' : null)}</p>
+      <p className="an-notice" role="status">{notice ?? (snapshot ? STATUS_HINT[snapshot.status] : null)}</p>
     </section>
 
     <section className="mg-panel an-side" aria-label="类别与标注框">

@@ -95,7 +95,7 @@ class LabelTextTest(unittest.TestCase):
         self.assertLessEqual(parsed.x2, 1.0)
 
     def test_frame_status_values_are_the_wire_values(self):
-        self.assertEqual([status.value for status in FrameStatus], ["pending", "done", "skipped"])
+        self.assertEqual([status.value for status in FrameStatus], ["pending", "suggested", "done", "skipped"])
 
 
 class ClassesTest(AppCase):

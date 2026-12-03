@@ -28,6 +28,10 @@ CORS_ORIGINS = ("http://localhost:5174", "http://127.0.0.1:5174")
 INTERVAL_MIN_SECONDS = 0.01
 INTERVAL_MAX_SECONDS = 3600.0
 
+# 自动标注的置信度阈值的允许范围：配置和接口共用
+CONFIDENCE_MIN = 0.01
+CONFIDENCE_MAX = 0.99
+
 # 列表缩略图的长边（像素）和 JPEG 质量
 THUMB_LONG_SIDE = 320
 THUMB_JPEG_QUALITY = 80

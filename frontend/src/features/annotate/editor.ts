@@ -21,9 +21,18 @@ export function withBoxes(boxes: readonly EditorBox[]): Snapshot {
   return { status: boxes.length > 0 ? 'done' : 'pending', boxes }
 }
 
-/** Skip a frame, or take it back. The boxes are kept either way. */
+/** Accept the boxes a model suggests as they are; the same snapshot when there is nothing to confirm. */
+export function confirmSuggestion(current: Snapshot): Snapshot {
+  return current.status === 'suggested' ? withBoxes(current.boxes) : current
+}
+
+/**
+ * Skip a frame, or take it back. Boxes drawn by hand are kept either way; suggested ones are dropped,
+ * or taking it back would confirm them.
+ */
 export function toggleSkipped({ status, boxes }: Snapshot): Snapshot {
-  return status === 'skipped' ? withBoxes(boxes) : { status: 'skipped', boxes }
+  if (status === 'skipped') return withBoxes(boxes)
+  return { status: 'skipped', boxes: status === 'suggested' ? [] : boxes }
 }
 
 /** Add the boxes of another frame, leaving out those already there; the same snapshot when nothing is new. */

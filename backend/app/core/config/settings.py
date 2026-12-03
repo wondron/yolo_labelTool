@@ -15,6 +15,8 @@ import yaml
 
 from app.core.config.constant import (
     BACKEND_DIR,
+    CONFIDENCE_MAX,
+    CONFIDENCE_MIN,
     CORS_ORIGINS,
     DEFAULT_HOST,
     DEFAULT_PORT,
@@ -57,6 +59,15 @@ class VideoSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class AutoLabelSettings:
+    # 默认用的 YOLO26 模型；页面上可以换别的
+    model_path: Path = BACKEND_DIR / "config" / "model" / "yolo26.onnx"
+    confidence: float = 0.25
+    use_gpu: bool = True
+    device_id: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class LoggingSettings:
     log_dir: Path = OUTPUT_DIR / "logs"
     save_to_file: bool = True
@@ -68,6 +79,7 @@ class Settings:
     cors: CorsSettings = field(default_factory=CorsSettings)
     storage: StorageSettings = field(default_factory=StorageSettings)
     video: VideoSettings = field(default_factory=VideoSettings)
+    auto_label: AutoLabelSettings = field(default_factory=AutoLabelSettings)
     logging: LoggingSettings = field(default_factory=LoggingSettings)
 
 
@@ -99,12 +111,27 @@ def _integer(section: Mapping[str, Any], name: str, key: str, default: int, low:
     return int(value)
 
 
-def _storage(config: Mapping[str, Any]) -> StorageSettings:
-    raw = _section(config, "STORAGE_CONFIG").get("save_dir", "data")
+def _path(section: Mapping[str, Any], name: str, key: str, default: Path) -> Path:
+    """Relative paths start at backend/."""
+    raw = section.get(key, str(default))
     text = "" if raw is None else str(raw).strip()
     if not text:
-        raise ValueError("STORAGE_CONFIG.save_dir must not be empty")
-    return StorageSettings(default_save_dir=(BACKEND_DIR / Path(text).expanduser()).resolve())
+        raise ValueError(f"{name}.{key} must not be empty")
+    return (BACKEND_DIR / Path(text).expanduser()).resolve()
+
+
+def _boolean(section: Mapping[str, Any], name: str, key: str, default: bool) -> bool:
+    value = section.get(key, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"{name}.{key} must be true or false, got {value!r}")
+    return value
+
+
+def _storage(config: Mapping[str, Any]) -> StorageSettings:
+    name = "STORAGE_CONFIG"
+    return StorageSettings(
+        default_save_dir=_path(_section(config, name), name, "save_dir", StorageSettings().default_save_dir)
+    )
 
 
 def _video(config: Mapping[str, Any]) -> VideoSettings:
@@ -132,8 +159,22 @@ def _video(config: Mapping[str, Any]) -> VideoSettings:
     )
 
 
+def _auto_label(config: Mapping[str, Any]) -> AutoLabelSettings:
+    name = "AUTO_LABEL_CONFIG"
+    section = _section(config, name)
+    defaults = AutoLabelSettings()
+    return AutoLabelSettings(
+        model_path=_path(section, name, "model_path", defaults.model_path),
+        confidence=_number(
+            section, name, "confidence", defaults.confidence, CONFIDENCE_MIN, CONFIDENCE_MAX
+        ),
+        use_gpu=_boolean(section, name, "use_gpu", defaults.use_gpu),
+        device_id=_integer(section, name, "device_id", defaults.device_id, 0, 63),
+    )
+
+
 def load_settings(path: Path = DEFAULT_YAML_PATH) -> Settings:
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(config, Mapping):
         raise ValueError(f"{path} must contain a YAML mapping at the document root")
-    return Settings(storage=_storage(config), video=_video(config))
+    return Settings(storage=_storage(config), video=_video(config), auto_label=_auto_label(config))

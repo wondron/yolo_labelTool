@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef } from 'react'
-import { Ban, Check, Circle, SquareDashed } from 'lucide-react'
+import { Ban, Check, Circle, Sparkles, SquareDashed } from 'lucide-react'
 import { frameThumbUrl, type Frame, type FrameStatus } from '../../entities/frame'
 import { formatDuration } from '../../shared/lib'
 
@@ -8,6 +8,7 @@ export type FrameFilter = 'all' | FrameStatus
 const FILTERS: readonly { value: FrameFilter; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'pending', label: '未标' },
+  { value: 'suggested', label: '待确认' },
   { value: 'done', label: '已标' },
   { value: 'skipped', label: '跳过' },
 ]
@@ -19,6 +20,7 @@ export function matches(frame: Frame, filter: FrameFilter): boolean {
 function stateOf(frame: Frame) {
   if (frame.status === 'skipped') return { icon: Ban, text: '已跳过', kind: 'skipped' }
   if (frame.status === 'pending') return { icon: Circle, text: '未标注', kind: 'pending' }
+  if (frame.status === 'suggested') return { icon: Sparkles, text: '待确认', kind: 'suggested' }
   return frame.hasBoxes
     ? { icon: Check, text: '已标注', kind: 'done' }
     : { icon: SquareDashed, text: '无目标', kind: 'empty' }
@@ -52,10 +54,13 @@ export function FrameList({ videoKey, frames, currentIndex, filter, onFilter, on
 }) {
   // The current frame stays in the list when annotating it makes it leave the filter
   const shown = frames.filter(frame => matches(frame, filter) || frame.index === currentIndex)
+  const count = (value: FrameFilter) => frames.filter(frame => matches(frame, value)).length
+  // Without auto-labelling nothing ever waits to be confirmed
+  const filters = FILTERS.filter(({ value }) => value !== 'suggested' || value === filter || count(value) > 0)
   return <>
-    <div className="segmented an-filter" role="group" aria-label="筛选帧">{FILTERS.map(({ value, label }) => <button
+    <div className="segmented an-filter" role="group" aria-label="筛选帧">{filters.map(({ value, label }) => <button
       type="button" key={value} className={filter === value ? 'selected' : ''} aria-pressed={filter === value} onClick={() => onFilter(value)}
-    >{label}<small>{value === 'all' ? frames.length : frames.filter(frame => frame.status === value).length}</small></button>)}</div>
+    >{label}<small>{count(value)}</small></button>)}</div>
     {shown.length > 0
       ? <ul className="an-frames" aria-label="帧列表">{shown.map(frame => <FrameRow
         key={frame.index} videoKey={videoKey} frame={frame} current={frame.index === currentIndex} onOpen={onOpen}

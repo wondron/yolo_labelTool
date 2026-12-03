@@ -20,12 +20,16 @@ type Drag =
 export interface BoxCanvasHandle {
   /** Show the whole image. */
   fit: () => void
+  /** The pointer is held down: drawing, moving or panning. */
+  isDragging: () => boolean
 }
 
 interface Props {
   ref?: Ref<BoxCanvasHandle>
   imageUrl: string
   boxes: readonly EditorBox[]
+  /** A model found these boxes and nobody has confirmed them. */
+  suggested: boolean
   classes: readonly LabelClass[]
   selectedId: string | null
   /** Class of the next box; null when there is no class yet. */
@@ -46,7 +50,7 @@ interface Props {
  * the space bar pans.
  */
 export function BoxCanvas({
-  ref, imageUrl, boxes, classes, selectedId, activeClassId, disabled, onSelect, onChange, onClassMissing, onShown,
+  ref, imageUrl, boxes, suggested, classes, selectedId, activeClassId, disabled, onSelect, onChange, onClassMissing, onShown,
 }: Props) {
   const surface = useRef<HTMLDivElement>(null)
   const horizontal = useRef<SVGLineElement>(null)
@@ -72,7 +76,7 @@ export function BoxCanvas({
     fitted.current = true
     setViewport(fitViewport(image, container))
   }, [image, container])
-  useImperativeHandle(ref, () => ({ fit }), [fit])
+  useImperativeHandle(ref, () => ({ fit, isDragging: () => drag.current !== null }), [fit])
 
   const imageWidth = image?.width
   const imageHeight = image?.height
@@ -229,7 +233,8 @@ export function BoxCanvas({
         {image && viewport && shown.map(box => {
           const color = classColor(box.classId)
           const isSelected = box === selected
-          return <rect key={box.id} {...toScreen(viewport, image, box)} data-box={box.id} className={isSelected ? 'is-selected' : ''}
+          return <rect key={box.id} {...toScreen(viewport, image, box)} data-box={box.id}
+            className={`${isSelected ? 'is-selected' : ''} ${suggested ? 'is-suggested' : ''}`}
             stroke={color} fill={color} fillOpacity={isSelected ? 0.2 : 0.06} />
         })}
         <line ref={horizontal} className="an-crosshair" x1="0" x2="100%" visibility="hidden" />
@@ -246,7 +251,7 @@ export function BoxCanvas({
         const { x, y } = toScreen(viewport, image, box)
         return <span key={box.id} className="an-label" aria-hidden="true"
           style={{ left: x - 1, top: Math.max(y, 20), background: classColor(box.classId), color: classTextColor(box.classId) }}
-        >{className(classes, box.classId)}</span>
+        >{className(classes, box.classId)}{suggested && box.confidence !== undefined && ` ${Math.round(box.confidence * 100)}%`}</span>
       })}
       {failedUrl === imageUrl
         ? <p className="an-canvas-note" role="alert">这一帧的图片加载失败，文件可能已被移动或删除</p>

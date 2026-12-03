@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 from fastapi.responses import RedirectResponse
 
+from app.api.v1.auto_label import router as auto_label_router
 from app.api.v1.classes import router as classes_router
 from app.api.v1.dataset import router as dataset_router
 from app.api.v1.frames import router as frames_router
@@ -19,6 +20,7 @@ for sub_router in (
     classes_router,
     videos_router,
     frames_router,
+    auto_label_router,
     dataset_router,
 ):
     router.include_router(sub_router, responses=ERROR_RESPONSES)

@@ -42,13 +42,15 @@ test('生成数据集：选择视频和划分方式，给出警告和训练命�
   backend.addVideo('second', 4)
   backend.frame('first', 0).status = 'done'
   backend.frame('second', 1).status = 'done'
+  backend.suggest('second', 2)
   await page.goto('/?view=dataset')
+  await expect(page.getByText('还有 1 帧自动标注没有确认，不会放进数据集。')).toBeVisible()
   await expect(page.getByRole('button', { name: '生成数据集（2 张）' })).toBeEnabled()
   await page.getByRole('checkbox', { name: /second/ }).uncheck()
   await page.getByRole('button', { name: '按视频' }).click()
   await page.getByRole('button', { name: '生成数据集（1 张）' }).click()
   await expect(page.getByText('「锅」 在验证集里没有框')).toBeVisible()
-  await expect(page.locator('.ds-command code')).toHaveText('yolo detect train model=yolo26n.pt data="D:\\datasets\\kitchen\\data.yaml" epochs=100 imgsz=640')
+  await expect(page.locator('.mg-command code').first()).toHaveText('yolo detect train model=yolo26n.pt data="D:\\datasets\\kitchen\\data.yaml" epochs=100 imgsz=640')
   expect(backend.datasetRequest).toEqual({ video_keys: ['first'], split: 'video', val_ratio: 0.2 })
 })
 

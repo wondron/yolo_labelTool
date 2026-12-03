@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { ArrowRight, Check, Copy, Info, Layers, LoaderCircle, PackageCheck, Tags } from 'lucide-react'
+import { ArrowRight, Info, Layers, LoaderCircle, PackageCheck, Tags } from 'lucide-react'
 import { MessageBanner } from '../../components/MessageBanner'
+import { EXPORT_COMMAND } from '../../entities/auto-label'
 import { buildDataset, datasetWarnings, trainCommand, type DatasetSummary, type SplitMode } from '../../entities/dataset'
 import { errorMessage } from '../../shared/api'
-import { EmptyState } from '../../shared/ui'
+import { Command, EmptyState } from '../../shared/ui'
 import { useWorkbench } from '../workbench'
 import '../../components/management.css'
 import './dataset-build.css'
@@ -15,18 +16,9 @@ const SPLITS: readonly { value: SplitMode; label: string; hint: string }[] = [
 ]
 
 function Result({ summary }: { summary: DatasetSummary }) {
-  const [copied, setCopied] = useState(false)
-  const command = trainCommand(summary.yamlPath)
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(command)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 2000)
-    } catch { /* clipboard not allowed: the command can be selected by hand */ }
-  }
   return <section className="mg-panel ds-result" aria-label="生成结果">
     <div className="mg-panel-heading"><h2>已生成</h2><span className="mg-toolbar-summary">训练集 {summary.train.images} 张 · 验证集 {summary.val.images} 张</span></div>
-    {datasetWarnings(summary).map(warning => <p key={warning} className="ds-warning"><Info size={14} />{warning}</p>)}
+    {datasetWarnings(summary).map(warning => <p key={warning} className="mg-warning"><Info size={14} />{warning}</p>)}
     <div className="mg-table-scroll"><table className="mg-table">
       <thead><tr><th>内容</th><th className="mg-number">训练集</th><th className="mg-number">验证集</th></tr></thead>
       <tbody>
@@ -35,17 +27,19 @@ function Result({ summary }: { summary: DatasetSummary }) {
         {summary.classes.map(entry => <tr key={entry.id}><td><code>{entry.id}</code> {entry.name} 的框</td><td className="mg-number">{entry.train}</td><td className="mg-number">{entry.val}</td></tr>)}
       </tbody>
     </table></div>
-    <div className="ds-command">
+    <div className="ds-commands">
       <p>训练命令（需要装有 ultralytics 的环境）</p>
-      <code>{command}</code>
-      <button type="button" className="mg-btn mg-secondary mg-small" onClick={() => void copy()}>{copied ? <Check size={14} /> : <Copy size={14} />}{copied ? '已复制' : '复制命令'}</button>
+      <Command>{trainCommand(summary.yamlPath)}</Command>
+      <p>训练完把 best.pt 导出成 ONNX（best.pt 的位置训练结束时会显示），就能在「自动标注」里用它标新视频</p>
+      <Command>{EXPORT_COMMAND}</Command>
     </div>
   </section>
 }
 
-export function DatasetPanel({ onAnnotate }: { onAnnotate: () => void }) {
+export function DatasetPanel({ onAnnotate, onAutoLabel }: { onAnnotate: () => void; onAutoLabel: () => void }) {
   const { videos, workspace } = useWorkbench()
   const annotated = videos.filter(video => video.doneCount > 0)
+  const unconfirmed = videos.reduce((sum, video) => sum + video.suggestedCount, 0)
   // Videos the user took out; new ones are in by default
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set())
   const [split, setSplit] = useState<SplitMode>('time')
@@ -83,15 +77,16 @@ export function DatasetPanel({ onAnnotate }: { onAnnotate: () => void }) {
       <div className="ds-main">
         <section className="mg-panel" aria-label="选择视频">
           <div className="mg-panel-heading"><h2>放进数据集的视频</h2>
-            {annotated.length > 0 && <label className="ds-all"><input type="checkbox" checked={all}
+            {annotated.length > 0 && <label className="mg-check-all"><input type="checkbox" checked={all}
               ref={element => { if (element) element.indeterminate = !all && chosen.length > 0 }}
               onChange={() => setExcluded(all ? new Set(annotated.map(video => video.key)) : new Set())} />全选</label>}
           </div>
+          {unconfirmed > 0 && <p className="mg-warning"><Info size={14} /><span>还有 {unconfirmed} 帧自动标注没有确认，不会放进数据集。<button type="button" className="mg-text-button" onClick={onAutoLabel}>去确认</button></span></p>}
           {annotated.length === 0
             ? <EmptyState icon={Tags} title="还没有已标注的帧" description="先标注一些图片，再来生成数据集。标为「无目标」的图片会作为负样本。">
               <button type="button" className="mg-btn mg-secondary" onClick={onAnnotate}>去标注<ArrowRight size={16} /></button>
             </EmptyState>
-            : <ul className="ds-videos">{annotated.map(video => <li key={video.key}><label>
+            : <ul className="mg-checklist">{annotated.map(video => <li key={video.key}><label>
               <input type="checkbox" checked={!excluded.has(video.key)} onChange={() => toggle(video.key)} />
               <span title={video.name}>{video.name}</span>
               <small>已标 {video.doneCount} / {video.frameCount}</small>
@@ -106,7 +101,7 @@ export function DatasetPanel({ onAnnotate }: { onAnnotate: () => void }) {
             type="button" key={value} className={split === value ? 'selected' : ''} aria-pressed={split === value} onClick={() => setSplit(value)}
           >{label}</button>)}</div>
           <p>{SPLITS.find(entry => entry.value === split)!.hint}</p>
-          <label className="ds-ratio">验证集占比<strong>{percent}%</strong>
+          <label className="mg-range">验证集占比<strong>{percent}%</strong>
             <input type="range" min={5} max={50} step={5} value={percent} onChange={event => setPercent(Number(event.target.value))} />
           </label>
           <button type="button" className="mg-btn mg-primary mg-full" disabled={busy || chosen.length === 0} onClick={() => void build()}>

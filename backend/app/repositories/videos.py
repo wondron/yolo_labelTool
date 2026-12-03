@@ -14,7 +14,9 @@ import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePath
 
-from app.clients.video_reader import make_thumbnail
+import numpy as np
+
+from app.clients.video_reader import decode_jpeg, make_thumbnail
 from app.core import errors
 from app.core.config.constant import THUMB_JPEG_QUALITY, THUMB_LONG_SIDE
 from app.repositories.workspace import Workspace, atomic_write
@@ -116,11 +118,21 @@ class VideosRepository:
         directory.mkdir(exist_ok=True)
         atomic_write(directory / f"{frame_name(key, index)}.jpg", jpeg)
 
+    def has_frame(self, workspace: Workspace, key: str, index: int) -> bool:
+        return self._image_file(workspace, key, index).is_file()
+
     def image_path(self, workspace: Workspace, key: str, index: int) -> Path:
-        path = workspace.images_dir / key / f"{frame_name(key, index)}.jpg"
+        path = self._image_file(workspace, key, index)
         if not path.is_file():
             raise errors.frame_not_found("没有这一帧，可能已被删除")
         return path
+
+    def read_image(self, workspace: Workspace, key: str, index: int) -> np.ndarray | None:
+        """The pixels (BGR); None when the file is gone or damaged."""
+        try:
+            return decode_jpeg(self._image_file(workspace, key, index).read_bytes())
+        except FileNotFoundError:
+            return None
 
     def thumbnail_path(self, workspace: Workspace, key: str, index: int) -> Path:
         """Made on first use."""
@@ -132,3 +144,7 @@ class VideosRepository:
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write(path, thumbnail)
         return path
+
+    @staticmethod
+    def _image_file(workspace: Workspace, key: str, index: int) -> Path:
+        return workspace.images_dir / key / f"{frame_name(key, index)}.jpg"

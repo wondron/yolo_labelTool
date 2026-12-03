@@ -121,6 +121,75 @@ test('后端断开时保留修改，恢复后补存', async ({ page }) => {
   expect(backend.frame('kitchen', 0).boxes).toHaveLength(1)
 })
 
+test('模型标的框：S 确认，改了就算确认，撤销变回待确认', async ({ page }) => {
+  for (const index of [0, 1, 2, 3]) backend.suggest('kitchen', index)
+  await page.goto('/')
+  await settled(page, 0)
+  await expect(page.locator('.an-label')).toHaveText('锅 87%')
+  await expect(page.locator('rect.is-suggested')).toHaveCount(1)
+  await page.waitForTimeout(300)
+  await page.keyboard.press('s')
+  await page.keyboard.press('s') // a double press decides one frame only
+  await settled(page, 1)
+  expect(backend.frame('kitchen', 0).boxes).toEqual([{ class_id: 0, x1: 0.25, y1: 0.25, x2: 0.5, y2: 0.5 }])
+  expect(backend.frame('kitchen', 0).status).toBe('done')
+  expect(backend.frame('kitchen', 1).status).toBe('suggested')
+
+  await drag(page, [0.6, 0.6], [0.8, 0.8])
+  await expect.poll(() => backend.frame('kitchen', 1)).toMatchObject({ status: 'done', boxes: [{ x1: 0.25 }, {}] })
+  await expect(page.locator('rect.is-suggested')).toHaveCount(0)
+  await expect(page.locator('.an-label')).toHaveText(['锅', '锅'])
+  const navigation = page.getByRole('button', { name: '自动标注', exact: true })
+  await expect(navigation).toHaveText('自动标注2')
+  await page.keyboard.press('Control+z')
+  await expect.poll(() => backend.frame('kitchen', 1).status).toBe('suggested')
+  expect(backend.frame('kitchen', 1).boxes).toEqual([{ class_id: 0, x1: 0.25, y1: 0.25, x2: 0.5, y2: 0.5, confidence: 0.87 }])
+  await expect(page.locator('.an-label')).toHaveText('锅 87%')
+  await expect(navigation).toHaveText('自动标注3')
+})
+
+test('模型标错了：N 直接改成无目标，X 跳过时不留下没确认的框', async ({ page }) => {
+  for (const index of [0, 1, 2]) backend.suggest('kitchen', index)
+  await page.goto('/')
+  await settled(page, 0)
+  await page.waitForTimeout(300)
+  await page.keyboard.press('n')
+  await settled(page, 1)
+  await page.waitForTimeout(300)
+  await page.keyboard.press('x')
+  await settled(page, 2)
+  expect(backend.frame('kitchen', 0)).toMatchObject({ status: 'done', boxes: [] })
+  expect(backend.frame('kitchen', 1)).toMatchObject({ status: 'skipped', boxes: [] })
+  await expect(page.getByText('已标注 1 · 待确认 1 · 跳过 1 · 共 5 帧')).toBeVisible()
+})
+
+test('正在看的帧被模型标出来时自动显示；人正在改的不受影响', async ({ page }) => {
+  backend.job = { status: 'running', device: 'GPU', video_keys: ['kitchen'], total: 5, done: 0, labelled: 0, boxes: 0, error: null }
+  backend.paused = true
+  await page.goto('/')
+  await settled(page, 0)
+  await expect(page.getByText('已标注 0 · 共 5 帧，正在自动标注')).toBeVisible()
+  await expect(page.getByRole('button', { name: /^待确认/ })).toHaveCount(0)
+  backend.suggest('kitchen', 0)
+  await expect(page.locator('rect.is-suggested')).toHaveCount(1)
+  await expect(page.getByRole('button', { name: /^待确认/ })).toHaveText('待确认1')
+  await expect(page.locator('.an-notice')).toContainText('等你确认')
+
+  await page.getByRole('button', { name: '下一帧' }).click()
+  await settled(page, 1)
+  const { x, y, width, height } = await picture(page)
+  await page.mouse.move(x + 0.6 * width, y + 0.6 * height)
+  await page.mouse.down()
+  await page.mouse.move(x + 0.7 * width, y + 0.7 * height, { steps: 3 })
+  backend.suggest('kitchen', 1) // while a box is being drawn
+  await expect(page.getByRole('button', { name: /^待确认/ })).toHaveText('待确认2')
+  await page.mouse.move(x + 0.8 * width, y + 0.8 * height, { steps: 3 })
+  await page.mouse.up()
+  await expect.poll(() => backend.frame('kitchen', 1).status).toBe('done')
+  expect(backend.frame('kitchen', 1).boxes).toHaveLength(1)
+  expect(backend.frame('kitchen', 1).boxes[0].x2).toBeCloseTo(0.8, 2)
+})
+
 test('刷新后回到同一帧；没有类别时提示先添加', async ({ page }) => {
   backend.classes = []
   await page.goto('/?video=kitchen&frame=3')

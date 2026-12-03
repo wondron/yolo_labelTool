@@ -15,8 +15,8 @@ interface Options {
   /** Write a snapshot over `version`; resolves to the new version. */
   save: (version: string, snapshot: Snapshot) => Promise<string>
   onState: (state: SaveState) => void
-  /** Called after a snapshot reached the files. */
-  onSaved: (snapshot: Snapshot) => void
+  /** Called after a snapshot reached the files, in place of `before`. */
+  onSaved: (snapshot: Snapshot, before: Snapshot) => void
   delayMs?: number
 }
 
@@ -77,8 +77,9 @@ export class AnnotationSaver {
         this.options.onState({ kind: 'failed', message: errorMessage(error), conflict })
         return false
       }
+      const before = this.saved
       this.saved = snapshot // anything that changed meanwhile, an undo included, differs from it and is written next
-      this.options.onSaved(snapshot)
+      this.options.onSaved(snapshot, before)
     }
     this.options.onState({ kind: 'saved' })
     return true

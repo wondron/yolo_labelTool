@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
   CircleHelp, Clapperboard, FolderCog, FolderOpen, Menu, PackageCheck, PanelLeftClose, PanelLeftOpen, RefreshCw, SquareDashedMousePointer, Tags, UploadCloud,
+  WandSparkles,
 } from 'lucide-react'
 import { Dialog } from './components/Dialog'
 import { MessageBanner } from './components/MessageBanner'
-import { AnnotatePanel, type FramePlace } from './features/annotate'
+import { AnnotatePanel, type FrameFilter, type FramePlace } from './features/annotate'
+import { AutoLabelPanel } from './features/auto-label'
 import { ClassConfigPanel } from './features/class-config'
 import { DatasetPanel } from './features/dataset-build'
 import { SaveLocationDialog } from './features/save-location'
@@ -12,13 +14,14 @@ import { VideoImportPanel, useUploadQueue } from './features/video-import'
 import { VideoLibraryPanel } from './features/video-library'
 import { useWorkbench } from './features/workbench'
 
-type View = 'annotate' | 'import' | 'videos' | 'classes' | 'dataset'
+type View = 'annotate' | 'import' | 'videos' | 'classes' | 'auto' | 'dataset'
 
 const NAVIGATION = [
   { key: 'annotate' as const, name: '标注工作台', icon: SquareDashedMousePointer, description: '逐帧画框，自动保存' },
   { key: 'import' as const, name: '视频导入', icon: UploadCloud, description: '多选视频，自动抽帧' },
   { key: 'videos' as const, name: '视频数据', icon: Clapperboard, description: '标注进度与删除' },
   { key: 'classes' as const, name: '类别配置', icon: Tags, description: '要识别的目标' },
+  { key: 'auto' as const, name: '自动标注', icon: WandSparkles, description: '用 YOLO26 模型先标一遍，再由人确认' },
   { key: 'dataset' as const, name: '生成数据集', icon: PackageCheck, description: '划分训练集与验证集，用于 YOLO26' },
 ]
 
@@ -29,6 +32,7 @@ const SHORTCUTS: readonly { keys: readonly string[]; action: string }[] = [
   { keys: ['D', '→'], action: '下一帧' },
   { keys: ['A', '←'], action: '上一帧' },
   { keys: ['C'], action: '复制上一帧的框' },
+  { keys: ['S'], action: '确认模型标的框，并到下一帧' },
   { keys: ['N'], action: '画面里没有目标（负样本），并到下一帧' },
   { keys: ['X'], action: '跳过这一帧，不放进数据集' },
   { keys: ['Delete'], action: '删除选中的框' },
@@ -51,6 +55,7 @@ export default function App() {
   const [locationOpen, setLocationOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [interval, setInterval] = useState<string | null>(null)
+  const [filter, setFilter] = useState<FrameFilter>('all')
   const queue = useUploadQueue(() => void refreshVideos())
 
   // A reload comes back to the same page and frame
@@ -76,9 +81,17 @@ export default function App() {
     navigate('annotate')
   }
 
+  function review(videoKey: string) {
+    setFilter('suggested')
+    setPlace({ videoKey, index: null })
+    navigate('annotate')
+  }
+
   const page = NAVIGATION.find(entry => entry.key === view)!
   const usable = connection === 'online' && workspace?.available === true
-  const badges: Partial<Record<View, number>> = { videos: videos.length, classes: classes.length }
+  const badges: Partial<Record<View, number>> = {
+    videos: videos.length, classes: classes.length, auto: videos.reduce((sum, video) => sum + video.suggestedCount, 0),
+  }
   const locationName = workspace?.path.split(/[\\/]/).filter(Boolean).at(-1) ?? '—'
 
   return <div className={`app-shell ${navCollapsed ? 'nav-collapsed' : ''}`}>
@@ -116,17 +129,18 @@ export default function App() {
         {problem && <MessageBanner kind="error">{problem} <button type="button" className="mg-text-button" onClick={reconnect}>重试</button></MessageBanner>}
         {/* Stays mounted: switching pages must not lose the frame, the zoom or a change being saved */}
         {workspace?.available && <div className="an-view" hidden={view !== 'annotate'}>
-          <AnnotatePanel key={workspace.path} visible={view === 'annotate'} place={place} onPlace={setPlace} onImport={() => navigate('import')} />
+          <AnnotatePanel key={workspace.path} visible={view === 'annotate'} place={place} filter={filter} onPlace={setPlace} onFilter={setFilter} onImport={() => navigate('import')} />
         </div>}
         {usable && view === 'import' && <VideoImportPanel queue={queue} interval={interval ?? String(workspace.limits.defaultIntervalSeconds)} onIntervalChange={setInterval} workspace={workspace} onAnnotate={annotate} />}
         {usable && view === 'videos' && <VideoLibraryPanel onAnnotate={annotate} onImport={() => navigate('import')} />}
         {usable && view === 'classes' && <ClassConfigPanel />}
-        {usable && view === 'dataset' && <DatasetPanel key={workspace.path} onAnnotate={() => annotate()} />}
+        {usable && view === 'auto' && <AutoLabelPanel key={workspace.path} onReview={review} onImport={() => navigate('import')} />}
+        {usable && view === 'dataset' && <DatasetPanel key={workspace.path} onAnnotate={() => annotate()} onAutoLabel={() => navigate('auto')} />}
       </main>
     </div>
 
     {locationOpen && workspace && <SaveLocationDialog workspace={workspace} onClose={() => setLocationOpen(false)}
-      onChosen={next => { adoptWorkspace(next); setPlace({ videoKey: null, index: null }) }} />}
+      onChosen={next => { adoptWorkspace(next); setPlace({ videoKey: null, index: null }); setFilter('all') }} />}
     {helpOpen && <Dialog title="标注快捷键" onClose={() => setHelpOpen(false)}>
       <div className="dialog-content"><dl className="shortcuts">{SHORTCUTS.map(({ keys, action }) => <div key={action} style={{ display: 'contents' }}>
         <dt>{keys.map(key => key === '…' ? key : <kbd key={key}>{key}</kbd>)}</dt><dd>{action}</dd>

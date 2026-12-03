@@ -3,7 +3,10 @@ import type {
 } from '../../shared/api'
 import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../shared/lib'
 
-/** pending: not annotated. done: annotated, without boxes it means "nothing to find here". skipped: left out. */
+/**
+ * pending: not annotated. suggested: a model found boxes, a person has to confirm them. done: annotated, without
+ * boxes it means "nothing to find here". skipped: left out.
+ */
 export type FrameStatus = FrameStatusWire
 
 export interface Frame {
@@ -22,6 +25,8 @@ export interface Box {
   y1: number
   x2: number
   y2: number
+  /** 0..1, how sure the model was; only the boxes of a suggested frame have one. */
+  confidence?: number
 }
 
 export interface Annotation {
@@ -31,7 +36,12 @@ export interface Annotation {
   boxes: Box[]
 }
 
-const STATUSES: readonly FrameStatus[] = ['pending', 'done', 'skipped']
+const STATUSES: readonly FrameStatus[] = ['pending', 'suggested', 'done', 'skipped']
+
+/** Something is left to do for a person. */
+export function isOpen({ status }: Pick<Frame, 'status'>): boolean {
+  return status === 'pending' || status === 'suggested'
+}
 
 export function toFrames(value: unknown): Frame[] | null {
   const body = untrusted<FrameListResponseWire>(value)
@@ -55,7 +65,8 @@ function toBox(value: unknown): Box | null {
   const x2 = asFiniteNumber(body?.x2)
   const y2 = asFiniteNumber(body?.y2)
   if (classId === null || x1 === null || y1 === null || x2 === null || y2 === null) return null
-  return { classId, x1, y1, x2, y2 }
+  const confidence = asFiniteNumber(body?.confidence)
+  return { classId, x1, y1, x2, y2, ...(confidence === null ? {} : { confidence }) }
 }
 
 export function toAnnotation(value: unknown): Annotation | null {
@@ -73,6 +84,10 @@ export function toSaveRequest(version: string, status: FrameStatus, boxes: reado
   return {
     version,
     status,
-    boxes: boxes.map(box => ({ class_id: box.classId, x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2 })),
+    boxes: boxes.map(box => ({
+      class_id: box.classId, x1: box.x1, y1: box.y1, x2: box.x2, y2: box.y2,
+      // Going back to the suggestion (undo) has to restore all of it; a confirmed box has no confidence
+      ...(status === 'suggested' && box.confidence !== undefined ? { confidence: box.confidence } : {}),
+    })),
   }
 }

@@ -1,10 +1,13 @@
 import type { Page, Route } from '@playwright/test'
 import type {
-  AnnotationResponseWire, BuildDatasetRequestWire, FrameStatusWire, SaveAnnotationRequestWire, VideoItemWire,
+  AnnotationResponseWire, AutoLabelJobWire, BuildDatasetRequestWire, FrameStatusWire, SaveAnnotationRequestWire,
+  StartAutoLabelRequestWire, VideoItemWire,
 } from '../src/shared/api'
 
 /** An 800×400 grey picture; size matters because boxes are fractions of it. */
 const PICTURE = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="#888"/></svg>`
+
+export const MODEL_PATH = 'D:\\models\\yolo26.onnx'
 
 interface StoredFrame {
   status: FrameStatusWire
@@ -21,7 +24,16 @@ export class FakeBackend {
   videos: VideoItemWire[] = []
   readonly frames = new Map<string, Map<number, StoredFrame>>()
   readonly uploads: { name: string; interval: string; bytes: number }[] = []
+  /** How often the list of frames was read: with thousands of frames the page must not do that for every key press. */
+  frameListReads = 0
   datasetRequest: BuildDatasetRequestWire | null = null
+  /** The classes of the one model there is, at MODEL_PATH. */
+  modelClasses: string[] = ['person', 'cup', 'bottle']
+  autoLabelRequest: StartAutoLabelRequestWire | null = null
+  /** The run; every request for its progress labels one more frame, unless it is paused. */
+  job: AutoLabelJobWire | null = null
+  paused = false
+  private choices = { model_path: MODEL_PATH, confidence: 0.25, class_map: {} as Record<string, number> }
   /** Requests to fail with this status, as when the backend has stopped. */
   offline = false
 
@@ -29,13 +41,36 @@ export class FakeBackend {
     this.videos.unshift({
       key, name: `${key}.mp4`, size_bytes: 1000, width: 800, height: 400, fps: 10, duration_seconds: frameCount / 10,
       interval_seconds: 0.1, imported_at: '2026-12-02T00:00:00+00:00', status: 'ready', progress: 1, added: frameCount,
-      error: null, warning: null, frame_count: frameCount, done_count: 0, skipped_count: 0, cover_index: 0,
+      error: null, warning: null, frame_count: frameCount, done_count: 0, suggested_count: 0, skipped_count: 0, cover_index: 0,
     })
     this.frames.set(key, new Map(Array.from({ length: frameCount }, (_, index) => [index, { status: 'pending', boxes: [], version: 0 }])))
   }
 
   frame(key: string, index: number): StoredFrame {
     return this.frames.get(key)!.get(index)!
+  }
+
+  /** What a run does to a frame nobody has decided. */
+  suggest(key: string, index: number, classId = 0): void {
+    Object.assign(this.frame(key, index), { status: 'suggested', boxes: [{ class_id: classId, x1: 0.25, y1: 0.25, x2: 0.5, y2: 0.5, confidence: 0.87 }] })
+  }
+
+  private openFrames(keys: string[]): [string, number][] {
+    return keys.flatMap(key => [...this.frames.get(key)!].flatMap(([index, { status }]): [string, number][] =>
+      status === 'pending' || status === 'suggested' ? [[key, index]] : []))
+  }
+
+  private advance(): void {
+    const { job } = this
+    if (!job || this.paused || (job.status !== 'loading' && job.status !== 'running')) return
+    if (job.status === 'loading') { Object.assign(job, { status: 'running', device: 'CPU' }); return }
+    const next = this.openFrames(job.video_keys).filter(([key, index]) => this.frame(key, index).status === 'pending')[0]
+    if (next) {
+      this.suggest(...next, Object.values(this.autoLabelRequest!.class_map)[0])
+      job.done++
+      job.labelled++
+      job.boxes++
+    } else job.status = 'finished'
   }
 
   async install(page: Page): Promise<void> {
@@ -69,6 +104,7 @@ export class FakeBackend {
       for (const video of this.videos) {
         const states = [...this.frames.get(video.key)!.values()].map(frame => frame.status)
         video.done_count = states.filter(status => status === 'done').length
+        video.suggested_count = states.filter(status => status === 'suggested').length
         video.skipped_count = states.filter(status => status === 'skipped').length
       }
       await ok({ videos: this.videos })
@@ -77,6 +113,26 @@ export class FakeBackend {
       this.uploads.push({ name, interval: url.searchParams.get('interval_seconds')!, bytes: request.postDataBuffer()?.length ?? 0 })
       this.addVideo(name.replace(/\.\w+$/, ''), 3)
       await ok({ video: this.videos[0] })
+    } else if (path === '/auto-label/model') {
+      const { model_path } = request.postDataJSON() as { model_path: string }
+      if (model_path === MODEL_PATH) await ok({ model_path, classes: this.modelClasses })
+      else await fail(404, 'MODEL_NOT_FOUND', `没有这个模型文件：${model_path}`)
+    } else if (path === '/auto-label') {
+      if (method === 'POST') {
+        this.autoLabelRequest = request.postDataJSON() as StartAutoLabelRequestWire
+        const { video_keys, ...choices } = this.autoLabelRequest
+        this.choices = choices
+        this.job = {
+          status: 'loading', device: null, video_keys, total: this.openFrames(video_keys).length, done: 0, labelled: 0, boxes: 0, error: null,
+        }
+      } else if (method === 'DELETE') this.job!.status = 'cancelled'
+      else this.advance()
+      await ok({ choices: this.choices, job: this.job })
+    } else if (path.includes('/suggestions')) {
+      const key = path.split('/')[2]
+      const waiting = [...this.frames.get(key)!.values()].filter(frame => frame.status === 'suggested')
+      for (const frame of waiting) Object.assign(frame, path.endsWith('/confirm') ? { status: 'done', version: frame.version + 1 } : { status: 'pending', boxes: [] })
+      await ok({ frames: waiting.length })
     } else if (path === '/dataset') {
       this.datasetRequest = request.postDataJSON() as BuildDatasetRequestWire
       await ok({
@@ -89,6 +145,7 @@ export class FakeBackend {
       const frames = key === undefined ? undefined : this.frames.get(key)
       if (!frames) { await fail(404, 'NOT_FOUND', path); return }
       if (index === undefined) {
+        this.frameListReads++
         await ok({ frames: [...frames].map(([number, frame]) => ({ index: number, seconds: number / 10, status: frame.status, has_boxes: frame.boxes.length > 0 })) })
         return
       }

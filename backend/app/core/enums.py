@@ -15,8 +15,17 @@ class VideoStatus(StrEnum):
 
 class FrameStatus(StrEnum):
     PENDING = "pending"  # 未标注，一定没有框
+    SUGGESTED = "suggested"  # 模型标的，等人确认，一定有框；确认前不进数据集
     DONE = "done"  # 已标注；没有框表示画面里没有目标（负样本）
     SKIPPED = "skipped"  # 跳过，不进数据集；已画的框保留
+
+
+class AutoLabelStatus(StrEnum):
+    LOADING = "loading"  # 正在加载模型
+    RUNNING = "running"  # 正在逐帧标注
+    FINISHED = "finished"
+    CANCELLED = "cancelled"  # 被停止，已标的保留
+    FAILED = "failed"  # 原因在 error
 
 
 class SplitMode(StrEnum):

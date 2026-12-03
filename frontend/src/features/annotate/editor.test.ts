@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { addBoxes, editorBox, record, redo, startHistory, toggleSkipped, undo, withBoxes, type Snapshot } from './editor'
+import {
+  addBoxes, confirmSuggestion, editorBox, record, redo, startHistory, toggleSkipped, undo, withBoxes, type Snapshot,
+} from './editor'
 
 const box = { classId: 1, x1: 0.1, y1: 0.1, x2: 0.2, y2: 0.2 }
 
@@ -15,6 +17,16 @@ describe('frame state', () => {
     expect(skipped).toEqual({ status: 'skipped', boxes: done.boxes })
     expect(toggleSkipped(skipped)).toEqual(done)
     expect(toggleSkipped({ status: 'skipped', boxes: [] }).status).toBe('pending')
+  })
+
+  it('a suggestion becomes an annotation when it is confirmed or changed, and is dropped when skipped', () => {
+    const suggested: Snapshot = { status: 'suggested', boxes: [editorBox({ ...box, confidence: 0.9 })] }
+    expect(confirmSuggestion(suggested)).toEqual({ status: 'done', boxes: suggested.boxes })
+    expect(addBoxes(suggested, [{ ...box, classId: 2 }]).status).toBe('done')
+    expect(addBoxes(suggested, [box])).toBe(suggested)
+    expect(toggleSkipped(suggested)).toEqual({ status: 'skipped', boxes: [] })
+    const done = withBoxes(suggested.boxes)
+    expect(confirmSuggestion(done)).toBe(done)
   })
 
   it('copies boxes from another frame once', () => {

@@ -1,6 +1,8 @@
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { getAutoLabel, isLabelling, type AutoLabel } from '../../entities/auto-label'
+import type { FrameStatus } from '../../entities/frame'
 import { listClasses, type LabelClass } from '../../entities/label-class'
-import { isExtracting, listVideos, type Video } from '../../entities/video'
+import { isExtracting, listVideos, withFrameMoved, type Video } from '../../entities/video'
 import { getWorkspace, type Workspace } from '../../entities/workspace'
 import { ApiError, errorMessage, isAbort } from '../../shared/api'
 
@@ -11,17 +13,24 @@ export interface Workbench {
   connection: Connection
   /** Null until the backend answered once. */
   workspace: Workspace | null
-  /** Newest import first. Kept up to date while frames are being extracted. */
+  /** Newest import first. Kept up to date while frames are being extracted or labelled. */
   videos: readonly Video[]
   classes: readonly LabelClass[]
-  /** True once videos and classes of the current save directory were read. */
+  /** Last choices and the run in progress, kept up to date. Null until it was read. */
+  autoLabel: AutoLabel | null
+  /** True once all of the above was read for the current save directory. */
   loaded: boolean
-  /** Why videos or classes could not be read. */
+  /** Why something could not be read. */
   problem: string | null
   reconnect: () => void
   refreshVideos: () => Promise<void>
+  /** A frame was saved: keeps the counts of its video right without reading every video again. */
+  countFrame: (videoKey: string, from: FrameStatus, to: FrameStatus) => void
+  refreshAutoLabel: () => Promise<void>
   /** The list a class endpoint answered with. */
   setClasses: (classes: readonly LabelClass[]) => void
+  /** What starting or stopping a run answered with. */
+  setAutoLabel: (autoLabel: AutoLabel) => void
   /** After the save directory was changed. */
   adoptWorkspace: (workspace: Workspace) => void
 }
@@ -47,6 +56,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [workspace, setWorkspace] = useState<Workspace | null>(null)
   const [videos, setVideos] = useState<readonly Video[]>([])
   const [classes, setClasses] = useState<readonly LabelClass[]>([])
+  const [autoLabel, setAutoLabel] = useState<AutoLabel | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -74,15 +84,20 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     else setProblem(errorMessage(error))
   }, [])
 
-  const refreshVideos = useCallback(async () => {
+  const refresh = useCallback(async <T,>(read: () => Promise<T>, show: (value: T) => void) => {
     const current = generation.current
     try {
-      const list = await listVideos()
-      if (current === generation.current) setVideos(list)
+      const value = await read()
+      if (current === generation.current) show(value)
     } catch (error) {
       if (current === generation.current) fail(error)
     }
   }, [fail])
+  const refreshVideos = useCallback(() => refresh(() => listVideos(), setVideos), [refresh])
+  const refreshAutoLabel = useCallback(() => refresh(() => getAutoLabel(), setAutoLabel), [refresh])
+  const countFrame = useCallback((videoKey: string, from: FrameStatus, to: FrameStatus) => {
+    if (from !== to) setVideos(current => current.map(video => video.key === videoKey ? withFrameMoved(video, from, to) : video))
+  }, [])
 
   // Everything in the save directory: at the start, after a switch, and when the backend is back
   const readyPath = connection === 'online' && workspace?.available ? workspace.path : null
@@ -90,36 +105,46 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     if (readyPath === null) return
     const controller = new AbortController()
     setProblem(null)
-    Promise.all([listVideos(controller.signal), listClasses(controller.signal)])
-      .then(([nextVideos, nextClasses]) => { setVideos(nextVideos); setClasses(nextClasses); setLoaded(true) })
+    Promise.all([listVideos(controller.signal), listClasses(controller.signal), getAutoLabel(controller.signal)])
+      .then(([nextVideos, nextClasses, nextAutoLabel]) => {
+        setVideos(nextVideos)
+        setClasses(nextClasses)
+        setAutoLabel(nextAutoLabel)
+        setLoaded(true)
+      })
       .catch(error => { if (!isAbort(error)) fail(error) })
     return () => controller.abort()
   }, [readyPath, fail])
 
   const extracting = videos.some(isExtracting)
+  const labelling = isLabelling(autoLabel?.job)
   useEffect(() => {
-    if (!extracting || connection !== 'online') return
+    if (!(extracting || labelling) || connection !== 'online') return
     let timer = 0
     let stopped = false
     const poll = async () => {
+      // The run first: once it has ended, the videos read after it have everything it found
+      if (labelling) await refreshAutoLabel()
       await refreshVideos()
       if (!stopped) timer = window.setTimeout(poll, POLL_MS)
     }
     timer = window.setTimeout(poll, POLL_MS)
     return () => { stopped = true; window.clearTimeout(timer) }
-  }, [extracting, connection, refreshVideos])
+  }, [extracting, labelling, connection, refreshVideos, refreshAutoLabel])
 
   const adoptWorkspace = useCallback((next: Workspace) => {
     generation.current++
     setVideos([])
     setClasses([])
+    setAutoLabel(null)
     setLoaded(false)
     setProblem(null)
     setWorkspace(next)
   }, [])
 
   const value = useMemo<Workbench>(() => ({
-    connection, workspace, videos, classes, loaded, problem, reconnect, refreshVideos, setClasses, adoptWorkspace,
-  }), [connection, workspace, videos, classes, loaded, problem, reconnect, refreshVideos, adoptWorkspace])
+    connection, workspace, videos, classes, autoLabel, loaded, problem,
+    reconnect, refreshVideos, countFrame, refreshAutoLabel, setClasses, setAutoLabel, adoptWorkspace,
+  }), [connection, workspace, videos, classes, autoLabel, loaded, problem, reconnect, refreshVideos, countFrame, refreshAutoLabel, adoptWorkspace])
   return <WorkbenchContext value={value}>{children}</WorkbenchContext>
 }

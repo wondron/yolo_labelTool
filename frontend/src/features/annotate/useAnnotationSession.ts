@@ -18,7 +18,7 @@ interface Session {
 export function useAnnotationSession(
   key: string | null,
   index: number | null,
-  onSaved: (key: string, index: number, snapshot: Snapshot) => void,
+  onSaved: (key: string, index: number, snapshot: Snapshot, before: Snapshot) => void,
 ) {
   const [session, setSession] = useState<Session | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -44,7 +44,7 @@ export function useAnnotationSession(
         saved: snapshot,
         save: async (version, value) => (await saveAnnotation(key, index, version, value.status, value.boxes)).version,
         onState: state => { if (current.current?.saver === saver) setSaveState(state) },
-        onSaved: value => saved.current(key, index, value),
+        onSaved: (value, before) => saved.current(key, index, value, before),
       })
       commit({ key, index, history: startHistory(snapshot), saver })
     }).catch(error => { if (!isAbort(error)) setLoadError(errorMessage(error)) })

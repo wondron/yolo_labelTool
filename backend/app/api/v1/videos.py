@@ -29,6 +29,7 @@ def _item(view: VideoView) -> VideoItem:
         error=view.error,
         frame_count=view.frame_count,
         done_count=view.done_count,
+        suggested_count=view.suggested_count,
         skipped_count=view.skipped_count,
         cover_index=view.cover_index,
     )

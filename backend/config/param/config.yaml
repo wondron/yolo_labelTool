@@ -17,3 +17,14 @@ VIDEO_CONFIG:
   max_frames_per_video: 5000
   # 抽出的图片的 JPEG 质量
   jpeg_quality: 95
+
+AUTO_LABEL_CONFIG:
+  # 自动标注默认用的 YOLO26 模型，ONNX 格式；页面上可以换别的。相对路径从 backend/ 算起
+  # 导出（在装有 ultralytics 的环境里）：yolo export model=best.pt format=onnx
+  model_path: config/model/yolo26.onnx
+  # 置信度低于这个值的框不要；页面上可以改
+  confidence: 0.25
+  # 有 NVIDIA 显卡就用；显卡用不了时自动改用 CPU
+  use_gpu: true
+  # 用第几块显卡，从 0 开始
+  device_id: 0

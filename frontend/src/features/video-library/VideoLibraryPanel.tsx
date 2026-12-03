@@ -30,6 +30,7 @@ function VideoCard({ video, onAnnotate, onDelete }: { video: Video; onAnnotate: 
       <strong title={video.name}>{video.name}</strong>
       <span>{video.durationSeconds > 0 && `${formatDuration(video.durationSeconds)} · `}{video.width}×{video.height} · {formatBytes(video.sizeBytes)}</span>
       <span>每 {video.intervalSeconds} 秒一帧 · 共 {video.frameCount} 帧{video.skippedCount > 0 && ` · 跳过 ${video.skippedCount}`}</span>
+      {video.suggestedCount > 0 && <span className="mg-card-note">自动标注了 {video.suggestedCount} 帧，等你确认</span>}
       <progress className="mg-progress" aria-label={`${video.name} 的标注进度`} value={video.doneCount + video.skippedCount} max={Math.max(video.frameCount, 1)} />
       {video.error && <span className="mg-card-error">{video.error}</span>}
       {video.warning && <span className="mg-card-note">{video.warning}</span>}

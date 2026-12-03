@@ -124,12 +124,16 @@ def encode_jpeg(image: np.ndarray, quality: int) -> bytes:
     return data.tobytes()
 
 
+def decode_jpeg(jpeg: bytes, flags: int = cv2.IMREAD_COLOR) -> np.ndarray | None:
+    """None for a damaged file. cv2.imread has the same trouble with paths as cv2.imwrite."""
+    return cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), flags) if jpeg else None
+
+
 def make_thumbnail(jpeg: bytes, long_side: int, quality: int) -> bytes:
-    data = np.frombuffer(jpeg, dtype=np.uint8)
     # Decoding at a quarter of the size is several times faster and still larger than a thumbnail
-    image = cv2.imdecode(data, cv2.IMREAD_REDUCED_COLOR_4)
+    image = decode_jpeg(jpeg, cv2.IMREAD_REDUCED_COLOR_4)
     if image is None or max(image.shape[:2]) < long_side:
-        image = cv2.imdecode(data, cv2.IMREAD_COLOR)
+        image = decode_jpeg(jpeg)
     if image is None:
         raise errors.internal_error("frame image cannot be decoded")
     scale = long_side / max(image.shape[:2])

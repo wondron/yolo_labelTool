@@ -1,4 +1,4 @@
-import type { VideoItemWire, VideoListResponseWire, VideoResponseWire, VideoStatusWire } from '../../shared/api'
+import type { FrameStatusWire, VideoItemWire, VideoListResponseWire, VideoResponseWire, VideoStatusWire } from '../../shared/api'
 import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../shared/lib'
 
 export type VideoStatus = VideoStatusWire
@@ -25,6 +25,8 @@ export interface Video {
   warning: string | null
   frameCount: number
   doneCount: number
+  /** Labelled by a model, waiting for a person to confirm. */
+  suggestedCount: number
   skippedCount: number
   coverIndex: number | null
 }
@@ -61,6 +63,7 @@ export function toVideo(value: unknown): Video | null {
     warning: asText(body.warning),
     frameCount: asCount(body.frame_count) ?? 0,
     doneCount: asCount(body.done_count) ?? 0,
+    suggestedCount: asCount(body.suggested_count) ?? 0,
     skippedCount: asCount(body.skipped_count) ?? 0,
     coverIndex: asCount(body.cover_index),
   }
@@ -79,6 +82,22 @@ export function toVideoDetail(value: unknown): Video | null {
 /** Frames are still being added. */
 export function isExtracting(video: Pick<Video, 'status'>): boolean {
   return video.status === 'queued' || video.status === 'extracting'
+}
+
+/** Frames without any annotation, not even a suggested one. */
+export function pendingCount({ frameCount, doneCount, suggestedCount, skippedCount }: Video): number {
+  return Math.max(0, frameCount - doneCount - suggestedCount - skippedCount)
+}
+
+/** The same video after one of its frames went from one status to another. */
+export function withFrameMoved(video: Video, from: FrameStatusWire, to: FrameStatusWire): Video {
+  const change = (status: FrameStatusWire) => Number(status === to) - Number(status === from)
+  return {
+    ...video,
+    doneCount: video.doneCount + change('done'),
+    suggestedCount: video.suggestedCount + change('suggested'),
+    skippedCount: video.skippedCount + change('skipped'),
+  }
 }
 
 /** How many frames a video of this length gives; the backend counts the same way. */

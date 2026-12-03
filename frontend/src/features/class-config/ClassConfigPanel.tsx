@@ -9,7 +9,7 @@ import '../../components/management.css'
 import './class-config.css'
 
 export function ClassConfigPanel() {
-  const { classes, loaded, workspace, setClasses } = useWorkbench()
+  const { classes, loaded, workspace, setClasses, refreshAutoLabel } = useWorkbench()
   const [name, setName] = useState('')
   const [editing, setEditing] = useState<LabelClass | null>(null)
   const [busy, setBusy] = useState(false)
@@ -51,6 +51,10 @@ export function ClassConfigPanel() {
     if (await run(() => renameClass(editing.id, editing.name.trim()))) setEditing(null)
   }
 
+  async function remove(id: number) {
+    if (await run(() => deleteClass(id))) await refreshAutoLabel() // it no longer offers what was chosen for this class
+  }
+
   return <div className="mg-page">
     <form className="mg-page-toolbar" onSubmit={event => void add(event)}>
       <label className="mg-search"><Tags size={17} /><input aria-label="新类别名称" placeholder="输入类别名称，如：锅" maxLength={64} value={name} onChange={event => setName(event.target.value)} /></label>
@@ -81,7 +85,7 @@ export function ClassConfigPanel() {
             <td className="mg-number">{usage ? boxes : '…'}</td>
             <td><span className="cc-actions">
               <button type="button" className="icon-button" aria-label={`改名 ${entry.name}`} title="改名" disabled={busy} onClick={() => setEditing(entry)}><Pencil size={15} /></button>
-              <button type="button" className="icon-button" aria-label={`删除 ${entry.name}`} title={blocked ?? '删除'} disabled={busy || !usage || blocked !== null} onClick={() => void run(() => deleteClass(entry.id))}><Trash2 size={15} /></button>
+              <button type="button" className="icon-button" aria-label={`删除 ${entry.name}`} title={blocked ?? '删除'} disabled={busy || !usage || blocked !== null} onClick={() => void remove(entry.id)}><Trash2 size={15} /></button>
             </span></td>
           </tr>
         })}</tbody>

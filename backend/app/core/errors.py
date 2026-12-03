@@ -54,6 +54,12 @@ ERROR_CODES: dict[str, ErrorSpec] = {
     "FRAME_NOT_FOUND": ErrorSpec(404),
     "FRAME_CONFLICT": ErrorSpec(409),
     "LABEL_FILE_INVALID": ErrorSpec(409),
+    # -- auto-labelling with a YOLO26 model
+    "MODEL_NOT_FOUND": ErrorSpec(404),
+    "MODEL_INVALID": ErrorSpec(422),
+    "MODEL_RUNTIME_MISSING": ErrorSpec(503),
+    "AUTO_LABEL_BUSY": ErrorSpec(409),
+    "AUTO_LABEL_EMPTY": ErrorSpec(422),
     # -- dataset (data.yaml, train.txt, val.txt)
     "DATASET_EMPTY": ErrorSpec(422),
     "DATASET_FILE_EXISTS": ErrorSpec(409),
@@ -192,6 +198,31 @@ def frame_conflict(detail: str) -> AppError:
 def label_file_invalid(detail: str) -> AppError:
     """A label file holds something other than `class cx cy w h` lines; saving would lose it."""
     return AppError("LABEL_FILE_INVALID", detail)
+
+
+# -- auto-labelling --------------------------------------------------------------
+
+def model_not_found(detail: str) -> AppError:
+    return AppError("MODEL_NOT_FOUND", detail)
+
+
+def model_invalid(detail: str) -> AppError:
+    """The file is there but cannot be used: not ONNX, damaged, or not a detection model."""
+    return AppError("MODEL_INVALID", detail)
+
+
+def model_runtime_missing(detail: str) -> AppError:
+    """onnxruntime is not installed; everything but auto-labelling works without it."""
+    return AppError("MODEL_RUNTIME_MISSING", detail)
+
+
+def auto_label_busy(detail: str) -> AppError:
+    return AppError("AUTO_LABEL_BUSY", detail)
+
+
+def auto_label_empty(detail: str) -> AppError:
+    """Nothing to do: no frame left to label, or no class to look for."""
+    return AppError("AUTO_LABEL_EMPTY", detail)
 
 
 # -- dataset ---------------------------------------------------------------------

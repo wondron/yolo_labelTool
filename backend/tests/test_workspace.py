@@ -3,7 +3,7 @@
 import unittest
 from pathlib import Path
 
-from app.core.config.settings import load_settings
+from app.core.config.settings import AutoLabelSettings, load_settings
 from tests.support import AppCase
 
 
@@ -70,11 +70,14 @@ class SettingsTest(AppCase):
         settings = load_settings()
         self.assertTrue(settings.storage.default_save_dir.is_absolute())
         self.assertIn("mp4", settings.video.extensions)
+        self.assertEqual(settings.auto_label, AutoLabelSettings())  # what the file says is also the built-in default
 
     def test_values(self):
         settings = self.load("STORAGE_CONFIG: {save_dir: sub/dir}\nVIDEO_CONFIG: {extensions: [.MP4, mov], max_video_gb: 0.5}\n")
         self.assertEqual(settings.storage.default_save_dir.parts[-3:], ("backend", "sub", "dir"))
         self.assertEqual((settings.video.extensions, settings.video.max_video_bytes), (("mp4", "mov"), 2**29))
+        settings = self.load("AUTO_LABEL_CONFIG: {model_path: D:/models/a.onnx, confidence: 0.4, use_gpu: false, device_id: 1}")
+        self.assertEqual(settings.auto_label, AutoLabelSettings(Path("D:/models/a.onnx"), 0.4, False, 1))
 
     def test_mistakes_name_the_key(self):
         for text, key in (
@@ -84,6 +87,10 @@ class SettingsTest(AppCase):
             ("VIDEO_CONFIG: {extensions: ['../x']}", "VIDEO_CONFIG.extensions"),
             ("VIDEO_CONFIG: []", "VIDEO_CONFIG"),
             ("STORAGE_CONFIG: {save_dir: ''}", "STORAGE_CONFIG.save_dir"),
+            ("AUTO_LABEL_CONFIG: {model_path: }", "AUTO_LABEL_CONFIG.model_path"),
+            ("AUTO_LABEL_CONFIG: {confidence: 25}", "AUTO_LABEL_CONFIG.confidence"),
+            ("AUTO_LABEL_CONFIG: {use_gpu: 'no'}", "AUTO_LABEL_CONFIG.use_gpu"),
+            ("AUTO_LABEL_CONFIG: {device_id: -1}", "AUTO_LABEL_CONFIG.device_id"),
             ("- a", "mapping"),
         ):
             with self.assertRaisesRegex(ValueError, key):

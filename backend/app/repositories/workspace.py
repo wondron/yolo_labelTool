@@ -5,9 +5,11 @@ Everything the tool produces is plain files in one directory the user chose:
     images/<key>/<key>_000123.jpg    extracted frames, one folder per video
     labels/<key>/<key>_000123.txt    boxes in YOLO format; an empty file means "no objects here"
     labels/<key>/<key>_000123.skip   the frame was skipped (an empty marker file)
+    labels/<key>/<key>_000123.auto   boxes a model suggests, until a person confirms them
     videos/<key>.json                what is known about one imported video
     classes.txt                      one class per line; the line number is the YOLO class id
     data.yaml, train.txt, val.txt    written by 生成数据集; the directory is then a YOLO dataset
+    auto_label.json                  model and classes chosen for the latest auto-labelling
     .cache/                          uploads in progress and thumbnails; safe to delete when idle
 
 <key> is the video's name plus the start of its SHA-256, see app.repositories.videos.make_key.
@@ -63,6 +65,7 @@ class Workspace:
         self.data_yaml = root / "data.yaml"
         self.train_list = root / "train.txt"
         self.val_list = root / "val.txt"
+        self.auto_label_file = root / "auto_label.json"
         self.uploads_dir = root / ".cache" / "uploads"
         self.thumbs_dir = root / ".cache" / "thumbs"
         # Serializes "read, check, write" on label files and classes.txt

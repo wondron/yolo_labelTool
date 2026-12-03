@@ -20,6 +20,7 @@ class VideoView:
     error: str | None
     frame_count: int
     done_count: int
+    suggested_count: int
     skipped_count: int
     cover_index: int | None  # the frame to show as the video's picture
 
@@ -61,6 +62,7 @@ class BrowseVideosUseCase:
             error=None if job is None else job.error,
             frame_count=len(indexes),
             done_count=found.count(FrameStatus.DONE),
+            suggested_count=found.count(FrameStatus.SUGGESTED),
             skipped_count=found.count(FrameStatus.SKIPPED),
             cover_index=indexes[0] if indexes else None,
         )

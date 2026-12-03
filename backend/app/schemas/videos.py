@@ -22,6 +22,7 @@ class VideoItem(BaseModel):
     warning: str | None = Field(..., description="抽帧完成但需要留意的情况，如文件后半段解不出来")
     frame_count: int
     done_count: int
+    suggested_count: int = Field(..., description="自动标注了、还没有人确认的帧数")
     skipped_count: int
     cover_index: int | None = Field(..., description="用作封面的帧号；还没有帧时为 null")
 

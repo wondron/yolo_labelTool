@@ -42,8 +42,9 @@ class ClassesRepository:
             names[class_id] = name
             return self._save(workspace, names)
 
-    def remove_last(self, workspace: Workspace, class_id: int, used: int) -> list[str]:
-        """used: how many boxes have this class (counted by the caller under the same lock)."""
+    def remove_last(self, workspace: Workspace, class_id: int, used: int, suggested: int) -> list[str]:
+        """used, suggested: how many boxes have this class, confirmed and not (counted by the caller
+        under the same lock)."""
         with workspace.lock:
             names = self.list(workspace)
             self._check_exists(names, class_id)
@@ -51,6 +52,10 @@ class ClassesRepository:
                 raise errors.class_in_use("只能删除最后一个类别：删掉中间的会让后面类别的编号全部错位。可以改名代替")
             if used:
                 raise errors.class_in_use(f"「{names[class_id]}」还有 {used} 个标注框在用，不能删除")
+            if suggested:
+                raise errors.class_in_use(
+                    f"「{names[class_id]}」还有 {suggested} 个自动标注的待确认框在用，请先确认或清除它们"
+                )
             return self._save(workspace, names[:-1])
 
     @staticmethod

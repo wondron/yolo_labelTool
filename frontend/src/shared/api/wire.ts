@@ -65,6 +65,7 @@ export interface VideoItemWire {
   warning: string | null
   frame_count: number
   done_count: number
+  suggested_count: number
   skipped_count: number
   cover_index: number | null
 }
@@ -81,7 +82,7 @@ export interface VideoResponseWire {
 
 // -- /api/videos/{key}/frames ---------------------------------------------------------------
 
-export type FrameStatusWire = 'pending' | 'done' | 'skipped'
+export type FrameStatusWire = 'pending' | 'suggested' | 'done' | 'skipped'
 
 export interface FrameItemWire {
   index: number
@@ -101,6 +102,8 @@ export interface BoxWire {
   y1: number
   x2: number
   y2: number
+  /** Only the boxes of a suggested frame have one. */
+  confidence?: number | null
 }
 
 export interface AnnotationResponseWire {
@@ -114,6 +117,51 @@ export interface SaveAnnotationRequestWire {
   version: string
   status: FrameStatusWire
   boxes: BoxWire[]
+}
+
+// -- /api/auto-label and /api/videos/{key}/suggestions ----------------------------------------
+
+export type AutoLabelStatusWire = 'loading' | 'running' | 'finished' | 'cancelled' | 'failed'
+
+export interface AutoLabelChoicesWire {
+  model_path: string
+  confidence: number
+  class_map: Record<string, number>
+}
+
+export interface AutoLabelJobWire {
+  status: AutoLabelStatusWire
+  device: string | null
+  video_keys: string[]
+  total: number
+  done: number
+  labelled: number
+  boxes: number
+  error: string | null
+}
+
+export interface AutoLabelResponseWire {
+  ok: true
+  choices: AutoLabelChoicesWire
+  job: AutoLabelJobWire | null
+}
+
+export interface ReadModelResponseWire {
+  ok: true
+  model_path: string
+  classes: string[]
+}
+
+export interface StartAutoLabelRequestWire {
+  model_path: string
+  confidence: number
+  video_keys: string[]
+  class_map: Record<string, number>
+}
+
+export interface SuggestionsResponseWire {
+  ok: true
+  frames: number
 }
 
 // -- /api/dataset ---------------------------------------------------------------------------

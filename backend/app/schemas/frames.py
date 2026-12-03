@@ -34,6 +34,7 @@ class BoxItem(BaseModel):
     y1: Fraction
     x2: Fraction
     y2: Fraction
+    confidence: Fraction | None = Field(None, description="模型的置信度；只有待确认的框有")
 
     @model_validator(mode="after")
     def _has_area(self) -> Self:
@@ -53,11 +54,15 @@ class SaveAnnotationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     version: str = Field(..., max_length=64)
-    status: FrameStatus = Field(..., description="done 且没有框表示画面里没有目标；pending 不能带框")
+    status: FrameStatus = Field(
+        ..., description="done 且没有框表示画面里没有目标；pending 不能带框；suggested 用来撤销一次确认，必须带框"
+    )
     boxes: list[BoxItem] = Field(..., max_length=MAX_BOXES_PER_FRAME)
 
     @model_validator(mode="after")
-    def _pending_is_empty(self) -> Self:
+    def _boxes_match_status(self) -> Self:
         if self.status is FrameStatus.PENDING and self.boxes:
             raise ValueError("未标注的帧不能带框")
+        if self.status is FrameStatus.SUGGESTED and not self.boxes:
+            raise ValueError("待确认的帧必须带框")
         return self

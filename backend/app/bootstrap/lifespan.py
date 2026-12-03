@@ -26,8 +26,9 @@ def create_lifespan(settings: Settings):
         try:
             yield
         finally:
-            # A running extraction stops between two frames; the page offers to continue it later
+            # Both stop between two frames; the page offers to continue an extraction later
             await run_in_threadpool(runtime.worker.stop)
+            await run_in_threadpool(runtime.auto_label_worker.stop)
             logger.info("stopped")
 
     return lifespan

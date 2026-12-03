@@ -5,14 +5,17 @@ from dataclasses import dataclass
 from fastapi import Request
 
 from app.core.config.settings import Settings
+from app.repositories.auto_label import AutoLabelRepository
 from app.repositories.classes import ClassesRepository
 from app.repositories.labels import LabelsRepository
 from app.repositories.videos import VideosRepository
 from app.repositories.workspace import WorkspaceManager
+from app.services.auto_label import AutoLabelUseCase
 from app.services.browse_videos import BrowseVideosUseCase
 from app.services.build_dataset import BuildDatasetUseCase
 from app.services.extract_frames import ExtractFramesUseCase
 from app.services.import_video import ImportVideoUseCase
+from app.workers.auto_label import AutoLabelWorker
 from app.workers.extraction import ExtractionWorker
 
 
@@ -29,6 +32,8 @@ class ApplicationState:
     browse_videos: BrowseVideosUseCase
     import_video: ImportVideoUseCase
     build_dataset: BuildDatasetUseCase
+    auto_label: AutoLabelUseCase
+    auto_label_worker: AutoLabelWorker
 
 
 def build_state(settings: Settings) -> ApplicationState:
@@ -37,6 +42,7 @@ def build_state(settings: Settings) -> ApplicationState:
     labels = LabelsRepository()
     classes = ClassesRepository()
     worker = ExtractionWorker(ExtractFramesUseCase(videos, settings.video).run)
+    auto_label = AutoLabelUseCase(videos, labels, classes, AutoLabelRepository(), settings.auto_label)
     return ApplicationState(
         settings=settings,
         workspaces=WorkspaceManager(settings.storage.default_save_dir, settings.storage.choice_file),
@@ -47,6 +53,8 @@ def build_state(settings: Settings) -> ApplicationState:
         browse_videos=BrowseVideosUseCase(videos, labels, worker),
         import_video=ImportVideoUseCase(videos, worker, settings.video),
         build_dataset=BuildDatasetUseCase(videos, labels, classes),
+        auto_label=auto_label,
+        auto_label_worker=AutoLabelWorker(auto_label.run),
     )
 
 
