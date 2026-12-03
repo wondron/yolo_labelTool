@@ -42,6 +42,13 @@ export function zoomAt(viewport: Viewport, at: Point, factor: number, minScale: 
   return { scale, x: at.x - (at.x - viewport.x) * ratio, y: at.y - (at.y - viewport.y) * ratio }
 }
 
+/** Set an absolute `scale` so that the image point under `at` (canvas pixels) stays where it is. */
+export function setScale(viewport: Viewport, at: Point, scale: number, minScale: number): Viewport {
+  const next = clamp(scale, minScale, MAX_SCALE)
+  const ratio = next / viewport.scale
+  return { scale: next, x: at.x - (at.x - viewport.x) * ratio, y: at.y - (at.y - viewport.y) * ratio }
+}
+
 /** Canvas pixels → fractions of the image; outside the image they leave 0..1. */
 export function toFraction(viewport: Viewport, image: Size, at: Point): Point {
   return {

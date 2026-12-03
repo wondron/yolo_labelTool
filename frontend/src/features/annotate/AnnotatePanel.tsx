@@ -230,8 +230,8 @@ export function AnnotatePanel({ visible, place, filter, onPlace, onFilter, onImp
       return
     }
     if (event.altKey) return
-    if (name === 'arrowright' || name === 'd') run(goNext)
-    else if (name === 'arrowleft' || name === 'a') run(goBack)
+    if (name === 'arrowright' || name === 'w') run(goNext)
+    else if (name === 'arrowleft' || name === 'q') run(goBack)
     else if (name === 'delete' || name === 'backspace') run(() => remove(selectedId))
     else if (name === 'escape') setSelectedId(null)
     else if (event.repeat) return // held down, the keys below would run through the video
@@ -284,9 +284,9 @@ export function AnnotatePanel({ visible, place, filter, onPlace, onFilter, onImp
 
     <section className="mg-panel an-main" aria-label="标注">
       <div className="an-toolbar">
-        <button type="button" className="icon-button" aria-label="上一帧" title="上一帧（A / ←）" onClick={goBack}><ArrowLeft size={16} /></button>
+        <button type="button" className="icon-button" aria-label="上一帧" title="上一帧（Q / ←）" onClick={goBack}><ArrowLeft size={16} /></button>
         <span className="an-place">{frame ? <><b>{formatDuration(frame.seconds, true)}</b> / {formatDuration(video.durationSeconds)}</> : '—'}</span>
-        <button type="button" className="icon-button" aria-label="下一帧" title="下一帧（D / →）" onClick={goNext}><ArrowRight size={16} /></button>
+        <button type="button" className="icon-button" aria-label="下一帧" title="下一帧（W / →）" onClick={goNext}><ArrowRight size={16} /></button>
         <span className="an-divider" />
         <button type="button" className="icon-button" aria-label="撤销" title="撤销（Ctrl+Z）" disabled={!session.canUndo} onClick={session.undo}><Undo2 size={16} /></button>
         <button type="button" className="icon-button" aria-label="重做" title="重做（Ctrl+Y）" disabled={!session.canRedo} onClick={session.redo}><Redo2 size={16} /></button>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { boxAt, boxBetween, fitViewport, isLargeEnough, moveBox, resizeBox, toFraction, toScreen, zoomAt } from './geometry'
+import { boxAt, boxBetween, fitViewport, isLargeEnough, moveBox, resizeBox, setScale, toFraction, toScreen, zoomAt } from './geometry'
 
 const image = { width: 1000, height: 500 }
 const box = { x1: 0.2, y1: 0.2, x2: 0.6, y2: 0.6 }
@@ -24,6 +24,21 @@ describe('viewport', () => {
   it('stops zooming at the limits', () => {
     expect(zoomAt({ scale: 0.5, x: 0, y: 0 }, { x: 0, y: 0 }, 0.01, 0.4).scale).toBe(0.4)
     expect(zoomAt({ scale: 20, x: 0, y: 0 }, { x: 0, y: 0 }, 100, 0.4).scale).toBe(24)
+  })
+
+  it('sets an absolute scale and keeps the point under the pointer', () => {
+    const before = { scale: 0.5, x: 10, y: 135 }
+    const at = { x: 110, y: 200 }
+    const after = setScale(before, at, 1.5, 0.1)
+    expect(after.scale).toBe(1.5)
+    const point = toFraction(after, image, at)
+    expect(point.x).toBeCloseTo(toFraction(before, image, at).x, 12)
+    expect(point.y).toBeCloseTo(toFraction(before, image, at).y, 12)
+  })
+
+  it('clamps an absolute scale to the limits', () => {
+    expect(setScale({ scale: 0.5, x: 0, y: 0 }, { x: 0, y: 0 }, 0.01, 0.4).scale).toBe(0.4)
+    expect(setScale({ scale: 20, x: 0, y: 0 }, { x: 0, y: 0 }, 100, 0.4).scale).toBe(24)
   })
 
   it('converts there and back', () => {

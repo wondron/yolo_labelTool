@@ -71,14 +71,14 @@ test('快速连按：换帧后立刻复制上一帧，连按两次无目标只�
   await page.goto('/')
   await settled(page, 0)
   await drag(page, [0.2, 0.2], [0.4, 0.4])
-  await page.keyboard.press('d')
+  await page.keyboard.press('w')
   await page.keyboard.press('c')
   await page.keyboard.press('x') // still on the way: must not skip the frame just annotated
   await expect.poll(() => backend.frame('kitchen', 1).boxes.length).toBe(1)
   expect(backend.frame('kitchen', 1).boxes).toEqual(backend.frame('kitchen', 0).boxes)
   expect(backend.frame('kitchen', 0).status).toBe('done')
 
-  await page.keyboard.press('d')
+  await page.keyboard.press('w')
   await settled(page, 2)
   await page.waitForTimeout(300)
   await page.keyboard.press('n')
@@ -100,7 +100,7 @@ test('别处改过的标注不会被覆盖，重新加载后继续', async ({ pa
   Object.assign(backend.frame('kitchen', 0), { boxes: [other], status: 'done', version: 7 })
   await drag(page, [0.5, 0.5], [0.8, 0.8])
   await expect(page.getByRole('alert')).toContainText('已被别的窗口或工具修改')
-  await page.keyboard.press('d')
+  await page.keyboard.press('w')
   await page.waitForTimeout(300)
   await expect(page).toHaveURL(/frame=0/) // unsaved work is never left behind
   expect(backend.frame('kitchen', 0).boxes).toEqual([other])

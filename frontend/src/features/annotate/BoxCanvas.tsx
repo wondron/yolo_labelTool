@@ -3,7 +3,7 @@ import { LoaderCircle, Maximize, Minus, Plus } from 'lucide-react'
 import { classColor, classTextColor, className, type LabelClass } from '../../entities/label-class'
 import { editorBox, type EditorBox } from './editor'
 import {
-  HANDLES, boxAt, boxBetween, clamp, contains, fitViewport, isLargeEnough, moveBox, resizeBox, toFraction, toScreen, zoomAt,
+  HANDLES, boxAt, boxBetween, clamp, contains, fitViewport, isLargeEnough, moveBox, resizeBox, setScale, toFraction, toScreen, zoomAt,
   type Handle, type Point, type Size, type Viewport,
 } from './geometry'
 
@@ -90,12 +90,26 @@ export function BoxCanvas({
     return () => observer.disconnect()
   }, [])
 
+  const [zoomDraft, setZoomDraft] = useState<string | null>(null)
+
   const zoom = useCallback((factor: number, at: Point) => {
     if (!image) return
     fitted.current = false
     const smallest = fitViewport(image, container).scale / 2
     setViewport(current => current && zoomAt(current, at, factor, smallest))
   }, [image, container])
+
+  function commitZoom() {
+    const typed = zoomDraft
+    setZoomDraft(null)
+    if (!image || !viewport) return
+    const raw = (typed ?? `${Math.round(viewport.scale * 100)}%`).trim().replace(/%/g, '')
+    const percent = Number(raw)
+    if (raw === '' || !Number.isFinite(percent)) return
+    fitted.current = false
+    const smallest = fitViewport(image, container).scale / 2
+    setViewport(current => current && setScale(current, { x: container.width / 2, y: container.height / 2 }, percent / 100, smallest))
+  }
 
   // React's onWheel is passive, and the page must not scroll or zoom as well
   useEffect(() => {
@@ -259,7 +273,12 @@ export function BoxCanvas({
     </div>
     <div className="an-zoom" role="group" aria-label="缩放">
       <button type="button" className="icon-button" aria-label="缩小" title="缩小" onClick={() => zoom(1 / 1.4, centre)}><Minus size={15} /></button>
-      <span>{viewport ? `${Math.round(viewport.scale * 100)}%` : '—'}</span>
+      <input type="text" inputMode="decimal" aria-label="缩放比例" title="缩放比例" disabled={!viewport}
+        value={zoomDraft ?? (viewport ? `${Math.round(viewport.scale * 100)}%` : '—')}
+        onChange={event => setZoomDraft(event.target.value)}
+        onFocus={event => { setZoomDraft(event.currentTarget.value); event.currentTarget.select() }}
+        onBlur={commitZoom}
+        onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() } }} />
       <button type="button" className="icon-button" aria-label="放大" title="放大" onClick={() => zoom(1.4, centre)}><Plus size={15} /></button>
       <button type="button" className="icon-button" aria-label="适应窗口" title="适应窗口（F）" onClick={fit}><Maximize size={14} /></button>
     </div>

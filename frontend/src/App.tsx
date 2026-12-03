@@ -29,15 +29,15 @@ const SHORTCUTS: readonly { keys: readonly string[]; action: string }[] = [
   { keys: ['拖动'], action: '画框；在选中的框里拖动是移动，拖边角是改大小' },
   { keys: ['Shift', '拖动'], action: '在选中的框里面再画一个框' },
   { keys: ['1', '…', '9'], action: '选择类别；选中框时改它的类别' },
-  { keys: ['D', '→'], action: '下一帧' },
-  { keys: ['A', '←'], action: '上一帧' },
+  { keys: ['W', '→'], action: '下一帧' },
+  { keys: ['Q', '←'], action: '上一帧' },
   { keys: ['C'], action: '复制上一帧的框' },
   { keys: ['S'], action: '确认模型标的框，并到下一帧' },
   { keys: ['N'], action: '画面里没有目标（负样本），并到下一帧' },
   { keys: ['X'], action: '跳过这一帧，不放进数据集' },
   { keys: ['Delete'], action: '删除选中的框' },
   { keys: ['Ctrl', 'Z'], action: '撤销；Ctrl+Y 重做' },
-  { keys: ['滚轮'], action: '缩放；按住空格或中键拖动画面，F 适应窗口' },
+  { keys: ['滚轮'], action: '缩放；右下角可填写倍率；按住空格或中键拖动画面，F 适应窗口' },
 ]
 
 function readAddress(): { view: View; place: FramePlace } {
