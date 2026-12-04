@@ -64,6 +64,15 @@ auto_label.json                    上次自动标注选的模型、置信度和
 yolo detect train model=yolo26n.pt data="D:\datasets\kitchen\data.yaml" epochs=100 imgsz=640
 ```
 
+也可以用本仓库 `scripts/` 里的脚本训练和导出（请用 `onnxgpu` 环境的 Python；标注后端不依赖于 ultralytics）：
+
+```powershell
+D:\99-tools\anaconda\envs\onnxgpu\python.exe scripts\train_yolo26.py
+D:\99-tools\anaconda\envs\onnxgpu\python.exe scripts\export_onnx.py
+```
+
+默认数据为 `backend\data\data.yaml`，预训练权重为 `C:\Users\47202\PROJECT\ultralytics\yolo26n.pt`，epochs=100、imgsz=640、device=0，训练输出写到仓库根目录的 `runs\`。导出默认使用 `runs` 下最新一次非 smoke 训练的 `best.pt`（可用 `--model` 指定路径），ONNX 写在该权重同一目录。以上参数均可在命令行覆盖。
+
 划分方式的区别：视频里相邻的帧几乎一样，随机划分会让它们同时出现在两边，验证精度虚高。默认「按时间」（每段视频末尾做验证集）；视频多时「按视频」更能反映对新视频的效果。
 
 ## 自动标注用的模型

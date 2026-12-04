@@ -63,7 +63,15 @@ ERROR_CODES: dict[str, ErrorSpec] = {
     # -- dataset (data.yaml, train.txt, val.txt)
     "DATASET_EMPTY": ErrorSpec(422),
     "DATASET_FILE_EXISTS": ErrorSpec(409),
+    # -- train / export (scripts via onnxgpu; see train-export contract)
+    "TRAIN_EXPORT_BUSY": ErrorSpec(409),
+    "DATA_YAML_NOT_FOUND": ErrorSpec(404),
+    "WEIGHTS_NOT_FOUND": ErrorSpec(404),
+    "TRAIN_ENV_UNAVAILABLE": ErrorSpec(503),
+    "EXPORT_SIMPLIFY_UNAVAILABLE": ErrorSpec(422),
+    "ONNX_INVALID": ErrorSpec(422),
 }
+
 
 _UNREGISTERED = ERROR_CODES["INTERNAL_ERROR"].public_detail or "internal server error"
 
@@ -235,6 +243,30 @@ def dataset_empty(detail: str) -> AppError:
 def dataset_file_exists(detail: str) -> AppError:
     """data.yaml exists and was not written by this tool."""
     return AppError("DATASET_FILE_EXISTS", detail)
+
+
+def train_export_busy(detail: str) -> AppError:
+    return AppError("TRAIN_EXPORT_BUSY", detail)
+
+
+def data_yaml_not_found(detail: str) -> AppError:
+    return AppError("DATA_YAML_NOT_FOUND", detail)
+
+
+def weights_not_found(detail: str) -> AppError:
+    return AppError("WEIGHTS_NOT_FOUND", detail)
+
+
+def train_env_unavailable(detail: str) -> AppError:
+    return AppError("TRAIN_ENV_UNAVAILABLE", detail)
+
+
+def export_simplify_unavailable(detail: str) -> AppError:
+    return AppError("EXPORT_SIMPLIFY_UNAVAILABLE", detail)
+
+
+def onnx_invalid(detail: str) -> AppError:
+    return AppError("ONNX_INVALID", detail)
 
 
 # Codes for HTTPExceptions raised by the framework itself (404 route, 405 method, ...)

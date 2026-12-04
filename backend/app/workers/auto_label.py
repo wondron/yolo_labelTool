@@ -41,6 +41,14 @@ class AutoLabelWorker:
             self._thread = threading.Thread(target=self._run, args=(job,), name="auto-label", daemon=True)
             self._thread.start()
 
+    def active_status(self) -> str | None:
+        """Status string when a run is loading/running in this process; else None."""
+        with self._lock:
+            job = self._job
+            if job is not None and job.active:
+                return str(job.status)
+            return None
+
     def job(self, workspace: Workspace) -> AutoLabelJob | None:
         """The latest run in this process, if it belongs to this save directory."""
         with self._lock:

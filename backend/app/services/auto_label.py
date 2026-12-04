@@ -96,6 +96,11 @@ class AutoLabelUseCase:
             others = {name: number for name, number in choices.class_map.items() if number != class_id}
             self._remembered.save(workspace, replace(choices, class_map=others))
 
+    def set_model_path(self, workspace: Workspace, model_path: str) -> None:
+        """Remember the ONNX path for auto-labelling in this save directory."""
+        choices = self.choices(workspace)
+        self._remembered.save(workspace, replace(choices, model_path=model_path))
+
     def model_classes(self, text: str) -> tuple[Path, list[str]]:
         path = find_model(text)
         return path, read_class_names(path)

@@ -194,3 +194,75 @@ export interface BuildDatasetResponseWire {
   val: SplitStatsWire
   classes: DatasetClassWire[]
 }
+
+// -- /api/train-export ----------------------------------------------------------------------
+
+export type TrainExportKindWire = 'train' | 'export'
+export type TrainExportStatusWire = 'starting' | 'running' | 'cancelling' | 'finished' | 'cancelled' | 'failed'
+
+export interface TrainExportDefaultsWire {
+  default_data_path: string
+  default_project: string
+  default_pretrained_weights: string
+  default_model_path: string
+}
+
+export interface TrainExportJobWire {
+  id: string
+  kind: TrainExportKindWire
+  status: TrainExportStatusWire
+  current_epoch: number | null
+  total_epochs: number | null
+  metrics_note: string | null
+  error: string | null
+  data_path: string | null
+  run_dir: string | null
+  best_pt_path: string | null
+  last_pt_path: string | null
+  onnx_path: string | null
+  used_weights_path: string | null
+  log_tail: string[]
+  log_line_count: number
+  log_truncated: boolean
+}
+
+export interface TrainExportStatusResponseWire {
+  ok: true
+  defaults: TrainExportDefaultsWire
+  job: TrainExportJobWire | null
+}
+
+export interface TrainExportJobResponseWire {
+  ok: true
+  job: TrainExportJobWire | null
+}
+
+export interface StartTrainRequestWire {
+  data: string
+  epochs: number
+  device: string
+  model?: string | null
+  imgsz: number
+  batch?: number | null
+  name: string
+  project?: string | null
+  exist_ok: boolean
+}
+
+export interface StartExportRequestWire {
+  model?: string | null
+  imgsz: number
+  simplify: boolean
+}
+
+export interface ApplyDefaultOnnxRequestWire {
+  onnx_path: string
+  update_workspace_model_path?: boolean
+}
+
+export interface ApplyDefaultOnnxResponseWire {
+  ok: true
+  default_model_path: string
+  backup_path: string | null
+  workspace_model_path: string | null
+}

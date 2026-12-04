@@ -1,5 +1,6 @@
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getAutoLabel, isLabelling, type AutoLabel } from '../../entities/auto-label'
+import { getTrainExport, isTrainExportActive, type TrainExportState } from '../../entities/train-export'
 import type { FrameStatus } from '../../entities/frame'
 import { listClasses, type LabelClass } from '../../entities/label-class'
 import { isExtracting, listVideos, withFrameMoved, type Video } from '../../entities/video'
@@ -18,6 +19,8 @@ export interface Workbench {
   classes: readonly LabelClass[]
   /** Last choices and the run in progress, kept up to date. Null until it was read. */
   autoLabel: AutoLabel | null
+  /** Train/export defaults, latest job, and accumulated logs. Null until first read. */
+  trainExport: TrainExportState | null
   /** True once all of the above was read for the current save directory. */
   loaded: boolean
   /** Why something could not be read. */
@@ -31,6 +34,8 @@ export interface Workbench {
   setClasses: (classes: readonly LabelClass[]) => void
   /** What starting or stopping a run answered with. */
   setAutoLabel: (autoLabel: AutoLabel) => void
+  refreshTrainExport: () => Promise<void>
+  setTrainExport: (trainExport: TrainExportState | null | ((current: TrainExportState | null) => TrainExportState | null)) => void
   /** After the save directory was changed. */
   adoptWorkspace: (workspace: Workspace) => void
 }
@@ -57,6 +62,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [videos, setVideos] = useState<readonly Video[]>([])
   const [classes, setClasses] = useState<readonly LabelClass[]>([])
   const [autoLabel, setAutoLabel] = useState<AutoLabel | null>(null)
+  const [trainExport, setTrainExport] = useState<TrainExportState | null>(null)
+  const trainExportRef = useRef<TrainExportState | null>(null)
+  useEffect(() => { trainExportRef.current = trainExport }, [trainExport])
   const [loaded, setLoaded] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -95,6 +103,11 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   }, [fail])
   const refreshVideos = useCallback(() => refresh(() => listVideos(), setVideos), [refresh])
   const refreshAutoLabel = useCallback(() => refresh(() => getAutoLabel(), setAutoLabel), [refresh])
+  const refreshTrainExport = useCallback(() => refresh(async () => {
+    const previous = trainExportRef.current
+    const since = previous?.job ? previous.job.logLineCount : 0
+    return getTrainExport(since, previous)
+  }, setTrainExport), [refresh])
   const countFrame = useCallback((videoKey: string, from: FrameStatus, to: FrameStatus) => {
     if (from !== to) setVideos(current => current.map(video => video.key === videoKey ? withFrameMoved(video, from, to) : video))
   }, [])
@@ -105,11 +118,15 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     if (readyPath === null) return
     const controller = new AbortController()
     setProblem(null)
-    Promise.all([listVideos(controller.signal), listClasses(controller.signal), getAutoLabel(controller.signal)])
-      .then(([nextVideos, nextClasses, nextAutoLabel]) => {
+    Promise.all([
+      listVideos(controller.signal), listClasses(controller.signal), getAutoLabel(controller.signal),
+      getTrainExport(0, null, controller.signal),
+    ])
+      .then(([nextVideos, nextClasses, nextAutoLabel, nextTrainExport]) => {
         setVideos(nextVideos)
         setClasses(nextClasses)
         setAutoLabel(nextAutoLabel)
+        setTrainExport(nextTrainExport)
         setLoaded(true)
       })
       .catch(error => { if (!isAbort(error)) fail(error) })
@@ -118,33 +135,36 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
 
   const extracting = videos.some(isExtracting)
   const labelling = isLabelling(autoLabel?.job)
+  const training = isTrainExportActive(trainExport?.job)
   useEffect(() => {
-    if (!(extracting || labelling) || connection !== 'online') return
+    if (!(extracting || labelling || training) || connection !== 'online') return
     let timer = 0
     let stopped = false
     const poll = async () => {
       // The run first: once it has ended, the videos read after it have everything it found
       if (labelling) await refreshAutoLabel()
+      if (training) await refreshTrainExport()
       await refreshVideos()
       if (!stopped) timer = window.setTimeout(poll, POLL_MS)
     }
     timer = window.setTimeout(poll, POLL_MS)
     return () => { stopped = true; window.clearTimeout(timer) }
-  }, [extracting, labelling, connection, refreshVideos, refreshAutoLabel])
+  }, [extracting, labelling, training, connection, refreshVideos, refreshAutoLabel, refreshTrainExport])
 
   const adoptWorkspace = useCallback((next: Workspace) => {
     generation.current++
     setVideos([])
     setClasses([])
     setAutoLabel(null)
+    setTrainExport(null)
     setLoaded(false)
     setProblem(null)
     setWorkspace(next)
   }, [])
 
   const value = useMemo<Workbench>(() => ({
-    connection, workspace, videos, classes, autoLabel, loaded, problem,
-    reconnect, refreshVideos, countFrame, refreshAutoLabel, setClasses, setAutoLabel, adoptWorkspace,
-  }), [connection, workspace, videos, classes, autoLabel, loaded, problem, reconnect, refreshVideos, countFrame, refreshAutoLabel, adoptWorkspace])
+    connection, workspace, videos, classes, autoLabel, trainExport, loaded, problem,
+    reconnect, refreshVideos, countFrame, refreshAutoLabel, refreshTrainExport, setClasses, setAutoLabel, setTrainExport, adoptWorkspace,
+  }), [connection, workspace, videos, classes, autoLabel, trainExport, loaded, problem, reconnect, refreshVideos, countFrame, refreshAutoLabel, refreshTrainExport, adoptWorkspace])
   return <WorkbenchContext value={value}>{children}</WorkbenchContext>
 }

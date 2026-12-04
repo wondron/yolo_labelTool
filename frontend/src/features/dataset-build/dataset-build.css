@@ -2,3 +2,34 @@
 .ds-split { margin: 12px 0 8px; }
 .ds-commands { display: flex; flex-direction: column; align-items: flex-start; gap: 9px; padding: 14px 18px; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; }
 .ds-commands p:nth-of-type(2) { margin-top: 8px; }
+
+.ds-job { margin-bottom: 14px; }
+.ds-job-side { margin-top: 6px !important; font-size: 12px !important; }
+
+.ds-log { margin: 0 0 14px; }
+.ds-log-note { margin: 0 0 6px; color: var(--muted); font-size: 12px; }
+.ds-log-body {
+  max-height: 240px; margin: 0; padding: 12px 14px; overflow: auto; border-radius: 8px;
+  background: #f2f5f9; color: #223046; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
+
+.ds-train-grid { display: grid; grid-template-columns: 1.4fr 0.7fr 0.7fr; gap: 0 14px; padding: 0 18px 8px; }
+.ds-advanced { margin: 4px 18px 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: #fafbfd; }
+.ds-advanced > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: #334155; }
+.ds-advanced .mg-field { margin-top: 12px; }
+.ds-check { margin-top: 12px; padding: 0; }
+.ds-hint { display: block; margin: 6px 18px 0; color: var(--muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.ds-actions { display: flex; flex-wrap: wrap; gap: 10px; padding: 12px 18px 16px; }
+.ds-artifacts, .ds-export, .ds-apply { padding: 0 18px 14px; border-top: 1px solid var(--border); }
+.ds-artifacts h3, .ds-export h3, .ds-apply h3 { margin: 14px 0 6px; font-size: 14px; font-weight: 700; color: #223046; }
+.ds-artifacts p, .ds-export > p, .ds-apply p { margin: 4px 0; color: var(--muted); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.ds-inline-banner { padding: 0 18px 8px; }
+.ds-inline-banner .message-banner { margin: 0; }
+
+@media (max-width: 900px) {
+  .ds-train-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 580px) {
+  .ds-train-grid { grid-template-columns: 1fr; }
+}

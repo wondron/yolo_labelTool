@@ -15,6 +15,7 @@ from app.services.browse_videos import BrowseVideosUseCase
 from app.services.build_dataset import BuildDatasetUseCase
 from app.services.extract_frames import ExtractFramesUseCase
 from app.services.import_video import ImportVideoUseCase
+from app.services.train_export import TrainExportEngine, build_engine
 from app.workers.auto_label import AutoLabelWorker
 from app.workers.extraction import ExtractionWorker
 
@@ -34,6 +35,7 @@ class ApplicationState:
     build_dataset: BuildDatasetUseCase
     auto_label: AutoLabelUseCase
     auto_label_worker: AutoLabelWorker
+    train_export: TrainExportEngine
 
 
 def build_state(settings: Settings) -> ApplicationState:
@@ -43,6 +45,12 @@ def build_state(settings: Settings) -> ApplicationState:
     classes = ClassesRepository()
     worker = ExtractionWorker(ExtractFramesUseCase(videos, settings.video).run)
     auto_label = AutoLabelUseCase(videos, labels, classes, AutoLabelRepository(), settings.auto_label)
+    auto_label_worker = AutoLabelWorker(auto_label.run)
+
+    def get_auto_label_status() -> str | None:
+        return auto_label_worker.active_status()
+
+    train_export = build_engine(get_auto_label_status=get_auto_label_status)
     return ApplicationState(
         settings=settings,
         workspaces=WorkspaceManager(settings.storage.default_save_dir, settings.storage.choice_file),
@@ -54,7 +62,8 @@ def build_state(settings: Settings) -> ApplicationState:
         import_video=ImportVideoUseCase(videos, worker, settings.video),
         build_dataset=BuildDatasetUseCase(videos, labels, classes),
         auto_label=auto_label,
-        auto_label_worker=AutoLabelWorker(auto_label.run),
+        auto_label_worker=auto_label_worker,
+        train_export=train_export,
     )
 
 

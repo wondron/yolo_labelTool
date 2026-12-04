@@ -8,6 +8,7 @@ from app.api.v1.classes import router as classes_router
 from app.api.v1.dataset import router as dataset_router
 from app.api.v1.frames import router as frames_router
 from app.api.v1.health import router as health_router
+from app.api.v1.train_export import router as train_export_router
 from app.api.v1.videos import router as videos_router
 from app.api.v1.workspace import router as workspace_router
 from app.schemas.common import ERROR_RESPONSES
@@ -22,6 +23,7 @@ for sub_router in (
     frames_router,
     auto_label_router,
     dataset_router,
+    train_export_router,
 ):
     router.include_router(sub_router, responses=ERROR_RESPONSES)
 

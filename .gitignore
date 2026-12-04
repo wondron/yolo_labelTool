@@ -11,3 +11,6 @@ backend/config/model/
 
 frontend/node_modules/
 frontend/dist/
+
+# YOLO training / export outputs
+runs/

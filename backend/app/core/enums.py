@@ -34,3 +34,16 @@ class SplitMode(StrEnum):
     TIME = "time"  # 每段视频靠后的一部分做验证集
     VIDEO = "video"  # 整段视频归训练集或验证集
     RANDOM = "random"  # 逐帧随机
+
+class TrainExportKind(StrEnum):
+    TRAIN = "train"
+    EXPORT = "export"
+
+
+class TrainExportStatus(StrEnum):
+    STARTING = "starting"  # 已受理，正在拉起子进程
+    RUNNING = "running"
+    CANCELLING = "cancelling"  # 已请求取消，正在中止子进程
+    FINISHED = "finished"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
