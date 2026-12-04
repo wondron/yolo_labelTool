@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type PointerEvent, type Ref } from 'react'
-import { LoaderCircle, Maximize, Minus, Plus } from 'lucide-react'
+import { LoaderCircle, Maximize, Maximize2, Minimize2, Minus, Plus } from 'lucide-react'
 import { classColor, classTextColor, className, type LabelClass } from '../../entities/label-class'
 import { editorBox, type EditorBox } from './editor'
 import {
@@ -52,9 +52,11 @@ interface Props {
 export function BoxCanvas({
   ref, imageUrl, boxes, suggested, classes, selectedId, activeClassId, disabled, onSelect, onChange, onClassMissing, onShown,
 }: Props) {
+  const root = useRef<HTMLDivElement>(null)
   const surface = useRef<HTMLDivElement>(null)
   const horizontal = useRef<SVGLineElement>(null)
   const vertical = useRef<SVGLineElement>(null)
+  const [fullscreen, setFullscreen] = useState(false)
   const [container, setContainer] = useState<Size>({ width: 0, height: 0 })
   // Kept while the next frame loads, so stepping through a video does not flicker or lose the zoom
   const [image, setImage] = useState<(Size & { url: string }) | null>(null)
@@ -89,6 +91,19 @@ export function BoxCanvas({
     observer.observe(element)
     return () => observer.disconnect()
   }, [])
+
+  useEffect(() => {
+    const sync = () => setFullscreen(document.fullscreenElement === root.current)
+    document.addEventListener('fullscreenchange', sync)
+    return () => document.removeEventListener('fullscreenchange', sync)
+  }, [])
+
+  function toggleFullscreen() {
+    const element = root.current
+    if (!element) return
+    const action = document.fullscreenElement === element ? document.exitFullscreen() : element.requestFullscreen()
+    void action.catch(() => {})
+  }
 
   const [zoomDraft, setZoomDraft] = useState<string | null>(null)
 
@@ -227,7 +242,7 @@ export function BoxCanvas({
   const selected = shown.find(box => box.id === (draft?.id ?? selectedId))
   const centre = { x: container.width / 2, y: container.height / 2 }
 
-  return <div className="an-canvas">
+  return <div className="an-canvas" ref={root}>
     <div className={`an-surface ${panning || spaceHeld ? 'is-panning' : ''}`} ref={surface}>
       <img src={imageUrl} alt="当前帧" draggable={false} className={viewport && viewport.scale >= 4 ? 'is-pixelated' : ''}
         style={image && viewport
@@ -271,7 +286,7 @@ export function BoxCanvas({
         ? <p className="an-canvas-note" role="alert">这一帧的图片加载失败，文件可能已被移动或删除</p>
         : !active && <p className="an-canvas-note" role="status"><LoaderCircle size={15} className="spin" />正在加载…</p>}
     </div>
-    <div className="an-zoom" role="group" aria-label="缩放">
+    <div className="an-zoom" role="group" aria-label="缩放与全屏">
       <button type="button" className="icon-button" aria-label="缩小" title="缩小" onClick={() => zoom(1 / 1.4, centre)}><Minus size={15} /></button>
       <input type="text" inputMode="decimal" aria-label="缩放比例" title="缩放比例" disabled={!viewport}
         value={zoomDraft ?? (viewport ? `${Math.round(viewport.scale * 100)}%` : '—')}
@@ -281,6 +296,7 @@ export function BoxCanvas({
         onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() } }} />
       <button type="button" className="icon-button" aria-label="放大" title="放大" onClick={() => zoom(1.4, centre)}><Plus size={15} /></button>
       <button type="button" className="icon-button" aria-label="适应窗口" title="适应窗口（F）" onClick={fit}><Maximize size={14} /></button>
+      <button type="button" className="icon-button" aria-label={fullscreen ? '退出全屏' : '全屏'} title={fullscreen ? '退出全屏（Esc）' : '全屏画布（Esc 退出）'} onClick={toggleFullscreen}>{fullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>
     </div>
   </div>
 }

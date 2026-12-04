@@ -38,6 +38,7 @@ const SHORTCUTS: readonly { keys: readonly string[]; action: string }[] = [
   { keys: ['Delete'], action: '删除选中的框' },
   { keys: ['Ctrl', 'Z'], action: '撤销；Ctrl+Y 重做' },
   { keys: ['滚轮'], action: '缩放；右下角可填写倍率；按住空格或中键拖动画面，F 适应窗口' },
+  { keys: ['全屏'], action: '右下角按钮把画布全屏，Esc 退出' },
 ]
 
 function readAddress(): { view: View; place: FramePlace } {
