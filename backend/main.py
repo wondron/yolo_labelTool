@@ -12,4 +12,4 @@ if __name__ == "__main__":
     import uvicorn
 
     # 抽帧线程和文件锁都在本进程里：只能跑一个进程，不要加 workers。
-    uvicorn.run(app, host=settings.application.host, port=settings.application.port)
+    uvicorn.run("main:app", host=settings.application.host, port=settings.application.port, reload=True)
