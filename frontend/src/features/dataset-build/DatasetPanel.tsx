@@ -1,15 +1,13 @@
 import { useState } from 'react'
 import { ArrowRight, Info, Layers, LoaderCircle, PackageCheck, Tags } from 'lucide-react'
 import { MessageBanner } from '../../components/MessageBanner'
-import { EXPORT_COMMAND } from '../../entities/auto-label'
-import { buildDataset, datasetWarnings, trainCommand, type DatasetSummary, type SplitMode } from '../../entities/dataset'
+import { buildDataset, datasetWarnings, type DatasetSummary, type SplitMode } from '../../entities/dataset'
 import { isTrainExportActive, stopTrainExport, withJob } from '../../entities/train-export'
 import { errorMessage } from '../../shared/api'
-import { Command, EmptyState } from '../../shared/ui'
+import { EmptyState } from '../../shared/ui'
 import { useWorkbench } from '../workbench'
 import '../../components/management.css'
 import './dataset-build.css'
-import { TrainExportJobBanner } from './TrainExportJobBanner'
 import { TrainExportPanel } from './TrainExportPanel'
 
 const SPLITS: readonly { value: SplitMode; label: string; hint: string }[] = [
@@ -86,16 +84,21 @@ export function DatasetPanel({ onAnnotate, onAutoLabel }: { onAnnotate: () => vo
     }
   }
 
-  const yamlFallback = !result && showTrain
-    ? (trainExport?.defaults.defaultDataPath
-      ?? (workspace?.path ? `${workspace.path.replace(/[\\/]$/, '')}\\data.yaml` : null))
-    : null
+  const trainPanel = showTrain ? <TrainExportPanel
+    yamlPath={result?.yamlPath ?? null}
+    canStartDataset={canStartDataset}
+    onAutoLabel={onAutoLabel}
+    fallbackYamlPath={result?.yamlPath ?? null}
+    stopping={stopping}
+    onStop={() => void stop()}
+  /> : null
 
   return <div className="mg-page">
     {error && <MessageBanner kind="error" onClose={() => setError(null)}>{error}</MessageBanner>}
-    {trainExport?.job && <TrainExportJobBanner job={trainExport.job} busy={stopping} onStop={() => void stop()} />}
     <div className="mg-split">
       <div className="ds-main">
+        {/* V16: while train/export is active, bring the flow panel to the front of the main column */}
+        {training && trainPanel}
         <section className="mg-panel" aria-label="选择视频">
           <div className="mg-panel-heading"><h2>放进数据集的视频</h2>
             {annotated.length > 0 && <label className="mg-check-all"><input type="checkbox" checked={all}
@@ -115,25 +118,7 @@ export function DatasetPanel({ onAnnotate, onAutoLabel }: { onAnnotate: () => vo
             </label></li>)}</ul>}
         </section>
         {result && <Result summary={result} />}
-        {!result && yamlFallback && <section className="mg-panel" aria-label="已有数据集">
-          <div className="mg-panel-heading"><h2>已有数据集</h2></div>
-          <p className="ds-hint">当前保存位置下的 <code>data.yaml</code>（若文件尚不存在，开始训练时会报错）：</p>
-          <p className="mg-info" style={{ marginTop: 8 }}><code>{yamlFallback}</code></p>
-        </section>}
-        {showTrain && <TrainExportPanel
-          yamlPath={result?.yamlPath ?? null}
-          canStartDataset={canStartDataset}
-          onAutoLabel={onAutoLabel}
-        />}
-        {result && <section className="mg-panel" aria-label="终端命令">
-          <div className="mg-panel-heading"><h2>也可在终端运行</h2></div>
-          <div className="ds-commands" style={{ borderTop: 0, paddingTop: 0 }}>
-            <p>训练命令（需要装有 ultralytics 的环境）</p>
-            <Command>{trainCommand(result.yamlPath)}</Command>
-            <p>训练完把 best.pt 导出成 ONNX（best.pt 的位置训练结束时会显示），就能在「自动标注」里用它标新视频</p>
-            <Command>{EXPORT_COMMAND}</Command>
-          </div>
-        </section>}
+        {!training && trainPanel}
       </div>
       <aside>
         <section className="mg-panel mg-aside">
