@@ -56,11 +56,13 @@ ACTIVE_STATUSES = frozenset(
     }
 )
 
-# Ultralytics progress lines often look like "  12/100 ..." or "Epoch 12/100".
-_EPOCH_RE = re.compile(
-    r"(?:Epoch\s*)?(?P<cur>\d+)\s*/\s*(?P<total>\d+)",
+# Epoch lines: "Epoch 12/100" / "Epoch 12/100:". Bare "12/100" is accepted only when
+# the denominator equals the requested job.total_epochs (see _parse_epoch).
+_EPOCH_LABELED_RE = re.compile(
+    r"epoch\s*(?:[#:]?\s*)?(?P<cur>\d+)\s*/\s*(?P<total>\d+)",
     re.IGNORECASE,
 )
+_FRACTION_RE = re.compile(r"(?P<cur>\d+)\s*/\s*(?P<total>\d+)")
 _MAP50_RE = re.compile(
     r"mAP50(?:\(B\))?\s*[:=]?\s*(?P<v>\d+(?:\.\d+)?)",
     re.IGNORECASE,
@@ -224,22 +226,46 @@ def _summarize_child_failure(lines: list[str], returncode: int | None) -> str:
     return f"任务失败（退出码 {code}）"
 
 
+def _valid_epoch_pair(cur: int, total: int) -> bool:
+    return total >= 1 and 0 <= cur <= total
+
+
 def _parse_epoch(line: str, job: TrainExportJob) -> None:
+    """Update current/total epochs from a log line; ignore batch or scan N/M.
+
+    Ultralytics train logs mix epoch fractions ("Epoch 1/1" or a leading "1/1")
+    with batch/scan fractions such as "1/850" or "850/850" (image count). The
+    old optional-Epoch regex treated any N/M as an epoch and raised
+    total_epochs when the denominator was larger, so a 1-epoch run could show
+    1/850. Rules: (1) a token after the word Epoch updates current, and fills
+    total only when it is still unset; a known requested total is never
+    overwritten. (2) otherwise only a fraction whose denominator equals the
+    already-known requested total_epochs may update current_epoch.
+    """
     if job.kind != TrainExportKind.TRAIN:
         return
-    match = _EPOCH_RE.search(line)
-    if not match:
-        return
-    cur = int(match.group("cur"))
-    total = int(match.group("total"))
-    if total < 1 or cur < 0 or cur > total + 5:
-        return
-    # Prefer lines that look like training progress (skip tiny fractions like 1/1 in unrelated text)
-    lower = line.lower()
-    if "epoch" in lower or "/" in line:
-        job.current_epoch = cur
-        if job.total_epochs is None or total >= (job.total_epochs or 0):
+
+    labeled = _EPOCH_LABELED_RE.search(line)
+    if labeled:
+        cur = int(labeled.group("cur"))
+        total = int(labeled.group("total"))
+        if not _valid_epoch_pair(cur, total):
+            return
+        if job.total_epochs is None:
             job.total_epochs = total
+        if job.total_epochs is None or cur <= job.total_epochs:
+            job.current_epoch = cur
+        return
+
+    requested = job.total_epochs
+    if requested is None:
+        return
+    for match in _FRACTION_RE.finditer(line):
+        cur = int(match.group("cur"))
+        total = int(match.group("total"))
+        if total == requested and _valid_epoch_pair(cur, total):
+            job.current_epoch = cur
+            return
 
 
 def _parse_metrics(line: str, job: TrainExportJob) -> None:
