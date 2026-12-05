@@ -14,3 +14,10 @@ frontend/dist/
 
 # YOLO training / export outputs
 runs/
+
+# 本机 VS Code 环境（共享的 launch.json 仍纳入版本库）
+.vscode/settings.json
+
+# 验收临时取证与一次性探测脚本
+_acceptance_evidence/
+frontend/e2e/_ui_*.mjs
