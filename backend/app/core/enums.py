@@ -47,3 +47,13 @@ class TrainExportStatus(StrEnum):
     FINISHED = "finished"
     CANCELLED = "cancelled"
     FAILED = "failed"
+
+
+class VideoDetectStatus(StrEnum):
+    STARTING = "starting"  # 已受理：解析源、加载 ONNX 等
+    RUNNING = "running"  # 逐帧检测与/或封装输出视频
+    CANCELLING = "cancelling"  # 已请求取消，正在停下
+    FINISHED = "finished"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+

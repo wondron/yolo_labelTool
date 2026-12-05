@@ -70,6 +70,10 @@ ERROR_CODES: dict[str, ErrorSpec] = {
     "TRAIN_ENV_UNAVAILABLE": ErrorSpec(503),
     "EXPORT_SIMPLIFY_UNAVAILABLE": ErrorSpec(422),
     "ONNX_INVALID": ErrorSpec(422),
+    # -- video detect demo (ONNX overlay video; process-global)
+    "VIDEO_DETECT_BUSY": ErrorSpec(409),
+    "VIDEO_DETECT_SOURCE_NOT_FOUND": ErrorSpec(404),
+    "VIDEO_DETECT_RESULT_NOT_FOUND": ErrorSpec(404),
 }
 
 
@@ -268,6 +272,20 @@ def export_simplify_unavailable(detail: str) -> AppError:
 def onnx_invalid(detail: str) -> AppError:
     return AppError("ONNX_INVALID", detail)
 
+
+
+# -- video detect demo -----------------------------------------------------------
+
+def video_detect_busy(detail: str) -> AppError:
+    return AppError("VIDEO_DETECT_BUSY", detail)
+
+
+def video_detect_source_not_found(detail: str) -> AppError:
+    return AppError("VIDEO_DETECT_SOURCE_NOT_FOUND", detail)
+
+
+def video_detect_result_not_found(detail: str) -> AppError:
+    return AppError("VIDEO_DETECT_RESULT_NOT_FOUND", detail)
 
 # Codes for HTTPExceptions raised by the framework itself (404 route, 405 method, ...)
 _STATUS_CODES = {

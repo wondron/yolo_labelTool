@@ -16,6 +16,7 @@ from app.services.build_dataset import BuildDatasetUseCase
 from app.services.extract_frames import ExtractFramesUseCase
 from app.services.import_video import ImportVideoUseCase
 from app.services.train_export import TrainExportEngine, build_engine
+from app.services.video_detect import VideoDetectEngine, build_engine as build_video_detect_engine
 from app.workers.auto_label import AutoLabelWorker
 from app.workers.extraction import ExtractionWorker
 
@@ -36,6 +37,7 @@ class ApplicationState:
     auto_label: AutoLabelUseCase
     auto_label_worker: AutoLabelWorker
     train_export: TrainExportEngine
+    video_detect: VideoDetectEngine
 
 
 def build_state(settings: Settings) -> ApplicationState:
@@ -51,6 +53,12 @@ def build_state(settings: Settings) -> ApplicationState:
         return auto_label_worker.active_status()
 
     train_export = build_engine(get_auto_label_status=get_auto_label_status)
+    video_detect = build_video_detect_engine(
+        video=settings.video,
+        auto_label=settings.auto_label,
+        get_auto_label_status=get_auto_label_status,
+        get_train_export_busy=train_export.is_busy,
+    )
     return ApplicationState(
         settings=settings,
         workspaces=WorkspaceManager(settings.storage.default_save_dir, settings.storage.choice_file),
@@ -64,6 +72,7 @@ def build_state(settings: Settings) -> ApplicationState:
         auto_label=auto_label,
         auto_label_worker=auto_label_worker,
         train_export=train_export,
+        video_detect=video_detect,
     )
 
 

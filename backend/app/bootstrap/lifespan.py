@@ -29,6 +29,7 @@ def create_lifespan(settings: Settings):
             # Both stop between two frames; the page offers to continue an extraction later
             await run_in_threadpool(runtime.worker.stop)
             await run_in_threadpool(runtime.auto_label_worker.stop)
+            await run_in_threadpool(runtime.video_detect.stop)
             logger.info("stopped")
 
     return lifespan
