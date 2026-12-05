@@ -75,6 +75,7 @@ _EXPORTED_RE = re.compile(
     r"Exported:\s+(?P<path>.+)$",
     re.IGNORECASE,
 )
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 AutoLabelStatusFn = Callable[[], str | None]
 SetWorkspaceModelPathFn = Callable[[str], None]
@@ -277,7 +278,7 @@ def _parse_metrics(line: str, job: TrainExportJob) -> None:
 def _parse_paths(line: str, job: TrainExportJob) -> None:
     saved = _RESULTS_SAVED_RE.search(line)
     if saved and job.kind == TrainExportKind.TRAIN:
-        raw = saved.group("path").strip().strip("'\"")
+        raw = _ANSI_ESCAPE_RE.sub("", saved.group("path")).strip().strip("'\"")
         # Ultralytics may colorize / use relative path
         try:
             path = _resolve(raw)
@@ -286,7 +287,7 @@ def _parse_paths(line: str, job: TrainExportJob) -> None:
         job.run_dir = str(path)
     exported = _EXPORTED_RE.search(line)
     if exported and job.kind == TrainExportKind.EXPORT:
-        raw = exported.group("path").strip().strip("'\"")
+        raw = _ANSI_ESCAPE_RE.sub("", exported.group("path")).strip().strip("'\"")
         try:
             path = _resolve(raw)
         except OSError:
@@ -294,7 +295,28 @@ def _parse_paths(line: str, job: TrainExportJob) -> None:
         job.onnx_path = str(path)
 
 
+def _run_weight_files(run_dir: Path) -> tuple[Path | None, Path | None]:
+    """Return (best.pt, last.pt) under a Ultralytics run directory, if present."""
+    weights = run_dir / "weights"
+    best = weights / "best.pt"
+    last = weights / "last.pt"
+    # Some layouts put weights directly under run_dir
+    if not best.is_file():
+        best = run_dir / "best.pt"
+    if not last.is_file():
+        last = run_dir / "last.pt"
+    return (best if best.is_file() else None, last if last.is_file() else None)
+
+
 def _refresh_artifact_paths(job: TrainExportJob) -> None:
+    """Resolve run_dir / best.pt / last.pt for the active train job.
+
+    Ultralytics with ``exist_ok=false`` increments the run folder. Older builds
+    used ``train2``; current builds use a hyphen (``train-2`` ... ``train-7``).
+    Prefer the matching directory whose ``best.pt`` (else ``last.pt``, else the
+    directory itself) is newest so a stale exact ``runs/train`` never covers a
+    newer ``runs/train-7``.
+    """
     if job.kind != TrainExportKind.TRAIN:
         return
     candidates: list[Path] = []
@@ -302,18 +324,19 @@ def _refresh_artifact_paths(job: TrainExportJob) -> None:
         candidates.append(Path(job.run_dir))
     if job.project and job.name:
         project = Path(job.project)
-        # Ultralytics may bump train -> train2 when exist_ok is false
         if project.is_dir():
-            exact = project / job.name
-            candidates.append(exact)
-            pattern = re.compile(rf"^{re.escape(job.name)}(\d+)?$", re.IGNORECASE)
-            numbered = [
+            # train | train2 | train-7  (and the same for any --name)
+            pattern = re.compile(
+                rf"^{re.escape(job.name)}(?:-?\d+)?$",
+                re.IGNORECASE,
+            )
+            candidates.extend(
                 p for p in project.iterdir() if p.is_dir() and pattern.match(p.name)
-            ]
-            if numbered:
-                newest = max(numbered, key=lambda p: p.stat().st_mtime)
-                candidates.append(newest)
+            )
+
     seen: set[Path] = set()
+    # (has_weights, mtime, run_dir, best, last) -- prefer dirs that actually have pt files
+    scored: list[tuple[int, float, Path, Path | None, Path | None]] = []
     for run_dir in candidates:
         try:
             run_dir = run_dir.resolve()
@@ -322,21 +345,26 @@ def _refresh_artifact_paths(job: TrainExportJob) -> None:
         if run_dir in seen or not run_dir.is_dir():
             continue
         seen.add(run_dir)
-        weights = run_dir / "weights"
-        best = weights / "best.pt"
-        last = weights / "last.pt"
-        # Some layouts put weights directly under run_dir
-        if not best.is_file():
-            best = run_dir / "best.pt"
-        if not last.is_file():
-            last = run_dir / "last.pt"
-        if best.is_file():
-            job.best_pt_path = str(best.resolve())
-            job.run_dir = str(run_dir)
-        if last.is_file():
-            job.last_pt_path = str(last.resolve())
-            if job.run_dir is None:
-                job.run_dir = str(run_dir)
+        best, last = _run_weight_files(run_dir)
+        try:
+            if best is not None:
+                mtime = best.stat().st_mtime
+            elif last is not None:
+                mtime = last.stat().st_mtime
+            else:
+                mtime = run_dir.stat().st_mtime
+        except OSError:
+            continue
+        scored.append((1 if best is not None or last is not None else 0, mtime, run_dir, best, last))
+
+    if not scored:
+        return
+    _has, _mtime, run_dir, best, last = max(scored, key=lambda item: (item[0], item[1]))
+    job.run_dir = str(run_dir)
+    if best is not None:
+        job.best_pt_path = str(best.resolve())
+    if last is not None:
+        job.last_pt_path = str(last.resolve())
 
 
 class TrainExportEngine:
