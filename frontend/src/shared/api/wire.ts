@@ -266,3 +266,82 @@ export interface ApplyDefaultOnnxResponseWire {
   backup_path: string | null
   workspace_model_path: string | null
 }
+
+// --- Video detect demo (`/api/video-detect*`) ---
+
+export type VideoDetectJobStatusWire =
+  | 'starting'
+  | 'running'
+  | 'cancelling'
+  | 'finished'
+  | 'cancelled'
+  | 'failed'
+
+export type VideoDetectDefaultsWire = {
+  model_source: 'default'
+  model_name: string
+  confidence: number
+  max_video_bytes: number
+  extensions: string[]
+}
+
+export type VideoDetectSourceWire = {
+  id: string
+  name: string
+  size_bytes: number
+  width: number
+  height: number
+  fps: number
+  duration_seconds: number
+}
+
+export type VideoDetectJobWire = {
+  id: string
+  status: VideoDetectJobStatusWire
+  current_frame: number | null
+  total_frames: number | null
+  boxes_total: number
+  error: string | null
+  source_id: string
+  source_name: string
+  model_source: 'default' | 'custom'
+  model_name: string
+  confidence: number
+  device: string | null
+  result_ready: boolean
+  result_name: string | null
+  result_media_type: string | null
+  result_url: string | null
+  download_url: string | null
+  log_tail: string[]
+  log_line_count: number
+  log_truncated: boolean
+}
+
+export type VideoDetectStatusWire = {
+  ok: true
+  defaults: VideoDetectDefaultsWire
+  source: VideoDetectSourceWire | null
+  job: VideoDetectJobWire | null
+}
+
+export type VideoDetectSourceResponseWire = {
+  ok: true
+  source: VideoDetectSourceWire
+}
+
+export type VideoDetectSourceDeleteWire = {
+  ok: true
+  deleted: string | null
+}
+
+export type VideoDetectJobResponseWire = {
+  ok: true
+  job: VideoDetectJobWire | null
+}
+
+export type VideoDetectStartRequestWire = {
+  source_id: string
+  confidence?: number | null
+  model_path?: string | null
+}

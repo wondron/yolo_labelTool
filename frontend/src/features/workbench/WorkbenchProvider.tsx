@@ -1,6 +1,7 @@
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getAutoLabel, isLabelling, type AutoLabel } from '../../entities/auto-label'
 import { getTrainExport, isTrainExportActive, type TrainExportState } from '../../entities/train-export'
+import { getVideoDetect, isVideoDetectActive, type VideoDetectState } from '../../entities/video-detect'
 import type { FrameStatus } from '../../entities/frame'
 import { listClasses, type LabelClass } from '../../entities/label-class'
 import { isExtracting, listVideos, withFrameMoved, type Video } from '../../entities/video'
@@ -21,6 +22,8 @@ export interface Workbench {
   autoLabel: AutoLabel | null
   /** Train/export defaults, latest job, and accumulated logs. Null until first read. */
   trainExport: TrainExportState | null
+  /** Video detect demo status (process-global; not tied to the save directory). Null until first read. */
+  videoDetect: VideoDetectState | null
   /** True once all of the above was read for the current save directory. */
   loaded: boolean
   /** Why something could not be read. */
@@ -36,6 +39,8 @@ export interface Workbench {
   setAutoLabel: (autoLabel: AutoLabel) => void
   refreshTrainExport: () => Promise<void>
   setTrainExport: (trainExport: TrainExportState | null | ((current: TrainExportState | null) => TrainExportState | null)) => void
+  refreshVideoDetect: () => Promise<void>
+  setVideoDetect: (videoDetect: VideoDetectState | null | ((current: VideoDetectState | null) => VideoDetectState | null)) => void
   /** After the save directory was changed. */
   adoptWorkspace: (workspace: Workspace) => void
 }
@@ -65,6 +70,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [trainExport, setTrainExport] = useState<TrainExportState | null>(null)
   const trainExportRef = useRef<TrainExportState | null>(null)
   useEffect(() => { trainExportRef.current = trainExport }, [trainExport])
+  const [videoDetect, setVideoDetect] = useState<VideoDetectState | null>(null)
+  const videoDetectRef = useRef<VideoDetectState | null>(null)
+  useEffect(() => { videoDetectRef.current = videoDetect }, [videoDetect])
   const [loaded, setLoaded] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -108,9 +116,24 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     const since = previous?.job ? previous.job.logLineCount : 0
     return getTrainExport(since, previous)
   }, setTrainExport), [refresh])
+  const refreshVideoDetect = useCallback(() => refresh(async () => {
+    const previous = videoDetectRef.current
+    const since = previous?.job ? previous.job.logLineCount : 0
+    return getVideoDetect(since, previous)
+  }, setVideoDetect), [refresh])
   const countFrame = useCallback((videoKey: string, from: FrameStatus, to: FrameStatus) => {
     if (from !== to) setVideos(current => current.map(video => video.key === videoKey ? withFrameMoved(video, from, to) : video))
   }, [])
+
+  // Process-global detect demo: readable without a save directory
+  useEffect(() => {
+    if (connection !== 'online') return
+    const controller = new AbortController()
+    getVideoDetect(0, null, controller.signal)
+      .then(setVideoDetect)
+      .catch(error => { if (!isAbort(error)) fail(error) })
+    return () => controller.abort()
+  }, [connection, attempt, fail])
 
   // Everything in the save directory: at the start, after a switch, and when the backend is back
   const readyPath = connection === 'online' && workspace?.available ? workspace.path : null
@@ -136,21 +159,23 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const extracting = videos.some(isExtracting)
   const labelling = isLabelling(autoLabel?.job)
   const training = isTrainExportActive(trainExport?.job)
+  const detecting = isVideoDetectActive(videoDetect?.job)
   useEffect(() => {
-    if (!(extracting || labelling || training) || connection !== 'online') return
+    if (!(extracting || labelling || training || detecting) || connection !== 'online') return
     let timer = 0
     let stopped = false
     const poll = async () => {
       // The run first: once it has ended, the videos read after it have everything it found
       if (labelling) await refreshAutoLabel()
       if (training) await refreshTrainExport()
+      if (detecting) await refreshVideoDetect()
       // Training changes no frame: reading every video each second would only cost disk reads
       if (extracting || labelling) await refreshVideos()
       if (!stopped) timer = window.setTimeout(poll, POLL_MS)
     }
     timer = window.setTimeout(poll, POLL_MS)
     return () => { stopped = true; window.clearTimeout(timer) }
-  }, [extracting, labelling, training, connection, refreshVideos, refreshAutoLabel, refreshTrainExport])
+  }, [extracting, labelling, training, detecting, connection, refreshVideos, refreshAutoLabel, refreshTrainExport, refreshVideoDetect])
 
   const adoptWorkspace = useCallback((next: Workspace) => {
     generation.current++
@@ -164,8 +189,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo<Workbench>(() => ({
-    connection, workspace, videos, classes, autoLabel, trainExport, loaded, problem,
-    reconnect, refreshVideos, countFrame, refreshAutoLabel, refreshTrainExport, setClasses, setAutoLabel, setTrainExport, adoptWorkspace,
-  }), [connection, workspace, videos, classes, autoLabel, trainExport, loaded, problem, reconnect, refreshVideos, countFrame, refreshAutoLabel, refreshTrainExport, adoptWorkspace])
+    connection, workspace, videos, classes, autoLabel, trainExport, videoDetect, loaded, problem,
+    reconnect, refreshVideos, countFrame, refreshAutoLabel, refreshTrainExport, setClasses, setAutoLabel, setTrainExport,
+    refreshVideoDetect, setVideoDetect, adoptWorkspace,
+  }), [connection, workspace, videos, classes, autoLabel, trainExport, videoDetect, loaded, problem, reconnect, refreshVideos, countFrame, refreshAutoLabel, refreshTrainExport, refreshVideoDetect, adoptWorkspace])
   return <WorkbenchContext value={value}>{children}</WorkbenchContext>
 }

@@ -1,0 +1,1 @@
+export { VideoDetectPanel } from './VideoDetectPanel'
