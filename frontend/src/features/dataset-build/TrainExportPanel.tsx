@@ -1,319 +1,220 @@
-import { useEffect, useState } from 'react'
-import { ArrowRight, LoaderCircle } from 'lucide-react'
-import { Dialog } from '../../components/Dialog'
-import { MessageBanner } from '../../components/MessageBanner'
-import { EXPORT_COMMAND, isLabelling } from '../../entities/auto-label'
-import { trainCommand } from '../../entities/dataset'
-import {
-  applyDefaultOnnx, isTrainExportActive, startExport, startTrain, type ExportParams, type TrainParams,
-} from '../../entities/train-export'
+import { useState, type InputHTMLAttributes, type ReactNode } from 'react'
+import { CheckCircle2, FileOutput, Info, LoaderCircle, Play } from 'lucide-react'
+import { EXPORT_COMMAND } from '../../entities/auto-label'
+import { trainCommand, type DatasetSummary } from '../../entities/dataset'
+import { isTrainExportActive, startExport, startTrain, withJob } from '../../entities/train-export'
 import { errorMessage } from '../../shared/api'
 import { Command } from '../../shared/ui'
 import { useWorkbench } from '../workbench'
-import { JobLog } from './JobLog'
-import { TrainExportJobBanner } from './TrainExportJobBanner'
+import {
+  exportSettingsProblem, toExportParams, toTrainParams, trainSettingsProblem, type TrainSettings,
+} from './settings'
 
-export function TrainExportPanel({
-  yamlPath, canStartDataset, onAutoLabel, fallbackYamlPath, stopping, onStop,
-}: {
-  yamlPath: string | null
-  canStartDataset: boolean
-  onAutoLabel: () => void
-  /** When set, show collapsed terminal fallback commands for this yaml. */
-  fallbackYamlPath: string | null
-  stopping: boolean
-  onStop: () => void
+/** Where the training data comes from. */
+export type DatasetSource =
+  /** Generated on this visit, with the videos and split now chosen. */
+  | { state: 'fresh'; summary: DatasetSummary }
+  /** Generated, then the choice changed; or not generated on this visit. Training generates it first. */
+  | { state: 'stale' | 'none' }
+  | { state: 'blocked'; reason: string }
+
+function NumberInput({ value, onValue, ...rest }: { value: number; onValue: (value: number) => void }
+  & Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'type'>) {
+  return <input type="number" {...rest} value={Number.isNaN(value) ? '' : value} onChange={event => onValue(event.target.valueAsNumber)} />
+}
+
+function SourceLine({ dataset, yamlPath }: { dataset: DatasetSource; yamlPath: string }) {
+  if (dataset.state === 'fresh') {
+    const { train, val } = dataset.summary
+    return <p className="ds-source ds-source-ready"><CheckCircle2 size={15} />
+      <span>用刚生成的数据集：训练集 {train.images} 张 · 验证集 {val.images} 张 <code title={yamlPath}>{yamlPath}</code></span></p>
+  }
+  const text = dataset.state === 'blocked'
+    ? dataset.reason
+    : dataset.state === 'stale'
+      ? '勾选的视频或划分方式改过了，开始训练前会按现在的选择重新生成数据集。'
+      : '开始训练前会按上面勾选的视频和右侧的划分方式生成数据集，用上最新的标注。'
+  return <p className={`ds-source ${dataset.state === 'blocked' ? 'ds-source-blocked' : ''}`}><Info size={15} /><span>{text}</span></p>
+}
+
+/** The two forms: train on the dataset, export weights to ONNX. Progress and results show in TrainExportStatus. */
+export function TrainExportPanel({ settings, onSettings, dataset, yamlPath, onPrepareDataset, generating, onStarted }: {
+  settings: TrainSettings
+  onSettings: (patch: Partial<TrainSettings>) => void
+  dataset: DatasetSource
+  /** The data.yaml training reads. */
+  yamlPath: string
+  /** Writes the dataset of the current choice; rejects with the reason. */
+  onPrepareDataset: () => Promise<DatasetSummary>
+  generating: boolean
+  /** A job was accepted: its progress is worth looking at. */
+  onStarted: () => void
 }) {
-  const { trainExport, setTrainExport, refreshTrainExport, refreshAutoLabel, autoLabel, workspace } = useWorkbench()
+  const { trainExport, setTrainExport, refreshTrainExport } = useWorkbench()
   const job = trainExport?.job ?? null
   const defaults = trainExport?.defaults ?? null
   const active = isTrainExportActive(job)
-  const labelling = isLabelling(autoLabel?.job)
-
-  const dataPath = yamlPath
-    ?? defaults?.defaultDataPath
-    ?? (workspace?.path ? `${workspace.path.replace(/[\\/]$/, '')}\\data.yaml` : '')
-
-  const [epochs, setEpochs] = useState(100)
-  const [device, setDevice] = useState('0')
-  const [model, setModel] = useState('')
-  const [imgsz, setImgsz] = useState(640)
-  const [batch, setBatch] = useState('')
-  const [name, setName] = useState('train')
-  const [project, setProject] = useState('')
-  const [existOk, setExistOk] = useState(false)
+  const [starting, setStarting] = useState<'train' | 'export' | null>(null)
+  const [error, setError] = useState<{ step: 'train' | 'export'; message: string } | null>(null)
+  // Only what the user typed: the weights of a finished training are offered without filling this in,
+  // so a later training is never exported with the weights of an earlier one
   const [exportModel, setExportModel] = useState('')
-  const [exportImgsz, setExportImgsz] = useState(640)
-  const [simplify, setSimplify] = useState(false)
-  const [seeded, setSeeded] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [success, setSuccess] = useState<string | null>(null)
-  const [confirmOpen, setConfirmOpen] = useState(false)
-  const [applying, setApplying] = useState(false)
 
-  useEffect(() => {
-    if (!defaults || seeded) return
-    setModel(defaults.defaultPretrainedWeights)
-    setProject(defaults.defaultProject)
-    setSeeded(true)
-  }, [defaults, seeded])
+  const trainProblem = trainSettingsProblem(settings)
+  const latestTrain = job?.kind === 'train' ? job : null
+  const onlyLast = latestTrain && !latestTrain.bestPtPath && latestTrain.lastPtPath ? latestTrain.lastPtPath : null
+  const exportWeights = exportModel.trim() || latestTrain?.bestPtPath || ''
+  const exportBlocked = onlyLast !== null && !exportModel.trim()
+  const fresh = dataset.state === 'fresh'
 
-  useEffect(() => {
-    if (job?.kind === 'train' && job.status === 'finished' && job.bestPtPath && !exportModel) {
-      setExportModel(job.bestPtPath)
-    }
-  }, [job?.id, job?.status, job?.bestPtPath, job?.kind, exportModel])
-
-  const trainParams = (): TrainParams => ({
-    data: dataPath, epochs, device, model, imgsz, batch, name, project, existOk,
-  })
-  const exportParams = (): ExportParams => ({
-    model: exportModel, imgsz: exportImgsz, simplify,
-  })
-
-  const localTrainError = (() => {
-    if (!dataPath.trim()) return '缺少数据集路径'
-    if (!Number.isInteger(epochs) || epochs < 1) return '训练轮数至少为 1'
-    if (!Number.isInteger(imgsz) || imgsz < 1) return '图像边长至少为 1'
-    if (batch.trim() !== '') {
-      const value = Number(batch)
-      if (!Number.isInteger(value) || value < 1) return '批次大小至少为 1，或留空'
-    }
-    return null
-  })()
-
-  const lockedBest = job?.kind === 'train' && job.bestPtPath ? job.bestPtPath : null
-  const needsExplicitModel = Boolean(job?.kind === 'train' && !job.bestPtPath && job.lastPtPath && !exportModel.trim())
-  const exportDisabledReason = needsExplicitModel
-    ? '没有 best.pt。请在高级参数里把权重指到 last.pt 再导出。'
-    : null
-  const exportReady = !exportDisabledReason && Boolean(lockedBest || exportModel.trim())
-
-  async function runTrain() {
-    if (localTrainError || active || !canStartDataset) return
-    setBusy(true)
+  async function run(step: 'train' | 'export', start: () => Promise<void>) {
+    setStarting(step)
     setError(null)
-    setSuccess(null)
     try {
-      const next = await startTrain(trainParams())
-      setTrainExport(current => current
-        ? { defaults: current.defaults, job: next, logLines: [...next.logTail], logTruncated: next.logTruncated }
-        : current)
+      await start()
+      onStarted()
       await refreshTrainExport()
     } catch (cause) {
-      setError(errorMessage(cause))
+      setError({ step, message: errorMessage(cause) })
     } finally {
-      setBusy(false)
+      setStarting(null)
     }
   }
 
-  async function runExport() {
-    if (active || !exportReady) return
-    setBusy(true)
-    setError(null)
-    setSuccess(null)
-    try {
-      const next = await startExport(exportParams())
-      setTrainExport(current => current
-        ? { defaults: current.defaults, job: next, logLines: [...next.logTail], logTruncated: next.logTruncated }
-        : current)
-      await refreshTrainExport()
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setBusy(false)
-    }
-  }
+  const runTrain = () => run('train', async () => {
+    const data = dataset.state === 'fresh' ? dataset.summary.yamlPath : (await onPrepareDataset()).yamlPath
+    const next = await startTrain(toTrainParams(settings, data))
+    setTrainExport(current => withJob(current, next))
+    setExportModel('')
+    // The ONNX should take the size the model was trained at
+    onSettings({ exportImgsz: settings.imgsz })
+  })
 
-  async function applyDefault() {
-    const onnxPath = job?.onnxPath
-    if (!onnxPath || labelling) return
-    setApplying(true)
-    setError(null)
-    try {
-      const result = await applyDefaultOnnx(onnxPath, true)
-      setConfirmOpen(false)
-      setSuccess(`默认模型已更新：${result.defaultModelPath}${result.backupPath ? `（备份 ${result.backupPath}）` : ''}`)
-      await refreshAutoLabel()
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setApplying(false)
-    }
-  }
+  const runExport = () => run('export', async () => {
+    const next = await startExport(toExportParams(settings, exportWeights))
+    setTrainExport(current => withJob(current, next))
+  })
 
-  const readOnly = active
-  const trainDisabled = busy || active || !canStartDataset || Boolean(localTrainError)
-  const exportDisabled = busy || active || !exportReady
-  const showApply = job?.kind === 'export' && job.status === 'finished' && Boolean(job.onnxPath)
-  const showStatus = Boolean(job || (trainExport?.logLines.length ?? 0) > 0)
+  let trainLabel: ReactNode = fresh ? '开始训练' : '生成数据集并训练'
+  if (starting === 'train') trainLabel = generating ? '正在生成数据集…' : '正在启动…'
+  else if (active && job?.kind === 'train') trainLabel = '正在训练…'
+  const trainDisabled = starting !== null || active || dataset.state === 'blocked' || trainProblem !== null || generating
+  const exportProblem = exportSettingsProblem(settings)
+  const exportDisabled = starting !== null || active || exportBlocked || exportProblem !== null
+
+  let exportSource: ReactNode
+  if (exportModel.trim()) exportSource = <>导出指定的权重 <code title={exportModel}>{exportModel}</code></>
+  else if (latestTrain?.bestPtPath) exportSource = <>导出这次训练的 best.pt <code title={latestTrain.bestPtPath}>{latestTrain.bestPtPath}</code></>
+  else if (onlyLast) {
+    exportSource = <>这次训练没有写出 best.pt。<button type="button" className="mg-text-button" disabled={active}
+      onClick={() => setExportModel(onlyLast)}>改用 last.pt</button>，或在高级参数里指定权重。</>
+  } else exportSource = '不指定权重时，导出输出目录里最近一次训练的 best.pt。'
 
   return <section className="mg-panel ds-flow" aria-label="训练与导出">
     <div className="mg-panel-heading">
       <h2>训练与导出</h2>
-      {dataPath && <span className="ds-flow-summary">数据集 <code>{dataPath}</code></span>}
+      <span className="mg-toolbar-summary">在这台电脑上训练 YOLO26，导出的 ONNX 可以直接用于自动标注</span>
     </div>
 
-    {showStatus && <div className="ds-flow-status">
-      {job && <TrainExportJobBanner job={job} busy={stopping} onStop={onStop} />}
-      <JobLog lines={trainExport?.logLines ?? []} truncated={trainExport?.logTruncated ?? false} active={active} />
-    </div>}
-
-    {(error || success) && <div className="ds-flow-banners">
-      {error && <div className="ds-inline-banner"><MessageBanner kind="error" onClose={() => setError(null)}>{error}</MessageBanner></div>}
-      {success && <div className="ds-inline-banner"><MessageBanner kind="success" onClose={() => setSuccess(null)}>{success}</MessageBanner></div>}
-    </div>}
-
-    <section className="ds-step" data-step="1">
+    <section className="ds-step" aria-label="训练">
       <header className="ds-step-head"><span className="ds-step-index">1</span><h3>训练</h3></header>
+      <SourceLine dataset={dataset} yamlPath={yamlPath} />
 
       <div className="ds-train-grid">
-        <label className="mg-field">数据集
-          <div className="ds-readonly-path" title={dataPath}>{dataPath || '—'}</div>
-          <small>来自本次生成的 data.yaml，或当前保存位置下的默认路径。</small>
-        </label>
         <label className="mg-field">训练轮数
-          <input type="number" min={1} step={1} value={epochs} disabled={readOnly}
-            onChange={event => setEpochs(Number(event.target.value))} />
+          <NumberInput min={1} step={1} value={settings.epochs} disabled={active} onValue={epochs => onSettings({ epochs })} />
+          <small>先用 30～100 轮看效果，不够再加</small>
         </label>
         <label className="mg-field">设备
-          <input type="text" value={device} disabled={readOnly} onChange={event => setDevice(event.target.value)} />
-          <small>GPU 编号，例如 0；没有 GPU 时填 cpu</small>
+          <input type="text" list="ds-devices" value={settings.device} disabled={active} maxLength={32}
+            onChange={event => onSettings({ device: event.target.value })} />
+          <small>显卡编号，如 0；没有显卡填 cpu</small>
         </label>
+        <datalist id="ds-devices"><option value="0" /><option value="1" /><option value="0,1" /><option value="cpu" /></datalist>
       </div>
 
       <details className="ds-advanced">
         <summary>高级参数</summary>
         <div className="ds-advanced-body">
           <label className="mg-field">预训练权重
-            <input type="text" value={model} disabled={readOnly} onChange={event => setModel(event.target.value)} />
+            <input type="text" value={settings.model} disabled={active} placeholder={defaults?.defaultPretrainedWeights ?? '留空用默认'}
+              onChange={event => onSettings({ model: event.target.value })} />
+            <small>留空用默认的 yolo26n.pt；也可以填上次训练的 best.pt 接着学</small>
           </label>
-          <label className="mg-field">图像边长
-            <input type="number" min={1} step={1} value={imgsz} disabled={readOnly}
-              onChange={event => setImgsz(Number(event.target.value))} />
-          </label>
-          <label className="mg-field">批次大小
-            <input type="text" inputMode="numeric" value={batch} disabled={readOnly} placeholder="留空 = 不传"
-              onChange={event => setBatch(event.target.value)} />
-          </label>
-          <label className="mg-field">运行名称
-            <input type="text" value={name} disabled={readOnly} onChange={event => setName(event.target.value)} />
-          </label>
-          <label className="mg-field">输出根目录
-            <input type="text" value={project} disabled={readOnly} onChange={event => setProject(event.target.value)} />
+          <div className="ds-advanced-row">
+            <label className="mg-field">图像边长
+              <NumberInput min={32} step={32} value={settings.imgsz} disabled={active} onValue={imgsz => onSettings({ imgsz })} />
+            </label>
+            <label className="mg-field">批次大小
+              <input type="text" inputMode="numeric" value={settings.batch} disabled={active} placeholder="留空自动"
+                onChange={event => onSettings({ batch: event.target.value })} />
+            </label>
+            <label className="mg-field">运行名称
+              <input type="text" value={settings.name} disabled={active} maxLength={200} onChange={event => onSettings({ name: event.target.value })} />
+            </label>
+          </div>
+          <label className="mg-field">输出目录
+            <input type="text" value={settings.project} disabled={active} placeholder={defaults?.defaultProject ?? '留空用默认'}
+              onChange={event => onSettings({ project: event.target.value })} />
           </label>
           <label className="ds-check">
-            <input type="checkbox" checked={existOk} disabled={readOnly} onChange={event => setExistOk(event.target.checked)} />
+            <input type="checkbox" checked={settings.existOk} disabled={active} onChange={event => onSettings({ existOk: event.target.checked })} />
             覆盖同名运行
           </label>
-          <small className="ds-hint">勾选后会覆盖同名目录；不勾选时实际目录名由训练过程决定（可能变成 train2 等），以任务开始后返回的路径为准。</small>
+          <small className="ds-hint">不勾选时，同名目录已存在会自动改名为 {settings.name.trim() || 'train'}2、{settings.name.trim() || 'train'}3…，实际位置以训练开始后显示的为准。</small>
         </div>
       </details>
 
-      {!canStartDataset && <p className="ds-step-note">先生成数据集，再开始训练。</p>}
-      {localTrainError && canStartDataset && <p className="ds-field-error">{localTrainError}</p>}
-
+      {trainProblem && <p className="ds-field-error" role="alert">{trainProblem}</p>}
+      {error?.step === 'train' && <p className="ds-field-error" role="alert">{error.message}</p>}
       <div className="ds-actions">
         <button type="button" className="mg-btn mg-primary" disabled={trainDisabled} onClick={() => void runTrain()}>
-          {busy && !(active && job?.kind === 'train') ? <LoaderCircle size={16} className="spin" /> : null}
-          {active && job?.kind === 'train' ? '正在训练…' : '开始训练'}
+          {starting === 'train' || (active && job?.kind === 'train') ? <LoaderCircle size={16} className="spin" /> : <Play size={15} />}
+          {trainLabel}
         </button>
+        {active && job?.kind === 'export' && <span className="ds-hint">正在导出，完成后才能训练。</span>}
       </div>
-
-      {(job?.runDir || job?.bestPtPath || job?.lastPtPath) && <div className="ds-artifacts" aria-label="训练产物">
-        <h4>训练产物</h4>
-        {job.runDir && <p>运行目录：<code>{job.runDir}</code></p>}
-        {job.bestPtPath && <p>best.pt：<code>{job.bestPtPath}</code></p>}
-        {job.lastPtPath && <p>last.pt：<code>{job.lastPtPath}</code></p>}
-        {!job.bestPtPath && job.lastPtPath && <p className="ds-hint">没有 best.pt，可用高级参数把权重指到 last.pt 再导出。</p>}
-      </div>}
     </section>
 
-    <section className="ds-step" data-step="2">
+    <section className="ds-step" aria-label="导出 ONNX">
       <header className="ds-step-head"><span className="ds-step-index">2</span><h3>导出 ONNX</h3></header>
-      <p className="ds-step-note">
-        {lockedBest
-          ? <>将优先导出这次训练的 best.pt：<code>{lockedBest}</code></>
-          : exportDisabledReason
-            ?? (exportReady ? '可以开始导出。' : '训练完成并写出 best.pt 后即可导出；也可在高级参数里指定权重。')}
-      </p>
+      <p className="ds-step-note">{exportSource}</p>
       <details className="ds-advanced">
         <summary>高级导出参数</summary>
         <div className="ds-advanced-body">
           <label className="mg-field">权重文件
-            <input type="text" value={exportModel} disabled={readOnly}
-              placeholder="留空则由服务端解析"
+            <input type="text" value={exportModel} disabled={active} placeholder={latestTrain?.bestPtPath ?? '留空：最近一次训练的 best.pt'}
               onChange={event => setExportModel(event.target.value)} />
           </label>
           <label className="mg-field">图像边长
-            <input type="number" min={1} step={1} value={exportImgsz} disabled={readOnly}
-              onChange={event => setExportImgsz(Number(event.target.value))} />
+            <NumberInput min={32} step={32} value={settings.exportImgsz} disabled={active} onValue={exportImgsz => onSettings({ exportImgsz })} />
+            <small>和训练时一致；开始训练时会自动填成训练的边长</small>
           </label>
           <label className="ds-check">
-            <input type="checkbox" checked={simplify} disabled={readOnly} onChange={event => setSimplify(event.target.checked)} />
-            简化 ONNX（需环境已有 onnxslim）
+            <input type="checkbox" checked={settings.simplify} disabled={active} onChange={event => onSettings({ simplify: event.target.checked })} />
+            简化 ONNX（需要环境里有 onnxslim）
           </label>
         </div>
       </details>
+      {exportProblem && <p className="ds-field-error" role="alert">{exportProblem}</p>}
+      {error?.step === 'export' && <p className="ds-field-error" role="alert">{error.message}</p>}
       <div className="ds-actions">
-        <button type="button" className={`mg-btn ${exportReady ? 'mg-primary' : 'mg-secondary'}`}
-          disabled={exportDisabled} onClick={() => void runExport()}>
-          {active && job?.kind === 'export' ? '正在导出…' : '开始导出'}
+        <button type="button" className="mg-btn mg-secondary" disabled={exportDisabled} onClick={() => void runExport()}>
+          {starting === 'export' || (active && job?.kind === 'export') ? <LoaderCircle size={16} className="spin" /> : <FileOutput size={15} />}
+          {starting === 'export' ? '正在启动…' : active && job?.kind === 'export' ? '正在导出…' : '开始导出'}
         </button>
+        <span className="ds-hint">导出完成后，页面顶部可以一键把它用于自动标注。</span>
       </div>
-      {job?.kind === 'export' && job.onnxPath && <div className="ds-artifacts" aria-label="导出产物">
-        <h4>导出产物</h4>
-        <p>ONNX：<code>{job.onnxPath}</code></p>
-      </div>}
     </section>
 
-    {showApply && <section className="ds-step" data-step="3">
-      <header className="ds-step-head"><span className="ds-step-index">3</span><h3>用于自动标注</h3></header>
-      <p className="ds-step-note">已导出：<code>{job!.onnxPath}</code></p>
-      <div className="ds-actions">
-        <button type="button" className="mg-btn mg-primary" disabled={labelling || applying}
-          title={labelling ? '正在自动标注，先停止后再更换默认模型' : undefined}
-          onClick={() => setConfirmOpen(true)}>
-          用作自动标注的默认模型
-        </button>
-        <button type="button" className="mg-btn mg-secondary" onClick={onAutoLabel}>
-          去自动标注<ArrowRight size={16} />
-        </button>
-      </div>
-      {labelling && <p className="ds-hint">正在自动标注，先停止后再更换默认模型，以免替换正在使用的文件。</p>}
-    </section>}
-
-    {fallbackYamlPath && <details className="ds-fallback">
-      <summary>也可在终端运行</summary>
+    <details className="ds-fallback">
+      <summary>也可以在终端运行</summary>
       <div className="ds-commands">
         <p>训练命令（需要装有 ultralytics 的环境）</p>
-        <Command>{trainCommand(fallbackYamlPath)}</Command>
+        <Command>{trainCommand(yamlPath)}</Command>
         <p>训练完把 best.pt 导出成 ONNX（best.pt 的位置训练结束时会显示），就能在「自动标注」里用它标新视频</p>
         <Command>{EXPORT_COMMAND}</Command>
       </div>
-    </details>}
-
-    {confirmOpen && job?.onnxPath && defaults && <Dialog
-      title="用作自动标注的默认模型"
-      onClose={() => { if (!applying) setConfirmOpen(false) }}
-      dismissDisabled={applying}
-    >
-      <div className="dialog-content">
-        <p>将把这次导出的 ONNX 覆盖为自动标注的默认模型：</p>
-        <p><code>{defaults.defaultModelPath}</code></p>
-        <p>若该文件已经存在，会先备份为同目录的 <code>yolo26.onnx.bak</code>（已有 bak 则覆盖这份备份）。</p>
-        <p>正在进行的自动标注仍用已经加载的模型；下次点「开始自动标注」才会用新文件。</p>
-        <p>源文件：<code>{job.onnxPath}</code></p>
-        <div className="dialog-actions">
-          <button type="button" className="mg-btn mg-secondary" data-dialog-initial-focus disabled={applying}
-            onClick={() => setConfirmOpen(false)}>取消</button>
-          <button type="button" className="mg-btn mg-primary" disabled={applying} onClick={() => void applyDefault()}>
-            {applying ? <LoaderCircle size={16} className="spin" /> : null}
-            {applying ? '正在覆盖…' : '覆盖默认模型'}
-          </button>
-        </div>
-      </div>
-    </Dialog>}
+    </details>
   </section>
 }

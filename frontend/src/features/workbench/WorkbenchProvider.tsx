@@ -118,17 +118,17 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     if (readyPath === null) return
     const controller = new AbortController()
     setProblem(null)
-    Promise.all([
-      listVideos(controller.signal), listClasses(controller.signal), getAutoLabel(controller.signal),
-      getTrainExport(0, null, controller.signal),
-    ])
-      .then(([nextVideos, nextClasses, nextAutoLabel, nextTrainExport]) => {
+    Promise.all([listVideos(controller.signal), listClasses(controller.signal), getAutoLabel(controller.signal)])
+      .then(([nextVideos, nextClasses, nextAutoLabel]) => {
         setVideos(nextVideos)
         setClasses(nextClasses)
         setAutoLabel(nextAutoLabel)
-        setTrainExport(nextTrainExport)
         setLoaded(true)
       })
+      .catch(error => { if (!isAbort(error)) fail(error) })
+    // On its own: annotating must not depend on training being readable
+    getTrainExport(0, null, controller.signal)
+      .then(setTrainExport)
       .catch(error => { if (!isAbort(error)) fail(error) })
     return () => controller.abort()
   }, [readyPath, fail])
@@ -144,7 +144,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       // The run first: once it has ended, the videos read after it have everything it found
       if (labelling) await refreshAutoLabel()
       if (training) await refreshTrainExport()
-      await refreshVideos()
+      // Training changes no frame: reading every video each second would only cost disk reads
+      if (extracting || labelling) await refreshVideos()
       if (!stopped) timer = window.setTimeout(poll, POLL_MS)
     }
     timer = window.setTimeout(poll, POLL_MS)

@@ -32,7 +32,7 @@ npm.cmd run dev         # http://localhost:5174，/api 自动转发到 8330
 2. **视频导入**：多选或拖入视频，设抽帧间隔（默认每秒一帧），开始上传。抽帧在后台进行，可以先标已抽出的帧。
 3. **标注工作台**：右侧加类别，在画面上拖动画框，自动保存。常用快捷键：`W`/`Q` 下一帧/上一帧，`1`～`9` 选类别，`C` 复制上一帧的框，`S` 确认模型标的框，`N` 无目标（负样本），`X` 跳过，`Ctrl+Z` 撤销；右下角可将画布全屏（Esc 退出）。完整列表点右上角「?」。
 4. **自动标注**（可选）：有 YOLO26 模型时让它先标。填模型文件，选模型的类别对应这里的哪个类别（同名的自动对上），勾选视频，开始。标出的框是「待确认」：在标注工作台显示成虚线，都对按 `S`，有错直接改，确认前不进数据集。人标过和跳过的帧不会动。
-5. **生成数据集**：选视频和训练/验证集划分方式。页面会给出训练命令，并提醒缺少样本的类别。
+5. **生成数据集、训练、导出**：选视频和训练/验证集划分方式，生成时会提醒缺少样本的类别。同一页可以直接训练：填轮数和设备，点「生成数据集并训练」（先按当前勾选重新生成，免得用上旧的划分），参数会记在浏览器里。进度、剩余时间和日志显示在页面顶部；去别的页面标注时，右上角也有进度，结束时会提示。训练完成点「导出 ONNX」，导出完成点「用它自动标注」就带着新模型进入自动标注；「设为默认模型」会把它复制成以后默认读取的模型（原来的留一份 .bak）。停止训练会先确认。
 
 同一个视频（按内容识别，改名也算同一个）可以再次上传：只补缺少的帧，已有标注不动。所以换更小的间隔、继续中断的抽帧，都是重新上传一次。上传的副本抽完帧就删除，原视频不受影响。
 
@@ -58,7 +58,7 @@ auto_label.json                    上次自动标注选的模型、置信度和
 
 ## 训练 YOLO26
 
-在装有 ultralytics 的环境里运行页面给出的命令，例如：
+一般在「生成数据集」页上训练和导出即可（见上面第 5 步），它调用的就是下面 `scripts/` 里的脚本。也可以在装有 ultralytics 的环境里自己运行命令，例如：
 
 ```powershell
 yolo detect train model=yolo26n.pt data="D:\datasets\kitchen\data.yaml" epochs=100 imgsz=640
@@ -77,13 +77,13 @@ D:\99-tools\anaconda\envs\onnxgpu\python.exe scripts\export_onnx.py
 
 ## 自动标注用的模型
 
-只用 ONNX 格式，由 ONNX Runtime 运行，后端不需要 ultralytics。仓库里不带模型，在装有 ultralytics 的环境里导出：
+只用 ONNX 格式，由 ONNX Runtime 运行，后端不需要 ultralytics。仓库里不带模型：在「生成数据集」页训练并导出，或者在装有 ultralytics 的环境里自己导出：
 
 ```powershell
 yolo export model=best.pt format=onnx
 ```
 
-把导出的文件放到 `backend/config/model/yolo26.onnx`（页面默认读它），或者在页面上填它的完整路径。要的是目标检测模型，一次一张图（`batch=1`，默认就是）；`nms`、`half`、`dynamic` 怎么选都可以。
+把导出的文件放到 `backend/config/model/yolo26.onnx`（页面默认读它），或者在页面上填它的完整路径；页面上刚导出的模型和默认模型可以在模型框下面一键换用。要的是目标检测模型，一次一张图（`batch=1`，默认就是）；`nms`、`half`、`dynamic` 怎么选都可以。
 
 一个典型的循环：先手工标一部分 → 训练 → 导出 → 自动标注剩下的帧并逐帧确认 → 用更多的数据再训练。
 
@@ -127,7 +127,7 @@ backend/
   tests/
 frontend/src/
   App.tsx                      外壳：侧栏、顶栏、页面切换
-  entities/                    每种数据的模型和接口：workspace video frame label-class auto-label dataset
-  features/                    页面功能：annotate video-import video-library class-config auto-label dataset-build save-location
+  entities/                    每种数据的模型和接口：workspace video frame label-class auto-label dataset train-export
+  features/                    页面功能：annotate video-import video-library class-config auto-label dataset-build background-jobs（顶栏里的训练、导出、自动标注进度） save-location
   shared/                      接口客户端、解析、通用组件
 ```

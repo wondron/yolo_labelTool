@@ -1,14 +1,16 @@
-import { useState } from 'react'
-import { ArrowRight, Info, Layers, LoaderCircle, PackageCheck, Tags } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { ArrowDown, ArrowRight, Info, Layers, LoaderCircle, PackageCheck, Tags } from 'lucide-react'
 import { MessageBanner } from '../../components/MessageBanner'
 import { buildDataset, datasetWarnings, type DatasetSummary, type SplitMode } from '../../entities/dataset'
-import { isTrainExportActive, stopTrainExport, withJob } from '../../entities/train-export'
+import { isTrainExportActive } from '../../entities/train-export'
 import { errorMessage } from '../../shared/api'
 import { EmptyState } from '../../shared/ui'
 import { useWorkbench } from '../workbench'
 import '../../components/management.css'
 import './dataset-build.css'
-import { TrainExportPanel } from './TrainExportPanel'
+import { useTrainSettings } from './settings'
+import { TrainExportPanel, type DatasetSource } from './TrainExportPanel'
+import { TrainExportStatus } from './TrainExportStatus'
 
 const SPLITS: readonly { value: SplitMode; label: string; hint: string }[] = [
   { value: 'time', label: '按时间', hint: '每段视频靠后的部分做验证集。只有一两个视频时用这个。' },
@@ -16,39 +18,67 @@ const SPLITS: readonly { value: SplitMode; label: string; hint: string }[] = [
   { value: 'random', label: '随机', hint: '逐帧随机。相邻帧几乎一样，会让验证精度虚高，一般不建议。' },
 ]
 
-function Result({ summary }: { summary: DatasetSummary }) {
+function Result({ summary, stale, onTrain }: { summary: DatasetSummary; stale: boolean; onTrain: () => void }) {
+  const backgrounds = summary.train.backgrounds + summary.val.backgrounds
   return <section className="mg-panel ds-result" aria-label="生成结果">
-    <div className="mg-panel-heading"><h2>已生成</h2><span className="mg-toolbar-summary">训练集 {summary.train.images} 张 · 验证集 {summary.val.images} 张</span></div>
+    <div className="mg-panel-heading">
+      <h2>已生成</h2>
+      <span className="mg-toolbar-summary">训练集 {summary.train.images} 张 · 验证集 {summary.val.images} 张{backgrounds > 0 && ` · 其中负样本 ${backgrounds} 张`}</span>
+    </div>
+    {stale && <p className="mg-warning"><Info size={14} /><span>之后改过勾选的视频或划分方式，这是改动前的结果。重新生成，或直接开始训练（会先重新生成）。</span></p>}
     {datasetWarnings(summary).map(warning => <p key={warning} className="mg-warning"><Info size={14} />{warning}</p>)}
-    <div className="mg-table-scroll"><table className="mg-table">
-      <thead><tr><th>内容</th><th className="mg-number">训练集</th><th className="mg-number">验证集</th></tr></thead>
-      <tbody>
-        <tr><td>图片</td><td className="mg-number">{summary.train.images}</td><td className="mg-number">{summary.val.images}</td></tr>
-        <tr><td>其中无目标（负样本）</td><td className="mg-number">{summary.train.backgrounds}</td><td className="mg-number">{summary.val.backgrounds}</td></tr>
-        {summary.classes.map(entry => <tr key={entry.id}><td><code>{entry.id}</code> {entry.name} 的框</td><td className="mg-number">{entry.train}</td><td className="mg-number">{entry.val}</td></tr>)}
-      </tbody>
-    </table></div>
+    <details className="ds-classes">
+      <summary>各类别的框数（{summary.classes.length} 个类别）</summary>
+      <div className="mg-table-scroll"><table className="mg-table">
+        <thead><tr><th>内容</th><th className="mg-number">训练集</th><th className="mg-number">验证集</th></tr></thead>
+        <tbody>
+          <tr><td>图片</td><td className="mg-number">{summary.train.images}</td><td className="mg-number">{summary.val.images}</td></tr>
+          <tr><td>其中无目标（负样本）</td><td className="mg-number">{summary.train.backgrounds}</td><td className="mg-number">{summary.val.backgrounds}</td></tr>
+          {summary.classes.map(entry => <tr key={entry.id}><td><code>{entry.id}</code> {entry.name} 的框</td><td className="mg-number">{entry.train}</td><td className="mg-number">{entry.val}</td></tr>)}
+        </tbody>
+      </table></div>
+    </details>
+    <div className="ds-result-next">
+      <button type="button" className="mg-text-button" onClick={onTrain}>下一步：训练<ArrowDown size={14} /></button>
+    </div>
   </section>
 }
 
-export function DatasetPanel({ onAnnotate, onAutoLabel }: { onAnnotate: () => void; onAutoLabel: () => void }) {
-  const { videos, workspace, trainExport, setTrainExport, refreshTrainExport } = useWorkbench()
+export function DatasetPanel({ onAnnotate, onAutoLabel, onUseModel }: {
+  onAnnotate: () => void
+  onAutoLabel: () => void
+  /** Open auto labelling with this ONNX model. */
+  onUseModel: (path: string) => void
+}) {
+  const { videos, workspace, trainExport } = useWorkbench()
   const annotated = videos.filter(video => video.doneCount > 0)
   const unconfirmed = videos.reduce((sum, video) => sum + video.suggestedCount, 0)
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set())
   const [split, setSplit] = useState<SplitMode>('time')
   const [percent, setPercent] = useState(20)
   const [busy, setBusy] = useState(false)
-  const [stopping, setStopping] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [result, setResult] = useState<DatasetSummary | null>(null)
+  // With what it was generated, to tell whether training can use it as it is
+  const [result, setResult] = useState<{ summary: DatasetSummary; basis: string } | null>(null)
+  const [settings, updateSettings] = useTrainSettings()
+  const page = useRef<HTMLDivElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
 
   const chosen = annotated.filter(video => !excluded.has(video.key))
   const images = chosen.reduce((sum, video) => sum + video.doneCount, 0)
   const all = chosen.length === annotated.length
-  const training = isTrainExportActive(trainExport?.job)
-  const canStartDataset = annotated.length > 0 || result !== null
-  const showTrain = Boolean(workspace?.available)
+  const job = trainExport?.job ?? null
+  const training = isTrainExportActive(job)
+  const basis = JSON.stringify([chosen.map(video => video.key), split, percent])
+  const yamlPath = result?.summary.yamlPath
+    ?? trainExport?.defaults.defaultDataPath
+    ?? `${(workspace?.path ?? '').replace(/[\\/]$/, '')}\\data.yaml`
+
+  let dataset: DatasetSource
+  if (result && result.basis === basis) dataset = { state: 'fresh', summary: result.summary }
+  else if (annotated.length === 0) dataset = { state: 'blocked', reason: '还没有已标注的帧：先标注一些图片，再来训练。' }
+  else if (chosen.length === 0) dataset = { state: 'blocked', reason: '先在上面勾选要放进数据集的视频。' }
+  else dataset = { state: result ? 'stale' : 'none' }
 
   function toggle(key: string) {
     const next = new Set(excluded)
@@ -56,49 +86,34 @@ export function DatasetPanel({ onAnnotate, onAutoLabel }: { onAnnotate: () => vo
     setExcluded(next)
   }
 
-  async function build() {
-    if (training) return
+  async function generate(): Promise<DatasetSummary> {
     setBusy(true)
-    setError(null)
-    setResult(null)
     try {
-      setResult(await buildDataset({ videoKeys: chosen.map(video => video.key), split, valRatio: percent / 100 }))
-    } catch (cause) {
-      setError(errorMessage(cause))
+      const summary = await buildDataset({ videoKeys: chosen.map(video => video.key), split, valRatio: percent / 100 })
+      setResult({ summary, basis })
+      return summary
     } finally {
       setBusy(false)
     }
   }
 
-  async function stop() {
-    setStopping(true)
+  async function build() {
+    if (training) return
     setError(null)
     try {
-      const job = await stopTrainExport()
-      setTrainExport(current => withJob(current, job))
-      await refreshTrainExport()
+      await generate()
     } catch (cause) {
       setError(errorMessage(cause))
-    } finally {
-      setStopping(false)
     }
   }
 
-  const trainPanel = showTrain ? <TrainExportPanel
-    yamlPath={result?.yamlPath ?? null}
-    canStartDataset={canStartDataset}
-    onAutoLabel={onAutoLabel}
-    fallbackYamlPath={result?.yamlPath ?? null}
-    stopping={stopping}
-    onStop={() => void stop()}
-  /> : null
+  const scrollTo = (target: HTMLElement | null) => target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 
-  return <div className="mg-page">
+  return <div className="mg-page" ref={page}>
     {error && <MessageBanner kind="error" onClose={() => setError(null)}>{error}</MessageBanner>}
+    {trainExport && job && <TrainExportStatus state={trainExport} job={job} settings={settings} onUseModel={onUseModel} />}
     <div className="mg-split">
       <div className="ds-main">
-        {/* V16: while train/export is active, bring the flow panel to the front of the main column */}
-        {training && trainPanel}
         <section className="mg-panel" aria-label="选择视频">
           <div className="mg-panel-heading"><h2>放进数据集的视频</h2>
             {annotated.length > 0 && <label className="mg-check-all"><input type="checkbox" checked={all}
@@ -117,8 +132,12 @@ export function DatasetPanel({ onAnnotate, onAutoLabel }: { onAnnotate: () => vo
               <small>已标 {video.doneCount} / {video.frameCount}</small>
             </label></li>)}</ul>}
         </section>
-        {result && <Result summary={result} />}
-        {!training && trainPanel}
+        {result && <Result summary={result.summary} stale={result.basis !== basis} onTrain={() => scrollTo(panel.current)} />}
+        {/* One place for the panel, whatever runs: moving it would lose what was typed into it */}
+        <div ref={panel} className="ds-anchor">
+          <TrainExportPanel settings={settings} onSettings={updateSettings} dataset={dataset} yamlPath={yamlPath}
+            onPrepareDataset={generate} generating={busy} onStarted={() => scrollTo(page.current)} />
+        </div>
       </div>
       <aside>
         <section className="mg-panel mg-aside">
@@ -137,7 +156,7 @@ export function DatasetPanel({ onAnnotate, onAutoLabel }: { onAnnotate: () => vo
             {busy ? <LoaderCircle size={16} className="spin" /> : <PackageCheck size={17} />}
             {busy ? '正在生成…' : training ? '训练或导出进行中…' : `生成数据集（${images} 张）`}
           </button>
-          {training && <p className="ds-hint">正在训练或导出，无法生成数据集。</p>}
+          {training && <p className="ds-hint">正在训练或导出，完成后才能重新生成数据集。</p>}
         </section>
         <div className="mg-info"><Layers size={14} /><p>不复制图片：在保存位置写入 <code>data.yaml</code>、<code>train.txt</code>、<code>val.txt</code>，整个目录就是 YOLO26 数据集，可以直接拷到别的机器训练。改了标注后重新生成即可。<br />{workspace?.path}</p></div>
       </aside>

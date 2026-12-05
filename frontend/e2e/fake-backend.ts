@@ -1,13 +1,26 @@
 import type { Page, Route } from '@playwright/test'
 import type {
-  AnnotationResponseWire, AutoLabelJobWire, BuildDatasetRequestWire, FrameStatusWire, SaveAnnotationRequestWire,
-  StartAutoLabelRequestWire, VideoItemWire,
+  AnnotationResponseWire, ApplyDefaultOnnxRequestWire, AutoLabelJobWire, BuildDatasetRequestWire, FrameStatusWire,
+  SaveAnnotationRequestWire, StartAutoLabelRequestWire, StartExportRequestWire, StartTrainRequestWire, TrainExportJobWire,
+  VideoItemWire,
 } from '../src/shared/api'
 
 /** An 800×400 grey picture; size matters because boxes are fractions of it. */
 const PICTURE = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="#888"/></svg>`
 
 export const MODEL_PATH = 'D:\\models\\yolo26.onnx'
+
+/** Where a training in the fake backend writes, and the model files it knows. */
+export const TRAINED = {
+  yaml: 'D:\\datasets\\kitchen\\data.yaml',
+  runDir: 'D:\\runs\\train',
+  best: 'D:\\runs\\train\\weights\\best.pt',
+  last: 'D:\\runs\\train\\weights\\last.pt',
+  onnx: 'D:\\runs\\train\\weights\\best.onnx',
+  defaultModel: 'D:\\app\\config\\model\\yolo26.onnx',
+}
+
+const ESC = '\u001b'
 
 interface StoredFrame {
   status: FrameStatusWire
@@ -36,6 +49,17 @@ export class FakeBackend {
   private choices = { model_path: MODEL_PATH, confidence: 0.25, class_map: {} as Record<string, number> }
   /** Requests to fail with this status, as when the backend has stopped. */
   offline = false
+  /** The latest train or export job; every read of it moves it one step on, unless paused. */
+  trainJob: TrainExportJobWire | null = null
+  trainPaused = false
+  /** The next training fails at its first epoch with these log lines. */
+  trainFailure: { lines: string[]; error: string } | null = null
+  readonly trainRequests: StartTrainRequestWire[] = []
+  readonly exportRequests: StartExportRequestWire[] = []
+  readonly applyRequests: ApplyDefaultOnnxRequestWire[] = []
+  cancelRequests = 0
+  private trainLog: string[] = []
+  private jobCount = 0
 
   addVideo(key: string, frameCount: number): void {
     this.videos.unshift({
@@ -71,6 +95,71 @@ export class FakeBackend {
       job.labelled++
       job.boxes++
     } else job.status = 'finished'
+  }
+
+  /** A finished export of TRAINED.best, as if it ran before the page was opened. */
+  exported(): void {
+    this.trainLog = ['Exported: ' + TRAINED.onnx]
+    this.trainJob = this.newJob('export', { status: 'finished', used_weights_path: TRAINED.best, onnx_path: TRAINED.onnx })
+    this.trainJob.log_line_count = 1
+  }
+
+  private newJob(kind: TrainExportJobWire['kind'], patch: Partial<TrainExportJobWire> = {}): TrainExportJobWire {
+    return {
+      id: `job-${++this.jobCount}`, kind, status: 'starting', current_epoch: null, total_epochs: null, metrics_note: null,
+      error: null, data_path: null, run_dir: null, best_pt_path: null, last_pt_path: null, onnx_path: null,
+      used_weights_path: null, log_tail: [], log_line_count: 0, log_truncated: false, ...patch,
+    }
+  }
+
+  private log(line: string): void {
+    this.trainLog.push(line)
+    this.trainJob!.log_line_count = this.trainLog.length
+  }
+
+  /** One step of the job: what the backend would have seen of the script's output by the next read. */
+  stepTrain(): void {
+    const job = this.trainJob
+    if (!job) return
+    if (job.status === 'cancelling') { job.status = 'cancelled'; return }
+    if (job.status === 'starting') {
+      job.status = 'running'
+      this.log(`${ESC}[34m${ESC}[1mUltralytics:${ESC}[0m starting ${job.kind}`)
+      return
+    }
+    if (job.status !== 'running') return
+    if (job.kind === 'export') {
+      Object.assign(job, { status: 'finished', onnx_path: job.used_weights_path!.replace(/\.pt$/, '.onnx') })
+      this.log(`Exported: ${job.onnx_path}`)
+      return
+    }
+    if (this.trainFailure) {
+      for (const line of this.trainFailure.lines) this.log(line)
+      Object.assign(job, { status: 'failed', error: this.trainFailure.error })
+      this.trainFailure = null
+      return
+    }
+    const epoch = (job.current_epoch ?? 0) + 1
+    if (epoch > job.total_epochs!) {
+      Object.assign(job, { status: 'finished', run_dir: TRAINED.runDir, best_pt_path: TRAINED.best, last_pt_path: TRAINED.last })
+      this.log(`Results saved to ${ESC}[1m${TRAINED.runDir}${ESC}[0m`)
+      return
+    }
+    // From the second epoch on, the previous one has written its weights
+    Object.assign(job, { current_epoch: epoch, metrics_note: epoch > 1 ? `mAP50 0.${epoch}00` : null },
+      epoch > 1 ? { run_dir: TRAINED.runDir, best_pt_path: TRAINED.best, last_pt_path: TRAINED.last } : {})
+    this.log(`${ESC}[1m      ${epoch}/${job.total_epochs}${ESC}[0m      1.2G      1.234      2.345`)
+  }
+
+  private trainAnswer(sinceLine: number) {
+    const job = this.trainJob && { ...this.trainJob, log_tail: this.trainLog.slice(sinceLine) }
+    return {
+      defaults: {
+        default_data_path: TRAINED.yaml, default_project: 'D:\\runs',
+        default_pretrained_weights: 'D:\\weights\\yolo26n.pt', default_model_path: TRAINED.defaultModel,
+      },
+      job,
+    }
   }
 
   async install(page: Page): Promise<void> {
@@ -115,8 +204,38 @@ export class FakeBackend {
       await ok({ video: this.videos[0] })
     } else if (path === '/auto-label/model') {
       const { model_path } = request.postDataJSON() as { model_path: string }
-      if (model_path === MODEL_PATH) await ok({ model_path, classes: this.modelClasses })
+      if ([MODEL_PATH, TRAINED.onnx, TRAINED.defaultModel].includes(model_path)) await ok({ model_path, classes: this.modelClasses })
       else await fail(404, 'MODEL_NOT_FOUND', `没有这个模型文件：${model_path}`)
+    } else if (path === '/train-export' && method === 'GET') {
+      if (!this.trainPaused) this.stepTrain()
+      await ok(this.trainAnswer(Number(url.searchParams.get('since_line') ?? 0)))
+    } else if (path === '/train-export' && method === 'DELETE') {
+      this.cancelRequests++
+      const job = this.trainJob
+      if (job && (job.status === 'starting' || job.status === 'running')) job.status = 'cancelling'
+      await ok({ job: this.trainAnswer(0).job }) // the whole log, like the real one
+    } else if (path.startsWith('/train-export/')) {
+      const active = ['starting', 'running', 'cancelling'].includes(this.trainJob?.status ?? '')
+      if (path === '/train-export/default-onnx') {
+        this.applyRequests.push(request.postDataJSON() as ApplyDefaultOnnxRequestWire)
+        this.choices.model_path = TRAINED.defaultModel
+        await ok({ default_model_path: TRAINED.defaultModel, backup_path: `${TRAINED.defaultModel}.bak`, workspace_model_path: TRAINED.defaultModel })
+      } else if (active) await fail(409, 'TRAIN_EXPORT_BUSY', '正在训练或导出，请稍候再试')
+      else if (path === '/train-export/train') {
+        const body = request.postDataJSON() as StartTrainRequestWire
+        this.trainRequests.push(body)
+        this.trainLog = []
+        this.trainJob = this.newJob('train', { total_epochs: body.epochs, data_path: body.data, used_weights_path: body.model ?? 'D:\\weights\\yolo26n.pt' })
+        await ok({ job: this.trainAnswer(0).job })
+      } else {
+        const body = request.postDataJSON() as StartExportRequestWire
+        this.exportRequests.push(body)
+        const weights = body.model ?? (this.trainJob?.kind === 'train' ? this.trainJob.best_pt_path : null)
+        if (!weights) { await fail(404, 'WEIGHTS_NOT_FOUND', '找不到权重文件；可在高级参数中指定 best.pt 或 last.pt'); return }
+        this.trainLog = []
+        this.trainJob = this.newJob('export', { used_weights_path: weights })
+        await ok({ job: this.trainAnswer(0).job })
+      }
     } else if (path === '/auto-label') {
       if (method === 'POST') {
         this.autoLabelRequest = request.postDataJSON() as StartAutoLabelRequestWire

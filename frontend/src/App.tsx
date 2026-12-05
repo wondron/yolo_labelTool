@@ -5,8 +5,11 @@ import {
 } from 'lucide-react'
 import { Dialog } from './components/Dialog'
 import { MessageBanner } from './components/MessageBanner'
+import { isLabelling } from './entities/auto-label'
+import { isTrainExportActive } from './entities/train-export'
 import { AnnotatePanel, type FrameFilter, type FramePlace } from './features/annotate'
 import { AutoLabelPanel } from './features/auto-label'
+import { BackgroundJobs } from './features/background-jobs'
 import { ClassConfigPanel } from './features/class-config'
 import { DatasetPanel } from './features/dataset-build'
 import { SaveLocationDialog } from './features/save-location'
@@ -49,7 +52,7 @@ function readAddress(): { view: View; place: FramePlace } {
 }
 
 export default function App() {
-  const { connection, workspace, problem, classes, videos, reconnect, refreshVideos, adoptWorkspace } = useWorkbench()
+  const { connection, workspace, problem, classes, videos, autoLabel, trainExport, reconnect, refreshVideos, adoptWorkspace } = useWorkbench()
   const [{ view, place }, setAddress] = useState(readAddress)
   const [mobileNav, setMobileNav] = useState(false)
   const [navCollapsed, setNavCollapsed] = useState(false)
@@ -57,6 +60,8 @@ export default function App() {
   const [helpOpen, setHelpOpen] = useState(false)
   const [interval, setInterval] = useState<string | null>(null)
   const [filter, setFilter] = useState<FrameFilter>('all')
+  // The model auto labelling shows next: the one picked there last, or one just exported on the dataset page
+  const [autoModelPath, setAutoModelPath] = useState<string | null>(null)
   const queue = useUploadQueue(() => void refreshVideos())
 
   // A reload comes back to the same page and frame
@@ -88,10 +93,18 @@ export default function App() {
     navigate('annotate')
   }
 
+  function autoLabelWith(modelPath: string) {
+    setAutoModelPath(modelPath)
+    navigate('auto')
+  }
+
   const page = NAVIGATION.find(entry => entry.key === view)!
   const usable = connection === 'online' && workspace?.available === true
   const badges: Partial<Record<View, number>> = {
     videos: videos.length, classes: classes.length, auto: videos.reduce((sum, video) => sum + video.suggestedCount, 0),
+  }
+  const running: Partial<Record<View, boolean>> = {
+    dataset: isTrainExportActive(trainExport?.job), auto: isLabelling(autoLabel?.job),
   }
   const locationName = workspace?.path.split(/[\\/]/).filter(Boolean).at(-1) ?? '—'
 
@@ -103,7 +116,7 @@ export default function App() {
         {NAVIGATION.map(({ key, icon: Icon, name }, position) => <div key={key}>
           {position === 1 && <span className="nav-group-label nav-group-second">数据管理</span>}
           <button type="button" className={`nav-item ${view === key ? 'active' : ''}`} onClick={() => navigate(key)} aria-label={name} title={name} aria-current={view === key ? 'page' : undefined}>
-            <span className="nav-icon"><Icon size={16} strokeWidth={1.6} /></span><span className="nav-label">{name}</span>{badges[key] ? <small>{badges[key]}</small> : null}
+            <span className="nav-icon"><Icon size={16} strokeWidth={1.6} />{running[key] && <span className="nav-running" title="正在进行" aria-hidden="true" />}</span><span className="nav-label">{name}</span>{badges[key] ? <small>{badges[key]}</small> : null}
           </button>
         </div>)}
       </nav>
@@ -120,6 +133,8 @@ export default function App() {
           <div className="topbar-title"><h1>{page.name}</h1><span>YOLO26 视频标注 / {page.description}</span></div>
         </div>
         <div className="topbar-actions">
+          {usable && <BackgroundJobs page={view === 'dataset' || view === 'auto' ? view : 'other'}
+            onDataset={() => navigate('dataset')} onAutoLabel={() => navigate('auto')} onReview={review} />}
           <button type="button" className="icon-button" title="快捷键" aria-label="快捷键" onClick={() => setHelpOpen(true)}><CircleHelp size={17} /></button>
           <button type="button" className="icon-button" title="保存位置" aria-label="保存位置" disabled={!workspace || queue.running} onClick={() => setLocationOpen(true)}><FolderCog size={17} /></button>
         </div>
@@ -135,13 +150,15 @@ export default function App() {
         {usable && view === 'import' && <VideoImportPanel queue={queue} interval={interval ?? String(workspace.limits.defaultIntervalSeconds)} onIntervalChange={setInterval} workspace={workspace} onAnnotate={annotate} />}
         {usable && view === 'videos' && <VideoLibraryPanel onAnnotate={annotate} onImport={() => navigate('import')} />}
         {usable && view === 'classes' && <ClassConfigPanel />}
-        {usable && view === 'auto' && <AutoLabelPanel key={workspace.path} onReview={review} onImport={() => navigate('import')} />}
-        {usable && view === 'dataset' && <DatasetPanel key={workspace.path} onAnnotate={() => annotate()} onAutoLabel={() => navigate('auto')} />}
+        {usable && view === 'auto' && <AutoLabelPanel key={workspace.path} modelPath={autoModelPath} onModelPath={setAutoModelPath}
+          onReview={review} onImport={() => navigate('import')} onTrain={() => navigate('dataset')} />}
+        {usable && view === 'dataset' && <DatasetPanel key={workspace.path} onAnnotate={() => annotate()} onAutoLabel={() => navigate('auto')}
+          onUseModel={autoLabelWith} />}
       </main>
     </div>
 
     {locationOpen && workspace && <SaveLocationDialog workspace={workspace} onClose={() => setLocationOpen(false)}
-      onChosen={next => { adoptWorkspace(next); setPlace({ videoKey: null, index: null }); setFilter('all') }} />}
+      onChosen={next => { adoptWorkspace(next); setPlace({ videoKey: null, index: null }); setFilter('all'); setAutoModelPath(null) }} />}
     {helpOpen && <Dialog title="标注快捷键" onClose={() => setHelpOpen(false)}>
       <div className="dialog-content"><dl className="shortcuts">{SHORTCUTS.map(({ keys, action }) => <div key={action} style={{ display: 'contents' }}>
         <dt>{keys.map(key => key === '…' ? key : <kbd key={key}>{key}</kbd>)}</dt><dd>{action}</dd>

@@ -34,12 +34,20 @@ export interface TrainExportJob {
   logTruncated: boolean
 }
 
+/** When an epoch was first seen running; `at` in ms. */
+export interface EpochSample {
+  epoch: number
+  at: number
+}
+
 /** Latest GET /api/train-export payload, with logs accumulated on the client. */
 export interface TrainExportState {
   defaults: TrainExportDefaults
   job: TrainExportJob | null
   logLines: readonly string[]
   logTruncated: boolean
+  /** Epoch changes seen while polling this job, oldest first; for the time left. */
+  epochSamples: readonly EpochSample[]
 }
 
 export interface TrainParams {
@@ -73,6 +81,23 @@ const STATUSES: readonly TrainExportStatus[] = [
 ]
 const KINDS: readonly TrainExportKind[] = ['train', 'export']
 
+/** Lines kept on the page; a long training prints far more, and only the end matters. */
+export const LOG_LIMIT = 1000
+const EPOCH_SAMPLE_LIMIT = 50
+
+/** A colour or cursor code: ESC [ parameters final-byte. */
+const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]/g
+
+/** Ultralytics colours its console output; the page shows plain text. */
+export function stripAnsi(text: string): string {
+  return text.replace(ANSI, '')
+}
+
+function asPlainText(value: unknown): string | null {
+  const text = asText(value)
+  return text === null ? null : asText(stripAnsi(text))
+}
+
 function toDefaults(value: unknown): TrainExportDefaults | null {
   const body = untrusted<TrainExportDefaultsWire>(value)
   const defaultDataPath = asText(body?.default_data_path)
@@ -85,7 +110,7 @@ function toDefaults(value: unknown): TrainExportDefaults | null {
 
 function toLogTail(value: unknown): string[] | null {
   if (!Array.isArray(value)) return null
-  return value.filter((entry): entry is string => typeof entry === 'string')
+  return value.filter((entry): entry is string => typeof entry === 'string').map(stripAnsi)
 }
 
 export function toTrainExportJob(value: unknown): TrainExportJob | null {
@@ -104,8 +129,8 @@ export function toTrainExportJob(value: unknown): TrainExportJob | null {
     status,
     currentEpoch: asCount(body.current_epoch),
     totalEpochs: asCount(body.total_epochs),
-    metricsNote: asText(body.metrics_note),
-    error: asText(body.error),
+    metricsNote: asPlainText(body.metrics_note),
+    error: asPlainText(body.error),
     dataPath: asText(body.data_path),
     runDir: asText(body.run_dir),
     bestPtPath: asText(body.best_pt_path),
@@ -118,24 +143,18 @@ export function toTrainExportJob(value: unknown): TrainExportJob | null {
   }
 }
 
-export function toTrainExportState(value: unknown, previous: TrainExportState | null = null): TrainExportState | null {
+export function toTrainExportState(
+  value: unknown,
+  previous: TrainExportState | null = null,
+  now = Date.now(),
+): TrainExportState | null {
   const body = untrusted<TrainExportStatusResponseWire>(value)
   const defaults = toDefaults(body?.defaults)
   if (!body || !defaults) return null
-  if (body.job === null || body.job === undefined) {
-    return { defaults, job: null, logLines: [], logTruncated: false }
-  }
+  if (body.job === null || body.job === undefined) return withJob(previous, null, defaults, now)
   const job = toTrainExportJob(body.job)
   if (!job) return null
-  if (!previous || previous.job?.id !== job.id) {
-    return { defaults, job, logLines: [...job.logTail], logTruncated: job.logTruncated }
-  }
-  return {
-    defaults,
-    job,
-    logLines: [...previous.logLines, ...job.logTail],
-    logTruncated: previous.logTruncated || job.logTruncated,
-  }
+  return withJob(previous, job, defaults, now)
 }
 
 export function toTrainExportJobOnly(value: unknown): TrainExportJob | null {
@@ -185,17 +204,61 @@ export function isTrainExportActive(job: TrainExportJob | null | undefined): boo
   return job?.status === 'starting' || job?.status === 'running' || job?.status === 'cancelling'
 }
 
-export function withJob(state: TrainExportState | null, job: TrainExportJob | null, defaults?: TrainExportDefaults): TrainExportState | null {
+/**
+ * The state after a newer answer about `job`: the same job keeps its earlier log lines and epoch samples,
+ * another job starts afresh. Works for a full answer and for one that only has the lines after `since_line`:
+ * `job.logTail` always ends at line `job.logLineCount`, so the lines already kept are not added again.
+ */
+export function withJob(
+  state: TrainExportState | null,
+  job: TrainExportJob | null,
+  defaults?: TrainExportDefaults,
+  now = Date.now(),
+): TrainExportState | null {
   const nextDefaults = defaults ?? state?.defaults
   if (!nextDefaults) return state
-  if (!job) return { defaults: nextDefaults, job: null, logLines: [], logTruncated: false }
-  if (state?.job?.id === job.id) {
-    return {
-      defaults: nextDefaults,
-      job,
-      logLines: [...state.logLines, ...job.logTail],
-      logTruncated: state.logTruncated || job.logTruncated,
-    }
+  if (!job) return { defaults: nextDefaults, job: null, logLines: [], logTruncated: false, epochSamples: [] }
+  const same = state?.job?.id === job.id ? state : null
+  const added = job.logLineCount - (same?.job?.logLineCount ?? 0)
+  // More new lines than the answer carries: the backend dropped some before they were read
+  const gap = same !== null && added > job.logTail.length
+  const fresh = same === null || gap ? job.logTail : job.logTail.slice(job.logTail.length - Math.max(0, added))
+  const lines = same ? [...same.logLines, ...fresh] : [...fresh]
+  const dropped = Math.max(0, lines.length - LOG_LIMIT)
+  return {
+    defaults: nextDefaults,
+    job,
+    logLines: dropped > 0 ? lines.slice(dropped) : lines,
+    logTruncated: (same?.logTruncated ?? false) || job.logTruncated || gap || dropped > 0,
+    epochSamples: nextSamples(same, job, now),
   }
-  return { defaults: nextDefaults, job, logLines: [...job.logTail], logTruncated: job.logTruncated }
+}
+
+/** A sample only when the epoch changed while being watched: the first sight of a job may be mid-epoch. */
+function nextSamples(same: TrainExportState | null, job: TrainExportJob, now: number): readonly EpochSample[] {
+  if (!same?.job || job.kind !== 'train') return []
+  const epoch = job.currentEpoch
+  if (epoch === null || epoch === same.job.currentEpoch) return same.epochSamples
+  return [...same.epochSamples, { epoch, at: now }].slice(-EPOCH_SAMPLE_LIMIT)
+}
+
+/**
+ * Seconds until the last epoch ends, from how long the epochs watched so far took; null until two
+ * epoch changes were seen. The epoch in a sample is the one that just started.
+ */
+export function secondsLeft(samples: readonly EpochSample[], totalEpochs: number | null, now: number): number | null {
+  if (totalEpochs === null || samples.length < 2) return null
+  const first = samples[0]
+  const last = samples[samples.length - 1]
+  const epochs = last.epoch - first.epoch
+  if (epochs <= 0 || last.at <= first.at) return null
+  const perEpoch = (last.at - first.at) / epochs
+  const left = (totalEpochs - last.epoch + 1) * perEpoch - (now - last.at)
+  return Math.max(0, left / 1000)
+}
+
+/** 0..1 of the epochs done (the current one is still running); null before the first epoch. */
+export function trainProgress(job: TrainExportJob): number | null {
+  if (job.kind !== 'train' || job.currentEpoch === null || !job.totalEpochs) return null
+  return Math.min(1, Math.max(0, (job.currentEpoch - 1) / job.totalEpochs))
 }

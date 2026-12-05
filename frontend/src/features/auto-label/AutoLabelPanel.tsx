@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { ArrowRight, CheckCheck, Eraser, Film, Info, LoaderCircle, WandSparkles } from 'lucide-react'
+import { ArrowRight, CheckCheck, CheckCircle2, Eraser, Film, Info, LoaderCircle, WandSparkles } from 'lucide-react'
 import { Dialog } from '../../components/Dialog'
 import { MessageBanner } from '../../components/MessageBanner'
 import {
@@ -7,8 +7,10 @@ import {
   type AutoLabel, type ClassMap, type ModelInfo,
 } from '../../entities/auto-label'
 import { addClass } from '../../entities/label-class'
+import { isTrainExportActive } from '../../entities/train-export'
 import { isExtracting, pendingCount, type Video } from '../../entities/video'
 import { errorMessage, isAbort } from '../../shared/api'
+import { fileName, samePath } from '../../shared/lib'
 import { Command, EmptyState } from '../../shared/ui'
 import { useWorkbench } from '../workbench'
 import { ClassMapTable } from './ClassMapTable'
@@ -23,9 +25,15 @@ function openCount(video: Video): number {
 }
 
 interface Props {
+  /** The model picked last on this page, or handed over by the dataset page; null: the one of the latest run. */
+  modelPath: string | null
+  /** A model was read and is the one shown. */
+  onModelPath: (path: string) => void
   /** Open the frames of a video that wait to be confirmed. */
   onReview: (videoKey: string) => void
   onImport: () => void
+  /** Where a model is trained and exported. */
+  onTrain: () => void
 }
 
 export function AutoLabelPanel(props: Props) {
@@ -34,9 +42,9 @@ export function AutoLabelPanel(props: Props) {
   return <AutoLabelForm autoLabel={autoLabel} {...props} />
 }
 
-function AutoLabelForm({ autoLabel: { choices, job }, onReview, onImport }: Props & { autoLabel: AutoLabel }) {
-  const { videos, classes, setClasses, setAutoLabel, refreshAutoLabel, refreshVideos } = useWorkbench()
-  const [path, setPath] = useState(choices.modelPath)
+function AutoLabelForm({ autoLabel: { choices, job }, modelPath, onModelPath, onReview, onImport, onTrain }: Props & { autoLabel: AutoLabel }) {
+  const { videos, classes, trainExport, setClasses, setAutoLabel, refreshAutoLabel, refreshVideos } = useWorkbench()
+  const [path, setPath] = useState(modelPath ?? choices.modelPath)
   const [confidence, setConfidence] = useState(choices.confidence)
   const [model, setModel] = useState<ModelInfo | null>(null)
   const [modelError, setModelError] = useState<string | null>(null)
@@ -61,6 +69,7 @@ function AutoLabelForm({ autoLabel: { choices, job }, onReview, onImport }: Prop
       setModel(info)
       setPath(info.path)
       setClassMap(defaultClassMap(info.classes, classes, choices.classMap))
+      onModelPath(info.path)
     } catch (cause) {
       if (!isAbort(cause)) setModelError(errorMessage(cause))
     } finally {
@@ -68,12 +77,17 @@ function AutoLabelForm({ autoLabel: { choices, job }, onReview, onImport }: Prop
     }
   }
 
-  // The model of last time, and a run that another window may have started
+  // The model picked last (or of the latest run), and a run that another window may have started
   useEffect(() => {
-    void read(choices.modelPath)
+    void read(modelPath ?? choices.modelPath)
     void refreshAutoLabel()
     return () => readingModel.current?.abort()
   }, []) // once: later the user decides which model is read
+
+  function pick(next: string) {
+    setPath(next)
+    void read(next)
+  }
 
   async function run(change: () => Promise<void>) {
     setBusy(true)
@@ -96,6 +110,16 @@ function AutoLabelForm({ autoLabel: { choices, job }, onReview, onImport }: Prop
   const toReview = job && videos.find(video => job.videoKeys.includes(video.key) && video.suggestedCount > 0)
   const missing = !model ? '先读取模型' : classMap.size === 0 ? '先在「类别对应」里选择要标的类别' : chosen.length === 0 ? '先勾选视频' : null
   const hint = missing ?? (redone > 0 ? `其中 ${redone} 帧待确认的会重新标` : null)
+
+  // Models that are likely wanted: the one just exported on the dataset page, and the default one
+  const trainJob = trainExport?.job ?? null
+  const exported = trainJob?.kind === 'export' && trainJob.status === 'finished' ? trainJob.onnxPath : null
+  const picks = [
+    exported ? { label: '刚导出的', path: exported } : null,
+    trainExport ? { label: '默认', path: trainExport.defaults.defaultModelPath } : null,
+  ].filter((entry): entry is { label: string; path: string } => entry !== null && !samePath(entry.path, path))
+    .filter((entry, index, all) => all.findIndex(other => samePath(other.path, entry.path)) === index)
+  const training = isTrainExportActive(trainJob) && trainJob?.kind === 'train' ? trainJob : null
 
   const start = () => run(async () => {
     setAutoLabel(await startAutoLabel({ modelPath: model!.path, confidence, classMap }, chosen.map(video => video.key)))
@@ -165,7 +189,13 @@ function AutoLabelForm({ autoLabel: { choices, job }, onReview, onImport }: Prop
             </div>
           </form>
           {modelError && <p className="mg-field-error" role="alert">{modelError}</p>}
-          {model && <p>能识别 {model.classes.length} 个类别</p>}
+          {model && <p className="al-model-ok"><CheckCircle2 size={14} /><span><code title={model.path}>{fileName(model.path)}</code> · 能识别 {model.classes.length} 个类别</span></p>}
+          {!labelling && picks.length > 0 && <div className="al-picks" aria-label="换用模型">
+            <span>换用</span>
+            {picks.map(entry => <button type="button" key={entry.path} className="al-pick" title={entry.path} disabled={reading} onClick={() => pick(entry.path)}>
+              {entry.label}<code>{fileName(entry.path)}</code>
+            </button>)}
+          </div>}
           <label className="mg-range">置信度<strong>{confidence.toFixed(2)}</strong>
             <input type="range" min={0.01} max={0.99} step={0.01} value={confidence} disabled={labelling} onChange={event => setConfidence(Number(event.target.value))} />
             <small>低于它的框不要。调低不容易漏，但错框会变多。</small>
@@ -174,11 +204,17 @@ function AutoLabelForm({ autoLabel: { choices, job }, onReview, onImport }: Prop
             {busy || labelling ? <LoaderCircle size={16} className="spin" /> : <WandSparkles size={16} />}{labelling ? '正在自动标注…' : `开始自动标注（${frames} 帧）`}
           </button>
           {!labelling && hint && <p>{hint}</p>}
+          {training && <p className="al-note">正在训练模型{training.currentEpoch !== null && training.totalEpochs ? `（第 ${training.currentEpoch} / ${training.totalEpochs} 轮）` : ''}：训练和自动标注都用显卡，同时跑会互相拖慢。</p>}
         </section>
-        <div className="mg-info"><Info size={14} /><div>
-          <p>还没有模型？先手工标一部分，用「生成数据集」给的命令训练，再把 best.pt 导出成 ONNX（在装有 ultralytics 的环境里）：</p>
-          <Command>{EXPORT_COMMAND}</Command>
-        </div></div>
+        {!model && !reading && <div className="mg-info"><Info size={14} /><div className="al-no-model">
+          <p>还没有模型？先手工标一部分帧，到「生成数据集」训练并导出 ONNX，导出后点「用它自动标注」就会带着模型回到这里。</p>
+          <button type="button" className="mg-btn mg-secondary mg-small" onClick={onTrain}>去训练<ArrowRight size={14} /></button>
+          <details>
+            <summary>模型在别的机器上训练？</summary>
+            <p>在装有 ultralytics 的环境里把 best.pt 导出成 ONNX，再把文件路径填到上面：</p>
+            <Command>{EXPORT_COMMAND}</Command>
+          </details>
+        </div></div>}
       </aside>
     </div>
 

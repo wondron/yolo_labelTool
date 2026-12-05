@@ -52,7 +52,8 @@ code, kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .nav-item:hover { background: var(--hover); }
 .nav-item.active { background: var(--active); color: var(--primary); font-weight: 500; }
 .nav-item small { font-size: 12px; color: var(--muted); margin-left: auto; font-weight: 400; font-variant-numeric: tabular-nums; }
-.nav-icon { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 10px; background: rgba(22,26,29,.04); flex-shrink: 0; color: #374151; }
+.nav-icon { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 10px; background: rgba(22,26,29,.04); flex-shrink: 0; color: #374151; }
+.nav-running { position: absolute; top: 2px; right: 2px; width: 7px; height: 7px; border: 1.5px solid #f6f7f8; border-radius: 50%; background: #3b82f6; animation: pulse 1.4s infinite; }
 .collapse-navigation { width: 32px; height: 32px; border-radius: 10px; }
 .collapse-navigation:hover { background: rgba(0,0,0,.04); }
 .sidebar-bottom { margin-top: auto; padding-top: 24px; }

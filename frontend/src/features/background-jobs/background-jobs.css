@@ -1,0 +1,27 @@
+/* Long jobs in the top bar, on every page */
+.jobs { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+.job-pill {
+  position: relative; display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; height: 30px; padding: 0 11px;
+  overflow: hidden; border: 1px solid #d7e2ff; border-radius: 99px; background: #f5f8ff; color: var(--primary);
+  font-size: 13px; line-height: 1; white-space: nowrap;
+}
+button.job-pill:hover { background: #ebf1ff; border-color: #c2d2ff; }
+.job-pill-text { color: #334155; font-weight: 600; }
+.job-pill-value { color: var(--primary); font-weight: 700; font-variant-numeric: tabular-nums; }
+.job-pill-bar { position: absolute; left: 0; bottom: 0; height: 2px; background: #6f96d2; transition: width .4s ease; }
+
+.job-notice { gap: 0; padding: 0; }
+.job-notice-open { display: inline-flex; align-items: center; gap: 6px; height: 100%; padding: 0 6px 0 11px; color: inherit; }
+.job-notice-open strong { font-weight: 700; }
+.job-notice-open:hover strong { text-decoration: underline; }
+.job-notice-dismiss { display: grid; place-items: center; width: 26px; height: 100%; color: #8490a1; }
+.job-notice-dismiss:hover { color: #334155; }
+.job-ok { border-color: #cfe5d9; background: #f3faf6; color: #2f7d4a; }
+.job-bad { border-color: #efd9d5; background: #fff8f7; color: #a1554a; }
+
+@media (max-width: 640px) {
+  .job-pill-text { display: none; }
+  .job-pill { padding: 0 9px; }
+  .job-notice-open { padding: 0 4px 0 9px; }
+}
