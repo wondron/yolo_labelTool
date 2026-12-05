@@ -32,6 +32,8 @@ export function toClassUsage(value: unknown): ReadonlyMap<number, number> | null
 const PALETTE = [
   '#ff3b30', '#0a84ff', '#34c759', '#ff9f0a', '#bf5af2', '#00c7be',
   '#ffd60a', '#ff2d92', '#5e5ce6', '#a2845e', '#64d2ff', '#9be000',
+  '#ff4fd8', '#ff6d00', '#12a178', '#afb42b', '#ff375f', '#1de9b6',
+  '#ff8a65', '#00a0d2',
 ] as const
 
 /** Ids never change, so neither does the colour of a class. */
