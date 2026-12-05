@@ -17,5 +17,7 @@ describe('train settings', () => {
     expect(trainSettingsProblem({ ...DEFAULT_SETTINGS, device: ' ' })).toMatch(/设备/)
     expect(trainSettingsProblem({ ...DEFAULT_SETTINGS, batch: '1.5' })).toBe('批次大小至少为 1，或留空')
     expect(trainSettingsProblem({ ...DEFAULT_SETTINGS, batch: '16' })).toBeNull()
+    // project / name / existOk are no longer UI escape hatches; blank name must not block start
+    expect(trainSettingsProblem({ ...DEFAULT_SETTINGS, name: '  ' })).toBeNull()
   })
 })

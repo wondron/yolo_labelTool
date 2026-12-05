@@ -11,7 +11,7 @@ export type TrainExportStatus = TrainExportStatusWire
 export interface TrainExportDefaults {
   defaultDataPath: string
   defaultProject: string
-  defaultPretrainedWeights: string
+  defaultPretrainedWeights: string | null
   defaultModelPath: string
 }
 
@@ -102,9 +102,13 @@ function toDefaults(value: unknown): TrainExportDefaults | null {
   const body = untrusted<TrainExportDefaultsWire>(value)
   const defaultDataPath = asText(body?.default_data_path)
   const defaultProject = asText(body?.default_project)
-  const defaultPretrainedWeights = asText(body?.default_pretrained_weights)
   const defaultModelPath = asText(body?.default_model_path)
-  if (!body || !defaultDataPath || !defaultProject || !defaultPretrainedWeights || !defaultModelPath) return null
+  // null = server-only pretrained default; must not surface as an absolute path in the UI
+  const defaultPretrainedWeights = body?.default_pretrained_weights === null || body?.default_pretrained_weights === undefined
+    ? null
+    : asText(body?.default_pretrained_weights)
+  if (!body || !defaultDataPath || !defaultProject || !defaultModelPath) return null
+  if (body.default_pretrained_weights != null && defaultPretrainedWeights === null) return null
   return { defaultDataPath, defaultProject, defaultPretrainedWeights, defaultModelPath }
 }
 
@@ -178,6 +182,7 @@ export function toApplyDefaultOnnxResult(value: unknown): ApplyDefaultOnnxResult
 export function toStartTrainRequest(params: TrainParams): StartTrainRequestWire {
   const batchRaw = params.batch.trim()
   const batch = batchRaw === '' ? null : Number(batchRaw)
+  // project / name / exist_ok are fixed server-side to runs/train + overwrite; do not send escape hatches
   return {
     data: params.data.trim(),
     epochs: params.epochs,
@@ -185,9 +190,6 @@ export function toStartTrainRequest(params: TrainParams): StartTrainRequestWire 
     model: params.model.trim() || null,
     imgsz: params.imgsz,
     batch: batch !== null && Number.isInteger(batch) ? batch : null,
-    name: params.name.trim() || 'train',
-    project: params.project.trim() || null,
-    exist_ok: params.existOk,
   }
 }
 

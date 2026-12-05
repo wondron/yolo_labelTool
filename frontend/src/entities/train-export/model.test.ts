@@ -6,10 +6,10 @@ import {
 } from './model'
 
 const DEFAULTS = {
-  default_data_path: 'D:/data/data.yaml',
-  default_project: 'D:/runs',
-  default_pretrained_weights: 'D:/yolo26n.pt',
-  default_model_path: 'D:/model/yolo26.onnx',
+  default_data_path: 'backend/data/data.yaml',
+  default_project: 'runs',
+  default_pretrained_weights: null,
+  default_model_path: 'backend/config/model/yolo26.onnx',
 }
 
 function wire(patch: Partial<TrainExportJobWire> = {}): TrainExportJobWire {
@@ -99,35 +99,35 @@ describe('train-export model', () => {
     const first = toTrainExportState({
       ok: true,
       defaults: {
-        default_data_path: 'D:/data/data.yaml',
-        default_project: 'D:/runs',
-        default_pretrained_weights: 'D:/yolo26n.pt',
-        default_model_path: 'D:/model/yolo26.onnx',
+        default_data_path: 'backend/data/data.yaml',
+        default_project: 'runs',
+        default_pretrained_weights: null,
+        default_model_path: 'backend/config/model/yolo26.onnx',
       },
       job: {
         id: 'j1', kind: 'train', status: 'running',
         current_epoch: 1, total_epochs: 100, metrics_note: null, error: null,
-        data_path: 'D:/data/data.yaml', run_dir: 'D:/runs/train', best_pt_path: null, last_pt_path: null,
+        data_path: 'backend/data/data.yaml', run_dir: 'runs/train', best_pt_path: null, last_pt_path: null,
         onnx_path: null, used_weights_path: null,
         log_tail: ['line-a'], log_line_count: 1, log_truncated: false,
       },
     })
-    expect(first?.defaults.defaultDataPath).toBe('D:/data/data.yaml')
+    expect(first?.defaults.defaultDataPath).toBe('backend/data/data.yaml')
     expect(first?.logLines).toEqual(['line-a'])
 
     const second = toTrainExportState({
       ok: true,
       defaults: first!.defaults && {
-        default_data_path: 'D:/data/data.yaml',
-        default_project: 'D:/runs',
-        default_pretrained_weights: 'D:/yolo26n.pt',
-        default_model_path: 'D:/model/yolo26.onnx',
+        default_data_path: 'backend/data/data.yaml',
+        default_project: 'runs',
+        default_pretrained_weights: null,
+        default_model_path: 'backend/config/model/yolo26.onnx',
       },
       job: {
         ...{
           id: 'j1', kind: 'train', status: 'running',
           current_epoch: 2, total_epochs: 100, metrics_note: null, error: null,
-          data_path: 'D:/data/data.yaml', run_dir: 'D:/runs/train', best_pt_path: null, last_pt_path: null,
+          data_path: 'backend/data/data.yaml', run_dir: 'runs/train', best_pt_path: null, last_pt_path: null,
           onnx_path: null, used_weights_path: null,
           log_tail: ['line-b'], log_line_count: 2, log_truncated: false,
         },
@@ -141,15 +141,15 @@ describe('train-export model', () => {
     const previous = toTrainExportState({
       ok: true,
       defaults: {
-        default_data_path: 'D:/data/data.yaml',
-        default_project: 'D:/runs',
-        default_pretrained_weights: 'D:/yolo26n.pt',
-        default_model_path: 'D:/model/yolo26.onnx',
+        default_data_path: 'backend/data/data.yaml',
+        default_project: 'runs',
+        default_pretrained_weights: null,
+        default_model_path: 'backend/config/model/yolo26.onnx',
       },
       job: {
         id: 'old', kind: 'train', status: 'finished',
         current_epoch: 100, total_epochs: 100, metrics_note: null, error: null,
-        data_path: null, run_dir: null, best_pt_path: 'D:/best.pt', last_pt_path: null,
+        data_path: null, run_dir: null, best_pt_path: 'runs/train/weights/best.pt', last_pt_path: null,
         onnx_path: null, used_weights_path: null,
         log_tail: ['old-line'], log_line_count: 1, log_truncated: false,
       },
@@ -157,28 +157,48 @@ describe('train-export model', () => {
     const next = toTrainExportState({
       ok: true,
       defaults: {
-        default_data_path: 'D:/data/data.yaml',
-        default_project: 'D:/runs',
-        default_pretrained_weights: 'D:/yolo26n.pt',
-        default_model_path: 'D:/model/yolo26.onnx',
+        default_data_path: 'backend/data/data.yaml',
+        default_project: 'runs',
+        default_pretrained_weights: null,
+        default_model_path: 'backend/config/model/yolo26.onnx',
       },
       job: {
         id: 'new', kind: 'export', status: 'starting',
         current_epoch: null, total_epochs: null, metrics_note: null, error: null,
         data_path: null, run_dir: null, best_pt_path: null, last_pt_path: null,
-        onnx_path: null, used_weights_path: 'D:/best.pt',
+        onnx_path: null, used_weights_path: 'runs/train/weights/best.pt',
         log_tail: ['export'], log_line_count: 1, log_truncated: false,
       },
     }, previous)
     expect(next?.logLines).toEqual(['export'])
   })
 
-  it('omits empty batch and model in the train request', () => {
+  it('omits empty batch and model, and does not send project/name/exist_ok', () => {
     expect(toStartTrainRequest({
-      data: 'D:/data.yaml', epochs: 100, device: '0', model: '', imgsz: 640, batch: '', name: 'train', project: '', existOk: false,
+      data: 'backend/data/data.yaml', epochs: 100, device: '0', model: '', imgsz: 640, batch: '', name: 'train', project: '', existOk: false,
     })).toEqual({
-      data: 'D:/data.yaml', epochs: 100, device: '0', model: null, imgsz: 640, batch: null, name: 'train', project: null, exist_ok: false,
+      data: 'backend/data/data.yaml', epochs: 100, device: '0', model: null, imgsz: 640, batch: null,
     })
+  })
+
+  it('accepts null default_pretrained_weights and relative product paths', () => {
+    const mapped = toTrainExportState({
+      ok: true,
+      defaults: DEFAULTS,
+      job: wire({
+        status: 'finished',
+        run_dir: 'runs/train',
+        best_pt_path: 'runs/train/weights/best.pt',
+        last_pt_path: 'runs/train/weights/last.pt',
+        data_path: 'backend/data/data.yaml',
+      }),
+    })!
+    expect(mapped.defaults.defaultPretrainedWeights).toBeNull()
+    expect(mapped.defaults.defaultModelPath).toBe('backend/config/model/yolo26.onnx')
+    expect(mapped.defaults.defaultProject).toBe('runs')
+    expect(mapped.job?.runDir).toBe('runs/train')
+    expect(mapped.job?.bestPtPath).toBe('runs/train/weights/best.pt')
+    expect(JSON.stringify(mapped)).not.toMatch(/[A-Za-z]:\\/)
   })
 
   it('treats starting, running and cancelling as active', () => {

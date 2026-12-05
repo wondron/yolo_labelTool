@@ -53,6 +53,7 @@ function Details({ job, left }: { job: TrainExportJob; left: number | null }): R
     : [job.totalEpochs ? `共 ${job.totalEpochs} 轮` : null, job.metricsNote].filter(Boolean).join(' · ')
   return <>
     {summary && <p className="ds-status-numbers">{summary}</p>}
+    {job.runDir && <Path label="运行目录" path={job.runDir} />}
     {job.bestPtPath && <Path label="best.pt" path={job.bestPtPath} />}
     {!job.bestPtPath && job.lastPtPath && <Path label="last.pt" path={job.lastPtPath} />}
     {job.status === 'finished' && !job.bestPtPath && !job.lastPtPath && <p>训练结束，但没有找到权重文件，请展开日志查看。</p>}
@@ -196,7 +197,7 @@ export function TrainExportStatus({ state, job, settings, onUseModel }: {
       <div className="dialog-content">
         <p>把这次导出的模型复制为默认模型，以后自动标注默认读取它（换保存位置也一样）：</p>
         <p><code>{state.defaults.defaultModelPath}</code></p>
-        <p>原来的默认模型会备份为同目录的 <code>{fileName(state.defaults.defaultModelPath)}.bak</code>（只保留最近一份）。当前保存位置的自动标注也会改用它。</p>
+        <p>原来的默认模型会备份为 <code>{state.defaults.defaultModelPath}.bak</code>（只保留最近一份）。当前保存位置的自动标注也会改用它。</p>
         {error && <p className="mg-field-error" role="alert">{error}</p>}
         <div className="dialog-actions">
           <button type="button" className="mg-btn mg-secondary" data-dialog-initial-focus disabled={busy} onClick={() => setAsking(null)}>取消</button>

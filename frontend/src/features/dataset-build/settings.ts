@@ -5,14 +5,16 @@ import type { ExportParams, TrainParams } from '../../entities/train-export'
 export interface TrainSettings {
   epochs: number
   device: string
-  /** Pretrained weights; empty = the backend's default. */
+  /** Kept for localStorage compat; UI no longer shows a pretrained path (server default). */
   model: string
   imgsz: number
   /** Empty = the ultralytics default. */
   batch: string
+  /** Kept for localStorage compat; server ignores and forces name=train. */
   name: string
-  /** Where runs go; empty = the backend's default. */
+  /** Kept for localStorage compat; server ignores and forces project=runs. */
   project: string
+  /** Kept for localStorage compat; server always overwrites runs/train. */
   existOk: boolean
   exportImgsz: number
   simplify: boolean
@@ -69,7 +71,6 @@ export function trainSettingsProblem(settings: TrainSettings): string | null {
     const batch = Number(settings.batch)
     if (!Number.isInteger(batch) || batch < 1) return '批次大小至少为 1，或留空'
   }
-  if (!settings.name.trim()) return '填写运行名称'
   return null
 }
 

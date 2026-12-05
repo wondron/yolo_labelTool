@@ -52,7 +52,6 @@ export function TrainExportPanel({ settings, onSettings, dataset, yamlPath, onPr
 }) {
   const { trainExport, setTrainExport, refreshTrainExport } = useWorkbench()
   const job = trainExport?.job ?? null
-  const defaults = trainExport?.defaults ?? null
   const active = isTrainExportActive(job)
   const [starting, setStarting] = useState<'train' | 'export' | null>(null)
   const [error, setError] = useState<{ step: 'train' | 'export'; message: string } | null>(null)
@@ -107,8 +106,8 @@ export function TrainExportPanel({ settings, onSettings, dataset, yamlPath, onPr
   else if (latestTrain?.bestPtPath) exportSource = <>导出这次训练的 best.pt <code title={latestTrain.bestPtPath}>{latestTrain.bestPtPath}</code></>
   else if (onlyLast) {
     exportSource = <>这次训练没有写出 best.pt。<button type="button" className="mg-text-button" disabled={active}
-      onClick={() => setExportModel(onlyLast)}>改用 last.pt</button>，或在高级参数里指定权重。</>
-  } else exportSource = '不指定权重时，导出输出目录里最近一次训练的 best.pt。'
+      onClick={() => setExportModel(onlyLast)}>改用 last.pt</button>，或在高级导出参数里填写 <code>runs/train/weights/</code> 下的权重。</>
+  } else exportSource = <>不指定权重时，导出 <code>runs/train/weights/best.pt</code>。</>
 
   return <section className="mg-panel ds-flow" aria-label="训练与导出">
     <div className="mg-panel-heading">
@@ -136,11 +135,6 @@ export function TrainExportPanel({ settings, onSettings, dataset, yamlPath, onPr
       <details className="ds-advanced">
         <summary>高级参数</summary>
         <div className="ds-advanced-body">
-          <label className="mg-field">预训练权重
-            <input type="text" value={settings.model} disabled={active} placeholder={defaults?.defaultPretrainedWeights ?? '留空用默认'}
-              onChange={event => onSettings({ model: event.target.value })} />
-            <small>留空用默认的 yolo26n.pt；也可以填上次训练的 best.pt 接着学</small>
-          </label>
           <div className="ds-advanced-row">
             <label className="mg-field">图像边长
               <NumberInput min={32} step={32} value={settings.imgsz} disabled={active} onValue={imgsz => onSettings({ imgsz })} />
@@ -149,19 +143,8 @@ export function TrainExportPanel({ settings, onSettings, dataset, yamlPath, onPr
               <input type="text" inputMode="numeric" value={settings.batch} disabled={active} placeholder="留空自动"
                 onChange={event => onSettings({ batch: event.target.value })} />
             </label>
-            <label className="mg-field">运行名称
-              <input type="text" value={settings.name} disabled={active} maxLength={200} onChange={event => onSettings({ name: event.target.value })} />
-            </label>
           </div>
-          <label className="mg-field">输出目录
-            <input type="text" value={settings.project} disabled={active} placeholder={defaults?.defaultProject ?? '留空用默认'}
-              onChange={event => onSettings({ project: event.target.value })} />
-          </label>
-          <label className="ds-check">
-            <input type="checkbox" checked={settings.existOk} disabled={active} onChange={event => onSettings({ existOk: event.target.checked })} />
-            覆盖同名运行
-          </label>
-          <small className="ds-hint">不勾选时，同名目录已存在会自动改名为 {settings.name.trim() || 'train'}2、{settings.name.trim() || 'train'}3…，实际位置以训练开始后显示的为准。</small>
+          <small className="ds-hint">训练结果固定写入 <code>runs/train</code>（覆盖同名目录，不会递增为 train2…）。预训练权重由服务端默认，不在此填写盘符路径。</small>
         </div>
       </details>
 

@@ -203,7 +203,7 @@ export type TrainExportStatusWire = 'starting' | 'running' | 'cancelling' | 'fin
 export interface TrainExportDefaultsWire {
   default_data_path: string
   default_project: string
-  default_pretrained_weights: string
+  default_pretrained_weights: string | null
   default_model_path: string
 }
 
@@ -244,9 +244,12 @@ export interface StartTrainRequestWire {
   model?: string | null
   imgsz: number
   batch?: number | null
-  name: string
+  /** Ignored by the server (fixed runs/train); omit from new clients. */
+  name?: string
+  /** Ignored by the server (fixed runs); omit from new clients. */
   project?: string | null
-  exist_ok: boolean
+  /** Ignored by the server (always overwrite); omit from new clients. */
+  exist_ok?: boolean
 }
 
 export interface StartExportRequestWire {
