@@ -39,6 +39,7 @@ class VideoDetectHttpTest(AppCase):
             auto_label=dataclasses.replace(runtime.settings.auto_label, model_path=self.model, use_gpu=False),
         )
         runtime.video_detect._auto_label = runtime.settings.auto_label
+        runtime.video_detect._mux_visible_seconds = 0
         self.detect_root = OUTPUT_DIR / "video-detect"
         self.workspace_images = self.save_dir / "images"
         self.workspace_labels = self.save_dir / "labels"
@@ -246,6 +247,53 @@ class VideoDetectHttpTest(AppCase):
             release.set()
             time.sleep(0.1)
 
+    def test_mux_state_visible_before_and_during_encode(self):
+        """Last-frame inference is published as running + current_frame == total_frames
+        before the result writer is opened, and it stays that way during encode."""
+        import app.services.video_detect as video_detect_mod
+
+        uploaded = self.upload_source(frames=12, fps=8)
+        self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        source_id = uploaded.json()["source"]["id"]
+        runtime = self.client.app.state.runtime
+        runtime.video_detect._mux_visible_seconds = 0
+        entered = __import__("threading").Event()
+        release = __import__("threading").Event()
+        self.addCleanup(release.set)
+        original = video_detect_mod._open_writer
+
+        def delayed_open(*args, **kwargs):
+            entered.set()
+            release.wait(15)
+            return original(*args, **kwargs)
+
+        with mock.patch.object(video_detect_mod, "_open_writer", side_effect=delayed_open):
+            started = self.client.post(
+                "/api/video-detect",
+                json={"source_id": source_id, "model_path": str(self.model)},
+            )
+            self.assertEqual(started.status_code, 202, started.text)
+            self.assertTrue(entered.wait(20), "writer was not opened after inference")
+            job = self.client.get("/api/video-detect").json()["job"]
+            self.assertEqual(job["status"], "running")
+            self.assertIsNotNone(job["total_frames"])
+            self.assertEqual(job["current_frame"], job["total_frames"])
+            self.assertGreater(job["current_frame"], 0)
+            self.assertFalse(job["result_ready"])
+            self.assertIn("正在生成结果视频", "\n".join(job["log_tail"]))
+            for _ in range(5):
+                time.sleep(0.05)
+                again = self.client.get("/api/video-detect").json()["job"]
+                self.assertEqual(again["status"], "running")
+                self.assertEqual(again["current_frame"], again["total_frames"])
+                self.assertEqual(again["id"], job["id"])
+                self.assertFalse(again["result_ready"])
+            release.set()
+            finished = self.wait_job()
+            self.assertEqual(finished["status"], "finished")
+            self.assertEqual(finished["current_frame"], finished["total_frames"])
+            self.assertTrue(finished["result_ready"])
+
 
 class VideoDetectNoWorkspaceAppTest(unittest.TestCase):
     """Boot with a broken default save dir; video-detect must still answer."""
@@ -271,6 +319,7 @@ class VideoDetectNoWorkspaceAppTest(unittest.TestCase):
         client.app.state.runtime.workspaces._current = None
         client.app.state.runtime.workspaces.problem = "no workspace"
         client.app.state.runtime.video_detect._auto_label = client.app.state.runtime.settings.auto_label
+        client.app.state.runtime.video_detect._mux_visible_seconds = 0
 
         response = client.get("/api/video-detect")
         self.assertEqual(response.status_code, 200, response.text)

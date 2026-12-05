@@ -8,6 +8,7 @@ Must not import ultralytics.
 from __future__ import annotations
 
 import logging
+import time
 import os
 import shutil
 import threading
@@ -36,6 +37,9 @@ SOURCES_DIR = ROOT / "sources"
 JOBS_DIR = ROOT / "jobs"
 
 LOG_BUFFER_LIMIT = 200
+# Packaging state (running + current_frame == total_frames) must stay visible
+# long enough for a ~1000ms frontend poll. Encode time counts toward this.
+_MUX_VISIBLE_SECONDS = 1.1
 RESULT_URL = "/api/video-detect/result"
 DOWNLOAD_URL = "/api/video-detect/result/download"
 ACTIVE_STATUSES = frozenset(
@@ -243,6 +247,7 @@ class VideoDetectEngine:
         self._thread: threading.Thread | None = None
         self._stopping = False
         self._font_warned = False
+        self._mux_visible_seconds = _MUX_VISIBLE_SECONDS
         _ensure_root()
 
     # -- public -----------------------------------------------------------------
@@ -571,28 +576,27 @@ class VideoDetectEngine:
                 else:
                     self._append_log(job, "容器未报告总帧数，进度按已读帧计")
 
-            result_path = job_dir / "result.mp4"
-            writer: cv2.VideoWriter | None = None
-            media_type = "video/mp4"
+            # Phase 1: infer every frame; keep boxes only. Do not open the result writer yet.
+            detected: list[list[Detection]] = []
             index = 0
             boxes_total = 0
+            frame_size: tuple[int, int] | None = None
             while not self._should_stop(job):
                 ok, frame = capture.read()
                 if not ok or frame is None:
                     break
-                if writer is None:
+                if frame_size is None:
                     h, w = frame.shape[:2]
+                    frame_size = (w, h)
                     if width <= 0 or height <= 0:
                         width, height = w, h
-                    writer, media_type = _open_writer(result_path, fps, (w, h))
-                    if (w, h) != (width, height):
+                    elif (w, h) != (width, height):
                         self._append_log_locked(
                             job, f"实际帧尺寸 {w}x{h}（容器报告 {width}x{height}）"
                         )
                 detections = detector.detect(frame, job.confidence, classes)
                 boxes_total += len(detections)
-                draw_detections(frame, detections, detector.names)
-                writer.write(frame)
+                detected.append(detections)
                 index += 1
                 with self._lock:
                     job.current_frame = index
@@ -605,8 +609,52 @@ class VideoDetectEngine:
                         self._append_log(job, f"进度 {index}/{total_txt}，累计框 {boxes_total}")
 
             if self._should_stop(job):
-                if writer is not None:
-                    writer.release()
+                with self._lock:
+                    job.status = VideoDetectStatus.CANCELLED
+                    job.result_ready = False
+                    self._append_log(job, "已取消")
+                return
+
+            if index == 0 or frame_size is None:
+                raise errors.video_unreadable("视频没有可读的画面帧")
+
+            # Publish packaging state before opening or writing the result video.
+            with self._lock:
+                if job.total_frames is None:
+                    job.total_frames = index
+                job.current_frame = index
+                job.boxes_total = boxes_total
+                if job.total_frames == index:
+                    self._append_log(job, "正在生成结果视频…")
+                else:
+                    self._append_log(
+                        job,
+                        f"正在生成结果视频…（已检测 {index} 帧，容器报告 {job.total_frames}）",
+                    )
+
+            mux_started = time.monotonic()
+            result_path = job_dir / "result.mp4"
+
+            # Re-open sequentially: seeking is inexact on many containers.
+            capture.release()
+            capture = cv2.VideoCapture(str(input_path), cv2.CAP_FFMPEG)
+            if not capture.isOpened():
+                raise errors.video_unreadable("无法重新打开源视频以封装结果")
+
+            writer, media_type = _open_writer(result_path, fps, frame_size)
+            try:
+                for dets in detected:
+                    if self._should_stop(job):
+                        break
+                    ok, frame = capture.read()
+                    if not ok or frame is None:
+                        raise errors.video_unreadable("封装结果时无法重读源视频画面")
+                    draw_detections(frame, dets, detector.names)
+                    writer.write(frame)
+            finally:
+                writer.release()
+
+            if self._should_stop(job):
                 with self._lock:
                     job.status = VideoDetectStatus.CANCELLED
                     job.result_ready = False
@@ -614,11 +662,22 @@ class VideoDetectEngine:
                 result_path.unlink(missing_ok=True)
                 return
 
-            if writer is None:
-                raise errors.video_unreadable("视频没有可读的画面帧")
-            writer.release()
             if not result_path.is_file() or result_path.stat().st_size <= 0:
                 raise errors.internal_error("展示视频封装后文件缺失")
+
+            # Encode duration counts; if it is shorter than one ~1000ms poll, yield the remainder
+            # so GET can observe running + current_frame == total_frames. Cancel stays responsive.
+            deadline = mux_started + self._mux_visible_seconds
+            while time.monotonic() < deadline and not self._should_stop(job):
+                time.sleep(min(0.05, deadline - time.monotonic()))
+
+            if self._should_stop(job):
+                with self._lock:
+                    job.status = VideoDetectStatus.CANCELLED
+                    job.result_ready = False
+                    self._append_log(job, "已取消")
+                result_path.unlink(missing_ok=True)
+                return
 
             with self._lock:
                 if job.total_frames is None:
