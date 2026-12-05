@@ -10,7 +10,9 @@ from app.core.enums import TrainExportKind, TrainExportStatus
 class TrainExportDefaultsItem(BaseModel):
     default_data_path: str
     default_project: str
-    default_pretrained_weights: str
+    default_pretrained_weights: str | None = Field(
+        None, description="P1: 省略时服务端默认预训练；不回显仓库外绝对路径"
+    )
     default_model_path: str
 
 
@@ -50,18 +52,27 @@ class StartTrainRequest(BaseModel):
     data: Annotated[str, Field(min_length=1, max_length=1000, description="数据集 yaml 路径")]
     epochs: int = Field(100, ge=1)
     device: str = Field("0", min_length=1, max_length=32)
-    model: str | None = Field(None, max_length=1000, description="预训练 .pt；省略则用 defaults")
+    model: str | None = Field(
+        None,
+        max_length=1000,
+        description="可选；须在 runs/train 或 backend/config/model；省略则用服务端默认预训练",
+    )
     imgsz: int = Field(640, ge=1)
     batch: int | None = Field(None, ge=1, description="省略/null = 不传给脚本")
+    # Kept for old clients; server ignores and forces runs/train + exist_ok.
     name: str = Field("train", min_length=1, max_length=200)
-    project: str | None = Field(None, max_length=1000, description="省略/null = defaults.default_project")
+    project: str | None = Field(None, max_length=1000)
     exist_ok: bool = False
 
 
 class StartExportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    model: str | None = Field(None, max_length=1000, description="可选 .pt；省略则按锁定 best / find_default_weights")
+    model: str | None = Field(
+        None,
+        max_length=1000,
+        description="可选 .pt；省略则只用 runs/train/weights/best.pt；显式须在允许族内",
+    )
     imgsz: int = Field(640, ge=1)
     simplify: bool = False
 
@@ -69,7 +80,9 @@ class StartExportRequest(BaseModel):
 class ApplyDefaultOnnxRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    onnx_path: Annotated[str, Field(min_length=1, max_length=1000, description="源 ONNX 绝对路径")]
+    onnx_path: Annotated[
+        str, Field(min_length=1, max_length=1000, description="源 ONNX；须在允许路径族内")
+    ]
     update_workspace_model_path: bool = True
 
 

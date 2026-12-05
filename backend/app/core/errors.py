@@ -70,6 +70,7 @@ ERROR_CODES: dict[str, ErrorSpec] = {
     "TRAIN_ENV_UNAVAILABLE": ErrorSpec(503),
     "EXPORT_SIMPLIFY_UNAVAILABLE": ErrorSpec(422),
     "ONNX_INVALID": ErrorSpec(422),
+    "PATH_NOT_ALLOWED": ErrorSpec(422),
     # -- video detect demo (ONNX overlay video; process-global)
     "VIDEO_DETECT_BUSY": ErrorSpec(409),
     "VIDEO_DETECT_SOURCE_NOT_FOUND": ErrorSpec(404),
@@ -271,6 +272,10 @@ def export_simplify_unavailable(detail: str) -> AppError:
 
 def onnx_invalid(detail: str) -> AppError:
     return AppError("ONNX_INVALID", detail)
+
+
+def path_not_allowed(detail: str) -> AppError:
+    return AppError("PATH_NOT_ALLOWED", detail)
 
 
 

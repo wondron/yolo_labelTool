@@ -57,7 +57,7 @@ def _job_item(job: TrainExportJob | None) -> TrainExportJobItem | None:
 
 def _status_response(state: ApplicationState, workspace: Workspace, *, since_line: int = 0) -> TrainExportStatusResponse:
     defaults = state.train_export.get_defaults(workspace.root)
-    job = state.train_export.get_job(since_line=since_line)
+    job = state.train_export.get_job(since_line=since_line, workspace_root=workspace.root)
     return TrainExportStatusResponse(defaults=_defaults_item(defaults), job=_job_item(job))
 
 
@@ -85,7 +85,7 @@ def get_train_export(
     response_model=TrainExportJobResponse,
     status_code=202,
     summary="Start a YOLO26 training job",
-    description="立即返回；同一时刻只能有一个训练或导出任务，否则 409 TRAIN_EXPORT_BUSY。",
+    description="立即返回；强制覆盖 runs/train。同一时刻只能有一个训练或导出任务，否则 409 TRAIN_EXPORT_BUSY。",
     responses=error_statuses(404, 409, 422, 503),
 )
 def start_train(state: StateDep, workspace: WorkspaceDep, body: StartTrainRequest) -> TrainExportJobResponse:
@@ -99,6 +99,7 @@ def start_train(state: StateDep, workspace: WorkspaceDep, body: StartTrainReques
         project=body.project,
         name=body.name,
         exist_ok=body.exist_ok,
+        workspace_root=workspace.root,
     )
     return _job_response(job)
 
@@ -108,11 +109,16 @@ def start_train(state: StateDep, workspace: WorkspaceDep, body: StartTrainReques
     response_model=TrainExportJobResponse,
     status_code=202,
     summary="Start an ONNX export job",
-    description="立即返回；权重解析规则见契约。同一时刻只能有一个训练或导出任务。",
+    description="立即返回；缺省只用 runs/train/weights/best.pt。同一时刻只能有一个训练或导出任务。",
     responses=error_statuses(404, 409, 422, 503),
 )
 def start_export(state: StateDep, workspace: WorkspaceDep, body: StartExportRequest) -> TrainExportJobResponse:
-    job = state.train_export.start_export(model=body.model, imgsz=body.imgsz, simplify=body.simplify)
+    job = state.train_export.start_export(
+        model=body.model,
+        imgsz=body.imgsz,
+        simplify=body.simplify,
+        workspace_root=workspace.root,
+    )
     return _job_response(job)
 
 
@@ -151,6 +157,7 @@ def apply_default_onnx(
         update_workspace_model_path=body.update_workspace_model_path,
         set_workspace_model_path=set_workspace_model_path if body.update_workspace_model_path else None,
         get_workspace_model_path=None if body.update_workspace_model_path else get_workspace_model_path,
+        workspace_root=workspace.root,
     )
     return ApplyDefaultOnnxResponse(
         default_model_path=result.default_model_path,

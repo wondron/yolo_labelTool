@@ -42,9 +42,27 @@ DEFAULT_PRETRAINED_WEIGHTS = Path(r"C:\Users\47202\PROJECT\ultralytics\yolo26n.p
 REPO_ROOT = BACKEND_DIR.parent
 TRAIN_SCRIPT = REPO_ROOT / "scripts" / "train_yolo26.py"
 EXPORT_SCRIPT = REPO_ROOT / "scripts" / "export_onnx.py"
-DEFAULT_PROJECT = REPO_ROOT / "runs"
+
+# Path-policy patch (docs/yolo26-train-export-paths-contract.md): fixed product roots.
+FIXED_PROJECT_REL = "runs"
+FIXED_NAME = "train"
+FIXED_RUN_REL = "runs/train"
+FIXED_WEIGHTS_REL = "runs/train/weights"
+FIXED_BEST_PT_REL = "runs/train/weights/best.pt"
+FIXED_LAST_PT_REL = "runs/train/weights/last.pt"
+FIXED_DEFAULT_ONNX_REL = "backend/config/model/yolo26.onnx"
+FIXED_DEFAULT_ONNX_BAK_REL = "backend/config/model/yolo26.onnx.bak"
+
+DEFAULT_PROJECT = REPO_ROOT / "runs"  # abs; alias of FIXED project root
+FIXED_PROJECT = DEFAULT_PROJECT
+FIXED_RUN_DIR = FIXED_PROJECT / FIXED_NAME
+FIXED_WEIGHTS_DIR = FIXED_RUN_DIR / "weights"
+FIXED_BEST_PT = FIXED_WEIGHTS_DIR / "best.pt"
+FIXED_LAST_PT = FIXED_WEIGHTS_DIR / "last.pt"
 DEFAULT_MODEL_PATH = BACKEND_DIR / "config" / "model" / "yolo26.onnx"
 DEFAULT_MODEL_BAK = DEFAULT_MODEL_PATH.with_name("yolo26.onnx.bak")
+FIXED_DEFAULT_ONNX = DEFAULT_MODEL_PATH
+FIXED_DEFAULT_ONNX_BAK = DEFAULT_MODEL_BAK
 
 LOG_BUFFER_LIMIT = 200
 CANCEL_WAIT_SECONDS = 15.0
@@ -86,7 +104,7 @@ GetWorkspaceModelPathFn = Callable[[], str | None]
 class TrainExportDefaults:
     default_data_path: str
     default_project: str
-    default_pretrained_weights: str
+    default_pretrained_weights: str | None
     default_model_path: str
 
 
@@ -130,6 +148,99 @@ class TrainExportJob:
 
 def _resolve(path: str | Path) -> Path:
     return Path(path).expanduser().resolve()
+
+
+def _repo_root() -> Path:
+    return REPO_ROOT.resolve()
+
+
+def resolve_user_path(text: str | Path) -> Path:
+    """Resolve a client path: absolute as-is; relative against REPO_ROOT (wire form)."""
+    raw = Path(str(text).strip().strip('"'))
+    if not raw.is_absolute():
+        return (_repo_root() / raw).resolve()
+    return raw.expanduser().resolve()
+
+
+def is_allowed_product_path(path: Path) -> bool:
+    """True when path is under runs/train or backend/config/model (repo-relative)."""
+    try:
+        rel = path.resolve().relative_to(_repo_root())
+    except (ValueError, OSError):
+        return False
+    parts = rel.parts
+    if len(parts) >= 2 and parts[0] == "runs" and parts[1] == "train":
+        return True
+    if (
+        len(parts) >= 3
+        and parts[0] == "backend"
+        and parts[1] == "config"
+        and parts[2] == "model"
+    ):
+        return True
+    return False
+
+
+def to_wire_path(path: str | Path | None) -> str | None:
+    """Allowlisted product path -> repo-relative with `/`; else None (never leak abs)."""
+    if path is None or str(path).strip() == "":
+        return None
+    try:
+        resolved = resolve_user_path(path)
+    except (OSError, ValueError):
+        return None
+    if not is_allowed_product_path(resolved):
+        return None
+    try:
+        return resolved.relative_to(_repo_root()).as_posix()
+    except ValueError:
+        return None
+
+
+def to_data_wire_path(
+    path: str | Path | None, *, workspace_root: str | Path | None = None
+) -> str | None:
+    """P2: strip drive letters; repo-relative if under repo, else workspace-relative."""
+    if path is None or str(path).strip() == "":
+        return None
+    try:
+        resolved = _resolve(path)
+    except (OSError, ValueError):
+        return None
+    try:
+        return resolved.relative_to(_repo_root()).as_posix()
+    except ValueError:
+        pass
+    if workspace_root is not None:
+        try:
+            return resolved.relative_to(_resolve(workspace_root)).as_posix()
+        except (ValueError, OSError):
+            pass
+    parts = resolved.parts
+    if parts and len(parts[0]) == 2 and parts[0][1] == ":":
+        return Path(*parts[1:]).as_posix() if len(parts) > 1 else parts[0].replace("\\", "/")
+    return resolved.as_posix().lstrip("/")
+
+
+def require_allowed_existing(
+    text: str, *, missing: str, kind: str
+) -> Path:
+    """Resolve explicit user path; PATH_NOT_ALLOWED or missing-code; never echo drive paths."""
+    try:
+        path = resolve_user_path(text)
+    except (OSError, ValueError):
+        raise errors.path_not_allowed(
+            "只能使用 runs/train 或 backend/config/model 下的文件"
+        ) from None
+    if not is_allowed_product_path(path):
+        raise errors.path_not_allowed(
+            "只能使用 runs/train 或 backend/config/model 下的文件"
+        )
+    if not _file_exists(path):
+        if kind == "onnx":
+            raise errors.model_not_found(missing)
+        raise errors.weights_not_found(missing)
+    return path
 
 
 def _is_smoke(path: Path) -> bool:
@@ -278,13 +389,9 @@ def _parse_metrics(line: str, job: TrainExportJob) -> None:
 def _parse_paths(line: str, job: TrainExportJob) -> None:
     saved = _RESULTS_SAVED_RE.search(line)
     if saved and job.kind == TrainExportKind.TRAIN:
-        raw = _ANSI_ESCAPE_RE.sub("", saved.group("path")).strip().strip("'\"")
-        # Ultralytics may colorize / use relative path
-        try:
-            path = _resolve(raw)
-        except OSError:
-            path = Path(raw)
-        job.run_dir = str(path)
+        # P5: log may print a bypass dir (train-N). Wire authority is FIXED_RUN_DIR only;
+        # _refresh_artifact_paths overwrites run_dir / weights from runs/train.
+        pass
     exported = _EXPORTED_RE.search(line)
     if exported and job.kind == TrainExportKind.EXPORT:
         raw = _ANSI_ESCAPE_RE.sub("", exported.group("path")).strip().strip("'\"")
@@ -300,7 +407,6 @@ def _run_weight_files(run_dir: Path) -> tuple[Path | None, Path | None]:
     weights = run_dir / "weights"
     best = weights / "best.pt"
     last = weights / "last.pt"
-    # Some layouts put weights directly under run_dir
     if not best.is_file():
         best = run_dir / "best.pt"
     if not last.is_file():
@@ -309,62 +415,19 @@ def _run_weight_files(run_dir: Path) -> tuple[Path | None, Path | None]:
 
 
 def _refresh_artifact_paths(job: TrainExportJob) -> None:
-    """Resolve run_dir / best.pt / last.pt for the active train job.
-
-    Ultralytics with ``exist_ok=false`` increments the run folder. Older builds
-    used ``train2``; current builds use a hyphen (``train-2`` ... ``train-7``).
-    Prefer the matching directory whose ``best.pt`` (else ``last.pt``, else the
-    directory itself) is newest so a stale exact ``runs/train`` never covers a
-    newer ``runs/train-7``.
-    """
+    """P5: job authority is only runs/train ? never wire train-N bypass dirs."""
     if job.kind != TrainExportKind.TRAIN:
         return
-    candidates: list[Path] = []
-    if job.run_dir:
-        candidates.append(Path(job.run_dir))
-    if job.project and job.name:
-        project = Path(job.project)
-        if project.is_dir():
-            # train | train2 | train-7  (and the same for any --name)
-            pattern = re.compile(
-                rf"^{re.escape(job.name)}(?:-?\d+)?$",
-                re.IGNORECASE,
-            )
-            candidates.extend(
-                p for p in project.iterdir() if p.is_dir() and pattern.match(p.name)
-            )
-
-    seen: set[Path] = set()
-    # (has_weights, mtime, run_dir, best, last) -- prefer dirs that actually have pt files
-    scored: list[tuple[int, float, Path, Path | None, Path | None]] = []
-    for run_dir in candidates:
-        try:
-            run_dir = run_dir.resolve()
-        except OSError:
-            continue
-        if run_dir in seen or not run_dir.is_dir():
-            continue
-        seen.add(run_dir)
-        best, last = _run_weight_files(run_dir)
-        try:
-            if best is not None:
-                mtime = best.stat().st_mtime
-            elif last is not None:
-                mtime = last.stat().st_mtime
-            else:
-                mtime = run_dir.stat().st_mtime
-        except OSError:
-            continue
-        scored.append((1 if best is not None or last is not None else 0, mtime, run_dir, best, last))
-
-    if not scored:
-        return
-    _has, _mtime, run_dir, best, last = max(scored, key=lambda item: (item[0], item[1]))
+    run_dir = FIXED_RUN_DIR.resolve()
     job.run_dir = str(run_dir)
+    job.project = str(FIXED_PROJECT.resolve())
+    job.name = FIXED_NAME
+    best, last = _run_weight_files(run_dir)
     if best is not None:
         job.best_pt_path = str(best.resolve())
     if last is not None:
         job.last_pt_path = str(last.resolve())
+
 
 
 class TrainExportEngine:
@@ -390,19 +453,24 @@ class TrainExportEngine:
         with self._lock:
             return self._job is not None and self._job.active
 
-    def get_job(self, *, since_line: int = 0) -> TrainExportJob | None:
+    def get_job(
+        self, *, since_line: int = 0, workspace_root: str | Path | None = None
+    ) -> TrainExportJob | None:
         with self._lock:
             if self._job is None:
                 return None
-            return self._snapshot(self._job, since_line=since_line)
+            return self._snapshot(
+                self._job, since_line=since_line, workspace_root=workspace_root
+            )
 
     def get_defaults(self, workspace_root: str | Path) -> TrainExportDefaults:
         root = _resolve(workspace_root)
+        data_abs = root / "data.yaml"
         return TrainExportDefaults(
-            default_data_path=str(root / "data.yaml"),
-            default_project=str(DEFAULT_PROJECT.resolve()),
-            default_pretrained_weights=str(DEFAULT_PRETRAINED_WEIGHTS),
-            default_model_path=str(DEFAULT_MODEL_PATH.resolve()),
+            default_data_path=to_data_wire_path(data_abs, workspace_root=root) or "data.yaml",
+            default_project=FIXED_PROJECT_REL,
+            default_pretrained_weights=None,  # P1: server default; never echo abs pretrained
+            default_model_path=FIXED_DEFAULT_ONNX_REL,
         )
 
     def start_train(
@@ -417,10 +485,24 @@ class TrainExportEngine:
         project: str | None = None,
         name: str = "train",
         exist_ok: bool = False,
+        workspace_root: str | Path | None = None,
     ) -> TrainExportJob:
-        data_path = _resolve(data)
+        # project / name / exist_ok accepted for old clients but ignored (force cover runs/train).
+        _ = (project, name, exist_ok)
+
+        try:
+            candidate = Path(str(data).strip().strip('"'))
+            if candidate.is_absolute():
+                data_path = candidate.resolve()
+            elif workspace_root is not None:
+                data_path = (_resolve(workspace_root) / candidate).resolve()
+            else:
+                data_path = resolve_user_path(candidate)
+        except (OSError, ValueError) as exc:
+            raise errors.data_yaml_not_found("找不到数据集配置文件") from exc
+
         if not _file_exists(data_path):
-            raise errors.data_yaml_not_found(f"找不到数据集配置文件：{data_path}")
+            raise errors.data_yaml_not_found("找不到数据集配置文件")
 
         if epochs < 1:
             raise errors.validation_error("epochs 必须 >= 1")
@@ -429,15 +511,24 @@ class TrainExportEngine:
         if batch is not None and batch < 1:
             raise errors.validation_error("batch 必须 >= 1")
 
-        weights = _resolve(model) if model else DEFAULT_PRETRAINED_WEIGHTS
-        if not _file_exists(weights):
-            raise errors.weights_not_found(f"找不到权重文件：{weights}")
+        if model is not None and str(model).strip():
+            weights = require_allowed_existing(
+                str(model),
+                missing="找不到权重文件；请使用 runs/train 或 backend/config/model 下的文件",
+                kind="pt",
+            )
+            used_weights_abs: str | None = str(weights)
+        else:
+            weights = DEFAULT_PRETRAINED_WEIGHTS
+            if not _file_exists(weights):
+                raise errors.weights_not_found("找不到预训练权重文件，请联系运维检查训练环境")
+            used_weights_abs = None  # P1: do not echo abs pretrained on the wire
 
-        project_path = _resolve(project) if project else DEFAULT_PROJECT.resolve()
         env_problem = _train_env_ready()
         if env_problem is not None:
             raise errors.train_env_unavailable(env_problem)
 
+        project_path = FIXED_PROJECT.resolve()
         argv = [
             str(PYTHON_EXE),
             str(TRAIN_SCRIPT),
@@ -454,12 +545,11 @@ class TrainExportEngine:
             "--project",
             str(project_path),
             "--name",
-            str(name),
+            FIXED_NAME,
+            "--exist-ok",
         ]
         if batch is not None:
             argv.extend(["--batch", str(batch)])
-        if exist_ok:
-            argv.append("--exist-ok")
 
         with self._lock:
             if self._job is not None and self._job.active:
@@ -470,9 +560,10 @@ class TrainExportEngine:
                 status=TrainExportStatus.STARTING,
                 total_epochs=epochs,
                 data_path=str(data_path),
+                run_dir=str(FIXED_RUN_DIR.resolve()),
                 project=str(project_path),
-                name=str(name),
-                used_weights_path=str(weights),
+                name=FIXED_NAME,
+                used_weights_path=used_weights_abs,
             )
             self._job = job
             self._last_train_project = project_path
@@ -483,7 +574,7 @@ class TrainExportEngine:
                 daemon=True,
             )
             self._thread.start()
-            return self._snapshot(job)
+            return self._snapshot(job, workspace_root=workspace_root)
 
     def start_export(
         self,
@@ -491,6 +582,7 @@ class TrainExportEngine:
         model: str | None = None,
         imgsz: int = 640,
         simplify: bool = False,
+        workspace_root: str | Path | None = None,
     ) -> TrainExportJob:
         if imgsz < 1:
             raise errors.validation_error("imgsz 必须 >= 1")
@@ -537,7 +629,7 @@ class TrainExportEngine:
                 daemon=True,
             )
             self._thread.start()
-            return self._snapshot(job)
+            return self._snapshot(job, workspace_root=workspace_root)
 
     def cancel(self) -> TrainExportJob | None:
         with self._lock:
@@ -586,6 +678,7 @@ class TrainExportEngine:
         get_auto_label_status: AutoLabelStatusFn | None = None,
         set_workspace_model_path: SetWorkspaceModelPathFn | None = None,
         get_workspace_model_path: GetWorkspaceModelPathFn | None = None,
+        workspace_root: str | Path | None = None,
     ) -> ApplyDefaultOnnxResult:
         status_fn = get_auto_label_status or self._get_auto_label_status
         if status_fn is not None:
@@ -595,69 +688,59 @@ class TrainExportEngine:
                     "正在自动标注，请先停止后再更换默认模型"
                 )
 
-        source = _resolve(onnx_path)
-        if not _file_exists(source):
-            raise errors.model_not_found(f"找不到 ONNX 模型文件：{source}")
+        source = require_allowed_existing(
+            str(onnx_path),
+            missing="找不到 ONNX 模型文件",
+            kind="onnx",
+        )
         if not _looks_like_onnx(source):
-            raise errors.onnx_invalid(f"ONNX 文件无效或无法读取：{source}")
+            raise errors.onnx_invalid("ONNX 文件无效或无法读取")
 
-        target = DEFAULT_MODEL_PATH.resolve()
-        backup_path: str | None = None
+        target = FIXED_DEFAULT_ONNX.resolve()
+        backup_path_abs: str | None = None
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             if _file_exists(target):
-                shutil.copy2(target, DEFAULT_MODEL_BAK)
-                backup_path = str(DEFAULT_MODEL_BAK.resolve())
+                shutil.copy2(target, FIXED_DEFAULT_ONNX_BAK)
+                backup_path_abs = str(FIXED_DEFAULT_ONNX_BAK.resolve())
             if source.resolve() != target:
                 shutil.copy2(source, target)
-            else:
-                # Source is already the default path — still ensure bak if we had a file
-                pass
         except OSError as exc:
             raise errors.storage_error(exc) from exc
 
-        workspace_model_path: str | None = None
-        default_str = str(target)
+        default_abs = str(target)
         if update_workspace_model_path:
             if set_workspace_model_path is not None:
-                set_workspace_model_path(default_str)
-            workspace_model_path = default_str
-        elif get_workspace_model_path is not None:
-            workspace_model_path = get_workspace_model_path()
+                # Detector still needs an absolute filesystem path.
+                set_workspace_model_path(default_abs)
+            workspace_model_path = FIXED_DEFAULT_ONNX_REL
         else:
-            workspace_model_path = None
+            raw = get_workspace_model_path() if get_workspace_model_path is not None else None
+            workspace_model_path = to_wire_path(raw) or to_data_wire_path(
+                raw, workspace_root=workspace_root
+            )
 
         return ApplyDefaultOnnxResult(
-            default_model_path=default_str,
-            backup_path=backup_path,
+            default_model_path=FIXED_DEFAULT_ONNX_REL,
+            backup_path=FIXED_DEFAULT_ONNX_BAK_REL if backup_path_abs else None,
             workspace_model_path=workspace_model_path,
         )
 
-    # -- weight resolution (§7.1) ----------------------------------------------
-
     def _resolve_export_weights(self, model: str | None) -> tuple[Path, str | None]:
         if model is not None and str(model).strip():
-            path = _resolve(model)
-            if not _file_exists(path):
-                raise errors.weights_not_found(
-                    f"找不到权重文件：{path}；可在高级参数中指定 best.pt 或 last.pt"
-                )
+            path = require_allowed_existing(
+                str(model),
+                missing="找不到权重文件；请确认 runs/train/weights/best.pt 存在，或指定允许目录内的权重",
+                kind="pt",
+            )
             return path, None
 
-        with self._lock:
-            locked = self._locked_train_best_pt
-            runs_root = self._last_train_project or DEFAULT_PROJECT
-
-        if locked is not None and _file_exists(locked):
-            return locked.resolve(), None
-
-        # If locked path was remembered but deleted, fall through to find_default_weights
-        chosen, warning = find_default_weights(runs_root)
-        if chosen is None:
-            raise errors.weights_not_found(
-                "找不到权重文件；可在高级参数中指定 best.pt 或 last.pt"
-            )
-        return chosen, warning
+        best = FIXED_BEST_PT.resolve()
+        if _file_exists(best):
+            return best, None
+        raise errors.weights_not_found(
+            "找不到权重文件；请确认 runs/train/weights/best.pt 存在，或在高级参数中指定允许目录内的权重"
+        )
 
     # -- subprocess ------------------------------------------------------------
 
@@ -719,8 +802,11 @@ class TrainExportEngine:
                         sibling = Path(job.used_weights_path).with_suffix(".onnx")
                         if sibling.is_file():
                             job.onnx_path = str(sibling.resolve())
-                if job.kind == TrainExportKind.TRAIN and job.best_pt_path:
-                    self._locked_train_best_pt = Path(job.best_pt_path)
+                if job.kind == TrainExportKind.TRAIN:
+                    # Path policy: only lock the fixed runs/train best.pt
+                    if _file_exists(FIXED_BEST_PT):
+                        self._locked_train_best_pt = FIXED_BEST_PT.resolve()
+                        job.best_pt_path = str(self._locked_train_best_pt)
                 if job._cancel_requested or job.status == TrainExportStatus.CANCELLING:
                     job.status = TrainExportStatus.CANCELLED
                     job.error = None
@@ -771,8 +857,14 @@ class TrainExportEngine:
             job._log_buffer_start += overflow
             job.log_truncated = True
 
-    def _snapshot(self, job: TrainExportJob, *, since_line: int = 0) -> TrainExportJob:
-        """Return a copy safe for the caller (log slice honors since_line / 200 cap)."""
+    def _snapshot(
+        self,
+        job: TrainExportJob,
+        *,
+        since_line: int = 0,
+        workspace_root: str | Path | None = None,
+    ) -> TrainExportJob:
+        """Return a copy safe for the caller; path fields are wire-relative (no drive)."""
         if since_line < 0:
             since_line = 0
         buffer_start = job._log_buffer_start
@@ -783,10 +875,11 @@ class TrainExportEngine:
         else:
             start_offset = since_line - buffer_start
         lines = list(job.log_tail[start_offset:])
-        # Request must not require more than 500; we only keep 200 anyway.
         if len(lines) > 500:
             lines = lines[-500:]
             truncated = True
+
+        used = to_wire_path(job.used_weights_path)
         return TrainExportJob(
             id=job.id,
             kind=job.kind,
@@ -795,23 +888,23 @@ class TrainExportEngine:
             total_epochs=job.total_epochs,
             metrics_note=job.metrics_note,
             error=job.error,
-            data_path=job.data_path,
-            run_dir=job.run_dir,
-            best_pt_path=job.best_pt_path,
-            last_pt_path=job.last_pt_path,
-            onnx_path=job.onnx_path,
-            used_weights_path=job.used_weights_path,
+            data_path=to_data_wire_path(job.data_path, workspace_root=workspace_root),
+            run_dir=to_wire_path(job.run_dir) or (FIXED_RUN_REL if job.kind == TrainExportKind.TRAIN else None),
+            best_pt_path=to_wire_path(job.best_pt_path),
+            last_pt_path=to_wire_path(job.last_pt_path),
+            onnx_path=to_wire_path(job.onnx_path),
+            used_weights_path=used,
             log_tail=lines,
             log_line_count=job.log_line_count,
             log_truncated=truncated,
-            project=job.project,
-            name=job.name,
+            project=FIXED_PROJECT_REL if job.kind == TrainExportKind.TRAIN else job.project,
+            name=FIXED_NAME if job.kind == TrainExportKind.TRAIN else job.name,
             _log_buffer_start=buffer_start + start_offset,
             _cancel_requested=job._cancel_requested,
         )
 
 
-# Convenience aliases matching the brief's verb list
+
 def build_engine(
     *,
     get_auto_label_status: AutoLabelStatusFn | None = None,
