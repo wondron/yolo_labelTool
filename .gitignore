@@ -20,4 +20,5 @@ runs/
 
 # 验收临时取证与一次性探测脚本
 _acceptance_evidence/
+_test_evidence/
 frontend/e2e/_ui_*.mjs
