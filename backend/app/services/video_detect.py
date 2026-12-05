@@ -156,13 +156,90 @@ def content_disposition(disposition: str, filename: str) -> str:
     return f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded}"
 
 
-def _draw_label(image: np.ndarray, text: str, origin: tuple[int, int], color: tuple[int, int, int]) -> None:
+# Same 20-colour cycle as frontend/src/entities/label-class/model.ts (SSOT). Do not invent a second table.
+_CLASS_PALETTE = (
+    "#ff3b30",
+    "#0a84ff",
+    "#34c759",
+    "#ff9f0a",
+    "#bf5af2",
+    "#00c7be",
+    "#ffd60a",
+    "#ff2d92",
+    "#5e5ce6",
+    "#a2845e",
+    "#64d2ff",
+    "#9be000",
+    "#ff4fd8",
+    "#ff6d00",
+    "#12a178",
+    "#afb42b",
+    "#ff375f",
+    "#1de9b6",
+    "#ff8a65",
+    "#00a0d2",
+)
+
+
+def _hex_to_rgb(color: str) -> tuple[int, int, int]:
+    raw = color.removeprefix("#")
+    return int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)
+
+
+def class_color_bgr(class_id: int) -> tuple[int, int, int]:
+    """OpenCV stroke/fill: PALETTE[id % 20] as BGR (hex is RGB)."""
+    red, green, blue = _hex_to_rgb(_CLASS_PALETTE[class_id % 20])
+    return (blue, green, red)
+
+
+def class_text_color_rgb(class_id: int) -> tuple[int, int, int]:
+    """Same formula as frontend classTextColor: luminance > 150 → #111, else #fff."""
+    red, green, blue = _hex_to_rgb(_CLASS_PALETTE[class_id % 20])
+    luminance = 0.299 * red + 0.587 * green + 0.114 * blue
+    return (0x11, 0x11, 0x11) if luminance > 150 else (0xFF, 0xFF, 0xFF)
+
+
+def class_text_color_bgr(class_id: int) -> tuple[int, int, int]:
+    red, green, blue = class_text_color_rgb(class_id)
+    return (blue, green, red)
+
+
+def _draw_label_cv(
+    image: np.ndarray,
+    text: str,
+    origin: tuple[int, int],
+    fill_bgr: tuple[int, int, int],
+    text_bgr: tuple[int, int, int],
+) -> None:
+    x, y = origin
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale, thickness = 0.5, 1
+    (text_w, text_h), baseline = cv2.getTextSize(text, font, scale, thickness)
+    pad = 2
+    left, top = x, max(0, y - text_h - pad)
+    cv2.rectangle(
+        image,
+        (left, top),
+        (left + text_w + 2 * pad, top + text_h + baseline + pad),
+        fill_bgr,
+        cv2.FILLED,
+    )
+    cv2.putText(image, text, (left + pad, top + text_h + pad), font, scale, text_bgr, thickness, cv2.LINE_AA)
+
+
+def _draw_label(
+    image: np.ndarray,
+    text: str,
+    origin: tuple[int, int],
+    fill_bgr: tuple[int, int, int],
+    text_bgr: tuple[int, int, int],
+) -> None:
     """UTF-8 overlay via Pillow when available; otherwise ASCII putText / class-id fallback already applied."""
     x, y = origin
     try:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError:
-        cv2.putText(image, text, (x, max(16, y)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
+        _draw_label_cv(image, text, origin, fill_bgr, text_bgr)
         return
 
     font = None
@@ -174,9 +251,11 @@ def _draw_label(image: np.ndarray, text: str, origin: tuple[int, int], color: tu
             except OSError:
                 continue
     if font is None:
-        cv2.putText(image, text, (x, max(16, y)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
+        _draw_label_cv(image, text, origin, fill_bgr, text_bgr)
         return
 
+    fill_rgb = (fill_bgr[2], fill_bgr[1], fill_bgr[0])
+    text_rgb = (text_bgr[2], text_bgr[1], text_bgr[0])
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     pil = Image.fromarray(rgb)
     draw = ImageDraw.Draw(pil)
@@ -184,8 +263,8 @@ def _draw_label(image: np.ndarray, text: str, origin: tuple[int, int], color: tu
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
     pad = 2
     left, top = x, max(0, y - th - pad)
-    draw.rectangle((left, top, left + tw + 2 * pad, top + th + 2 * pad), fill=(0, 0, 0))
-    draw.text((left + pad, top + pad), text, font=font, fill=(color[2], color[1], color[0]))
+    draw.rectangle((left, top, left + tw + 2 * pad, top + th + 2 * pad), fill=fill_rgb)
+    draw.text((left + pad, top + pad), text, font=font, fill=text_rgb)
     image[:, :, :] = cv2.cvtColor(np.asarray(pil), cv2.COLOR_RGB2BGR)
 
 
@@ -196,8 +275,9 @@ def draw_detections(image: np.ndarray, detections: list[Detection], names: dict[
         y1 = int(round(det.y1 * height))
         x2 = int(round(det.x2 * width))
         y2 = int(round(det.y2 * height))
-        color = (40, 180, 40)
-        cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+        fill_bgr = class_color_bgr(det.class_id)
+        text_bgr = class_text_color_bgr(det.class_id)
+        cv2.rectangle(image, (x1, y1), (x2, y2), fill_bgr, 2)
         raw_name = names.get(det.class_id, str(det.class_id))
         try:
             raw_name.encode("ascii")
@@ -205,8 +285,7 @@ def draw_detections(image: np.ndarray, detections: list[Detection], names: dict[
         except UnicodeEncodeError:
             # Prefer readable Chinese via Pillow; keep id in the string as a stable fallback token.
             label = f"{raw_name} {det.confidence:.2f}"
-        _draw_label(image, label, (x1, y1), color)
-
+        _draw_label(image, label, (x1, y1), fill_bgr, text_bgr)
 
 def _open_writer(path: Path, fps: float, size: tuple[int, int]) -> tuple[cv2.VideoWriter, str]:
     """Open a VideoWriter. Prefer mp4v (widely available via OpenCV FFmpeg); try H.264 tags next.
