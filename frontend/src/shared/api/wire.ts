@@ -348,3 +348,145 @@ export type VideoDetectStartRequestWire = {
   confidence?: number | null
   model_path?: string | null
 }
+
+// --- Detect and tap (`/api/detect-tap*`) ---
+
+export type DetectTapJobStatusWire =
+  | 'starting'
+  | 'running'
+  | 'cancelling'
+  | 'finished'
+  | 'cancelled'
+  | 'failed'
+
+export type DetectTapModeWire = 'rescan' | 'same_frame'
+
+export type DetectTapDefaultsWire = {
+  model_source: 'default'
+  model_name: string
+  model_path: string
+  confidence: number
+  tap_interval_ms: number
+  max_taps: number
+  mode: 'rescan'
+  confidence_min: number
+  confidence_max: number
+  tap_interval_ms_min: number
+  tap_interval_ms_max: number
+  max_taps_min: number
+  max_taps_max: number
+}
+
+export type DetectTapDeviceWire = {
+  adb_available: boolean
+  connected: boolean
+  serial: string | null
+  transport: 'usb' | 'tcp' | 'none'
+  state: string
+  product: string | null
+  model: string | null
+  wm_size_width: number | null
+  wm_size_height: number | null
+  wm_density: number | null
+  capture_width: number | null
+  capture_height: number | null
+}
+
+export type DetectTapDetectionWire = {
+  class_id: number
+  class_name: string
+  confidence: number
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+  center_x: number
+  center_y: number
+  tap_x: number
+  tap_y: number
+  selected: boolean
+}
+
+export type DetectTapPreviewWire = {
+  id: string
+  created_at: string
+  image_url: string
+  media_type: string
+  capture_width: number
+  capture_height: number
+  wm_size_width: number
+  wm_size_height: number
+  scale_x: number
+  scale_y: number
+  model_source: 'default' | 'custom'
+  model_name: string
+  confidence: number
+  detections: DetectTapDetectionWire[]
+}
+
+export type DetectTapLastTapWire = {
+  class_id: number
+  class_name: string
+  tap_x: number
+  tap_y: number
+  confidence: number
+}
+
+export type DetectTapJobWire = {
+  id: string
+  status: DetectTapJobStatusWire
+  mode: DetectTapModeWire
+  class_ids: number[]
+  class_names: string[]
+  confidence: number
+  tap_interval_ms: number
+  max_taps: number
+  taps_done: number
+  current_step: string
+  last_tap: DetectTapLastTapWire | null
+  model_source: 'default' | 'custom'
+  model_name: string
+  preview_id: string | null
+  device_serial: string | null
+  error: string | null
+  log_tail: string[]
+  log_line_count: number
+  log_truncated: boolean
+  started_at: string | null
+  finished_at: string | null
+}
+
+export type DetectTapStatusWire = {
+  ok: true
+  defaults: DetectTapDefaultsWire
+  device: DetectTapDeviceWire
+  preview: DetectTapPreviewWire | null
+  job: DetectTapJobWire | null
+}
+
+export type DetectTapPreviewResponseWire = {
+  ok: true
+  preview: DetectTapPreviewWire
+  device: DetectTapDeviceWire
+}
+
+export type DetectTapJobResponseWire = {
+  ok: true
+  job: DetectTapJobWire | null
+}
+
+export type DetectTapPreviewRequestWire = {
+  confidence?: number | null
+  model_path?: string | null
+  class_ids?: number[] | null
+}
+
+export type DetectTapRunRequestWire = {
+  class_ids: number[]
+  confidence?: number | null
+  model_path?: string | null
+  tap_interval_ms?: number | null
+  max_taps?: number | null
+  mode?: DetectTapModeWire | null
+  preview_id?: string | null
+}

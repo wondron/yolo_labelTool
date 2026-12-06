@@ -3,6 +3,7 @@ import { CheckCircle2, LoaderCircle, X, XCircle } from 'lucide-react'
 import { isLabelling, type AutoLabelJob } from '../../entities/auto-label'
 import { isTrainExportActive, secondsLeft, trainProgress, type TrainExportJob } from '../../entities/train-export'
 import { detectProgress, isPackaging, isVideoDetectActive, type VideoDetectJob } from '../../entities/video-detect'
+import { isDetectTapActive, tapProgress, type DetectTapJob } from '../../entities/detect-tap'
 import { formatRemaining } from '../../shared/lib'
 import { useWorkbench } from '../workbench'
 import './background-jobs.css'
@@ -81,24 +82,34 @@ function detectValue(job: VideoDetectJob): string {
  * Long jobs on every page: training, export, auto labelling and detect-demo show their progress in the top bar,
  * and say so when they end while another page is shown. Their own page shows them in full instead.
  */
-export function BackgroundJobs({ page, onDataset, onAutoLabel, onDetect, onReview }: {
-  page: 'dataset' | 'auto' | 'detect' | 'other'
+function detectTapValue(job: DetectTapJob): string {
+  if (job.status === 'starting') return '启动中'
+  if (job.status === 'cancelling') return '停止中'
+  return `${job.tapsDone}/${job.maxTaps}`
+}
+
+export function BackgroundJobs({ page, onDataset, onAutoLabel, onDetect, onDetectTap, onReview }: {
+  page: 'dataset' | 'auto' | 'detect' | 'detect-tap' | 'other'
   onDataset: () => void
   onAutoLabel: () => void
   onDetect: () => void
+  onDetectTap: () => void
   /** Open the frames of this video that wait to be confirmed. */
   onReview: (videoKey: string) => void
 }) {
-  const { trainExport, autoLabel, videoDetect, videos } = useWorkbench()
+  const { trainExport, autoLabel, videoDetect, detectTap, videos } = useWorkbench()
   const train = trainExport?.job ?? null
   const auto = autoLabel?.job ?? null
   const detect = videoDetect?.job ?? null
+  const tap = detectTap?.job ?? null
   const training = isTrainExportActive(train)
   const labelling = isLabelling(auto)
   const detecting = isVideoDetectActive(detect)
+  const tapping = isDetectTapActive(tap)
   const [trainNotice, dismissTrain] = useEndNotice(train, training, page === 'dataset', job => job.status !== 'cancelled')
   const [autoNotice, dismissAuto] = useEndNotice(auto, labelling, page === 'auto', job => job.status !== 'cancelled')
   const [detectNotice, dismissDetect] = useEndNotice(detect, detecting, page === 'detect', job => job.status !== 'cancelled')
+  const [tapNotice, dismissTap] = useEndNotice(tap, tapping, page === 'detect-tap', job => job.status !== 'cancelled')
 
   const left = train && training && train.kind === 'train' && trainExport
     ? secondsLeft(trainExport.epochSamples, train.totalEpochs, Date.now())
@@ -111,9 +122,11 @@ export function BackgroundJobs({ page, onDataset, onAutoLabel, onDetect, onRevie
   const tabTitle = trainText ? `${trainText.text} ${trainText.value}`
     : auto && labelling ? `自动标注 ${autoValue(auto)}`
       : detect && detecting ? `检测展示 ${detectValue(detect)}`
-        : ended(trainNotice, trainNotice?.kind === 'export' ? '导出' : '训练')
-          ?? ended(autoNotice, '自动标注')
-          ?? ended(detectNotice, '检测展示')
+        : tap && tapping ? `检测并点击 ${detectTapValue(tap)}`
+          : ended(trainNotice, trainNotice?.kind === 'export' ? '导出' : '训练')
+            ?? ended(autoNotice, '自动标注')
+            ?? ended(detectNotice, '检测展示')
+            ?? ended(tapNotice, '检测并点击')
   useEffect(() => {
     document.title = tabTitle ? `${tabTitle} · ${APP_TITLE}` : APP_TITLE
   }, [tabTitle])
@@ -156,6 +169,16 @@ export function BackgroundJobs({ page, onDataset, onAutoLabel, onDetect, onRevie
     const done = detectNotice.status === 'finished'
     pills.push(<Notice key="detect" ok={done} text={done ? '检测展示完成' : '检测展示出错'} action="查看"
       onOpen={() => { dismissDetect(); onDetect() }} onDismiss={dismissDetect} />)
+  }
+  if (tap && tapping && page !== 'detect-tap') {
+    pills.push(<Pill key="detect-tap" label={`正在检测并点击，已点 ${tap.tapsDone} / ${tap.maxTaps}，查看`} onClick={onDetectTap}
+      progress={tapping ? tapProgress(tap) : null}>
+      <span className="job-pill-text">检测并点击</span><span className="job-pill-value">{detectTapValue(tap)}</span>
+    </Pill>)
+  } else if (tapNotice) {
+    const done = tapNotice.status === 'finished'
+    pills.push(<Notice key="detect-tap" ok={done} text={done ? '检测并点击完成' : '检测并点击出错'} action="查看"
+      onOpen={() => { dismissTap(); onDetectTap() }} onDismiss={dismissTap} />)
   }
 
   if (pills.length === 0) return null

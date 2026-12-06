@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  CircleHelp, Clapperboard, Film, FolderCog, FolderOpen, Menu, PackageCheck, PanelLeftClose, PanelLeftOpen, RefreshCw, SquareDashedMousePointer, Tags, UploadCloud,
+  CircleHelp, Clapperboard, Film, FolderCog, FolderOpen, Menu, MousePointerClick, PackageCheck, PanelLeftClose, PanelLeftOpen, RefreshCw, SquareDashedMousePointer, Tags, UploadCloud,
   WandSparkles,
 } from 'lucide-react'
 import { Dialog } from './components/Dialog'
@@ -8,18 +8,20 @@ import { MessageBanner } from './components/MessageBanner'
 import { isLabelling } from './entities/auto-label'
 import { isTrainExportActive } from './entities/train-export'
 import { isVideoDetectActive } from './entities/video-detect'
+import { isDetectTapActive } from './entities/detect-tap'
 import { AnnotatePanel, type FrameFilter, type FramePlace } from './features/annotate'
 import { AutoLabelPanel } from './features/auto-label'
 import { BackgroundJobs } from './features/background-jobs'
 import { ClassConfigPanel } from './features/class-config'
 import { DatasetPanel } from './features/dataset-build'
 import { VideoDetectPanel } from './features/video-detect'
+import { DetectTapPanel } from './features/detect-tap'
 import { SaveLocationDialog } from './features/save-location'
 import { VideoImportPanel, useUploadQueue } from './features/video-import'
 import { VideoLibraryPanel } from './features/video-library'
 import { useWorkbench } from './features/workbench'
 
-type View = 'annotate' | 'import' | 'videos' | 'classes' | 'auto' | 'dataset' | 'detect'
+type View = 'annotate' | 'import' | 'videos' | 'classes' | 'auto' | 'dataset' | 'detect' | 'detect-tap'
 
 const NAVIGATION = [
   { key: 'annotate' as const, name: '标注工作台', icon: SquareDashedMousePointer, description: '逐帧画框，自动保存' },
@@ -29,6 +31,7 @@ const NAVIGATION = [
   { key: 'auto' as const, name: '自动标注', icon: WandSparkles, description: '用 YOLO26 模型先标一遍，再由人确认' },
   { key: 'dataset' as const, name: '生成数据集', icon: PackageCheck, description: '划分训练集与验证集，用于 YOLO26' },
   { key: 'detect' as const, name: '检测展示', icon: Film, description: '上传测试视频，逐帧检测并生成带框成片' },
+  { key: 'detect-tap' as const, name: '检测并点击', icon: MousePointerClick, description: '识别已连接安卓设备的当前屏幕，多选类别后手动开始点击' },
 ]
 
 const SHORTCUTS: readonly { keys: readonly string[]; action: string }[] = [
@@ -55,7 +58,7 @@ function readAddress(): { view: View; place: FramePlace } {
 }
 
 export default function App() {
-  const { connection, workspace, problem, classes, videos, autoLabel, trainExport, videoDetect, reconnect, refreshVideos, adoptWorkspace } = useWorkbench()
+  const { connection, workspace, problem, classes, videos, autoLabel, trainExport, videoDetect, detectTap, reconnect, refreshVideos, adoptWorkspace } = useWorkbench()
   const [{ view, place }, setAddress] = useState(readAddress)
   const [mobileNav, setMobileNav] = useState(false)
   const [navCollapsed, setNavCollapsed] = useState(false)
@@ -109,6 +112,7 @@ export default function App() {
   const running: Partial<Record<View, boolean>> = {
     dataset: isTrainExportActive(trainExport?.job), auto: isLabelling(autoLabel?.job),
     detect: isVideoDetectActive(videoDetect?.job),
+    'detect-tap': isDetectTapActive(detectTap?.job),
   }
   const locationName = workspace?.path.split(/[\\/]/).filter(Boolean).at(-1) ?? '—'
 
@@ -137,8 +141,9 @@ export default function App() {
           <div className="topbar-title"><h1>{page.name}</h1><span>YOLO26 视频标注 / {page.description}</span></div>
         </div>
         <div className="topbar-actions">
-          {connection === 'online' && <BackgroundJobs page={view === 'dataset' || view === 'auto' || view === 'detect' ? view : 'other'}
-            onDataset={() => navigate('dataset')} onAutoLabel={() => navigate('auto')} onDetect={() => navigate('detect')} onReview={review} />}
+          {connection === 'online' && <BackgroundJobs page={view === 'dataset' || view === 'auto' || view === 'detect' || view === 'detect-tap' ? view : 'other'}
+            onDataset={() => navigate('dataset')} onAutoLabel={() => navigate('auto')} onDetect={() => navigate('detect')}
+            onDetectTap={() => navigate('detect-tap')} onReview={review} />}
           <button type="button" className="icon-button" title="快捷键" aria-label="快捷键" onClick={() => setHelpOpen(true)}><CircleHelp size={17} /></button>
           <button type="button" className="icon-button" title="保存位置" aria-label="保存位置" disabled={!workspace || queue.running} onClick={() => setLocationOpen(true)}><FolderCog size={17} /></button>
         </div>
@@ -159,6 +164,7 @@ export default function App() {
         {usable && view === 'dataset' && <DatasetPanel key={workspace.path} onAnnotate={() => annotate()} onAutoLabel={() => navigate('auto')}
           onUseModel={autoLabelWith} />}
         {connection === 'online' && view === 'detect' && <VideoDetectPanel />}
+        {connection === 'online' && view === 'detect-tap' && <DetectTapPanel />}
       </main>
     </div>
 

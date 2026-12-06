@@ -57,3 +57,17 @@ class VideoDetectStatus(StrEnum):
     CANCELLED = "cancelled"
     FAILED = "failed"
 
+
+class DetectTapStatus(StrEnum):
+    STARTING = "starting"
+    RUNNING = "running"
+    CANCELLING = "cancelling"
+    FINISHED = "finished"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+class DetectTapMode(StrEnum):
+    RESCAN = "rescan"
+    SAME_FRAME = "same_frame"
+
