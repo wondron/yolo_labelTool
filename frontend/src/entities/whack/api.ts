@@ -2,10 +2,10 @@ import { apiUrl, checked, requestJson } from '../../shared/api'
 import type { WhackConnectRequestWire } from '../../shared/api'
 import {
   toConfigPatch, toHolesBody, toWhackConfigState, toWhackDevices, toWhackEventDetail, toWhackEventsPage,
-  toWhackHolesState, toWhackSessions, toWhackStats, toWhackStatus,
+  toWhackHolesState, toWhackSessions, toWhackStats, toWhackStatus, toWhackTrend,
   type WhackConfig, type WhackConfigState, type WhackDevices, type WhackEffectFilter, type WhackEventDetail,
   type WhackEventsPage, type WhackHoles, type WhackHolesState, type WhackResult, type WhackSessionRow,
-  type WhackStats, type WhackStatus,
+  type WhackStats, type WhackStatus, type WhackTrend, type WhackTrendAxis,
 } from './model'
 
 async function status(path: string, action: string, method: 'GET' | 'POST' = 'POST', json?: unknown,
@@ -95,6 +95,23 @@ export async function getWhackStats(
   return checked(toWhackStats(await requestJson(`/api/whack/stats?${query}`, { signal, action })), action)
 }
 
+export interface WhackTrendQuery {
+  sessionId: number | null
+  effect: WhackEffectFilter
+  axis: WhackTrendAxis
+  /** Seconds per piece of the timeline; 0 one piece per session; null: the backend picks. */
+  bucketS: number | null
+}
+
+/** The moles cut into pieces of time, per kind (小怪 / 大怪) and per type. */
+export async function getWhackTrend(params: WhackTrendQuery, signal?: AbortSignal): Promise<WhackTrend> {
+  const action = '读取随时间的变化'
+  const query = new URLSearchParams({ effect: params.effect, axis: params.axis })
+  if (params.sessionId !== null) query.set('session_id', String(params.sessionId))
+  if (params.axis === 'timeline' && params.bucketS !== null) query.set('bucket_s', String(params.bucketS))
+  return checked(toWhackTrend(await requestJson(`/api/whack/trend?${query}`, { signal, action })), action)
+}
+
 export async function getWhackSessions(signal?: AbortSignal, limit = 200): Promise<WhackSessionRow[]> {
   const action = '读取点击记录'
   const query = new URLSearchParams({ limit: String(limit) })
@@ -108,6 +125,10 @@ export interface WhackEventsQuery {
   result?: WhackResult | null
   beforeId?: number | null
   limit?: number
+  /** Only those first seen this many seconds after the session started or later (needs sessionId). */
+  fromS?: number | null
+  /** Only those first seen before this many seconds after the session started (needs sessionId). */
+  toS?: number | null
 }
 
 export async function getWhackEvents(params: WhackEventsQuery, signal?: AbortSignal): Promise<WhackEventsPage> {
@@ -117,6 +138,8 @@ export async function getWhackEvents(params: WhackEventsQuery, signal?: AbortSig
   if (params.className) query.set('class_name', params.className)
   if (params.result) query.set('outcome', params.result)
   if (params.beforeId) query.set('before_id', String(params.beforeId))
+  if (params.sessionId !== null && params.fromS != null) query.set('from_s', String(params.fromS))
+  if (params.sessionId !== null && params.toS != null) query.set('to_s', String(params.toS))
   return checked(toWhackEventsPage(await requestJson(`/api/whack/events?${query}`, { signal, action })), action)
 }
 

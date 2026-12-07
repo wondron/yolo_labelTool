@@ -105,12 +105,46 @@ class SessionCase(WhackCase):
         self.assertEqual((row["id"], row["killed"], row["stolen"], row["escaped"], row["clicks"]),
                          (session, 4, 0, 1, len(game.taps)))
         self.assertIsNotNone(row["ended_at"])
+        self.assertEqual((by_name["白熊"]["kind"], by_name["白熊"]["taps"]), ("boss", 4))
+        self.assertEqual(sum(item["taps"] for item in stats["classes"]), len(game.taps))
+
+        # over time: the same moles and taps, cut into pieces, small ones and the boss apart
+        trend = self.client.get("/api/whack/trend", params={"session_id": session, "bucket_s": 0}).json()
+        self.assertEqual((trend["axis"], trend["bucket_s"], len(trend["buckets"])), ("timeline", 0, 1))
+        self.assertEqual(trend["buckets"][0]["session_id"], session)
+        small, boss = ({cell_key: sum(cell[cell_key] for cell in series["cells"]) for cell_key in ("moles", "taps")}
+                       for series in trend["kinds"])
+        self.assertEqual(small["moles"] + boss["moles"], len(events))
+        self.assertEqual(small["taps"] + boss["taps"], len(game.taps))
+        self.assertEqual(boss, {"moles": 1, "taps": 4})
+        self.assertEqual([(series["key"], series["kind"]) for series in trend["classes"]],
+                         [("老鼠", "small"), ("鼹鼠", "small"), ("小狗", "small"), ("白熊", "boss")])
+        auto = self.client.get("/api/whack/trend").json()
+        self.assertEqual(auto["bucket_s"], 60)
+        by_hour = self.client.get("/api/whack/trend", params={"axis": "hour"}).json()
+        self.assertEqual(sum(cell["moles"] for series in by_hour["kinds"] for cell in series["cells"]), len(events))
+        window = self.client.get("/api/whack/events", params={"session_id": session, "to_s": 3600})
+        self.assertEqual(len(window.json()["events"]), len(events))
+        self.assertEqual(self.client.get("/api/whack/events", params={"session_id": session, "from_s": 3600})
+                         .json()["events"], [])
 
     def test_only_one_kind_of_effect(self) -> None:
         response = self.client.get("/api/whack/stats", params={"effect": "kill_other"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["effect"], "kill_other")
         self.assertFails(self.client.get("/api/whack/stats", params={"effect": "mine"}), 422, "VALIDATION_ERROR")
+
+    def test_over_time_without_records(self) -> None:
+        body = self.client.get("/api/whack/trend", params={"effect": "kill_self", "axis": "hour"}).json()
+        self.assertEqual((body["effect"], body["axis"], body["bucket_s"], body["buckets"], body["kinds"],
+                          body["classes"]), ("kill_self", "hour", None, [], [], []))
+        for params in ({"bucket_s": 30}, {"bucket_s": -1}, {"bucket_s": 90000}, {"axis": "week"},
+                       {"effect": "mine"}, {"session_id": 0}):
+            self.assertFails(self.client.get("/api/whack/trend", params=params), 422, "VALIDATION_ERROR")
+        # a piece of time is a piece of one session
+        self.assertFails(self.client.get("/api/whack/events", params={"from_s": 10}), 422, "VALIDATION_ERROR")
+        self.assertFails(self.client.get("/api/whack/events", params={"session_id": 1, "to_s": 0}), 422,
+                         "VALIDATION_ERROR")
 
     def test_emergency_stop(self) -> None:
         game = FakeGame(script=[Spawn(0.1, 0, MOUSE, 999)])

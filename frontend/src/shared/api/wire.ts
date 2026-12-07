@@ -617,8 +617,14 @@ export type WhackHistogramBinWire = {
   count: number
 }
 
+/** small: 小怪 (recorded in a hole); boss: 大怪 (recorded in a boss place). */
+export type WhackKindWire = 'small' | 'boss'
+
 export type WhackClassStatsWire = {
   class_name: string
+  kind: WhackKindWire
+  /** Every tap on the type, whatever the outcome. */
+  taps: number
   /** Killed and not uncertain: what the numbers below are about. */
   samples: number
   mode: number | null
@@ -645,6 +651,62 @@ export type WhackStatsResponseWire = {
   total_moles: number
   /** Why moles were uncertain: reason → count. */
   reasons: Record<string, number>
+}
+
+/** timeline: the sessions one after the other, each cut from its start; hour: the hours of the day. */
+export type WhackTrendAxisWire = 'timeline' | 'hour'
+
+export type WhackTrendBucketWire = {
+  /** timeline: the session the piece belongs to. */
+  session_id: number | null
+  /** timeline: local time the piece starts (ISO 8601). */
+  start: string | null
+  /** timeline: seconds after the session started. */
+  offset_s: number | null
+  /** hour: 0–23, local time when recorded. */
+  hour: number | null
+  /** How long tapping went on in it: the base of every per-minute rate. */
+  seconds: number
+}
+
+export type WhackTrendCellWire = {
+  moles: number
+  /** 打掉 (ours) */
+  killed: number
+  /** 被抢 */
+  stolen: number
+  /** 超时 */
+  escaped: number
+  uncertain: number
+  /** Taps on all of them, whatever the outcome. */
+  taps: number
+  /** Killed ones counted for 打掉要几下 (by the effect filter). */
+  samples: number
+  median: number | null
+  p25: number | null
+  p75: number | null
+  mean: number | null
+}
+
+export type WhackTrendSeriesWire = {
+  /** small / boss, or the type's name. */
+  key: string
+  kind: WhackKindWire
+  class_name: string | null
+  /** One per bucket, in order. */
+  cells: WhackTrendCellWire[]
+}
+
+export type WhackTrendResponseWire = {
+  ok: true
+  session_id: number | null
+  effect: WhackEffectFilterWire
+  axis: WhackTrendAxisWire
+  /** timeline: seconds per piece, 0 one piece per session; hour: null. */
+  bucket_s: number | null
+  buckets: WhackTrendBucketWire[]
+  kinds: WhackTrendSeriesWire[]
+  classes: WhackTrendSeriesWire[]
 }
 
 export type WhackSessionRowWire = {

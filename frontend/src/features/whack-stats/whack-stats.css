@@ -94,6 +94,89 @@
 .ws-ok { color: #2f7d4a; }
 .ws-bad { color: #b42318; }
 
+/* A boss among the types: a neutral tag, the colour stays on the marks */
+.ws-kind {
+  display: inline-block; margin-left: 6px; padding: 0 5px; border: 1px solid #e2e8f0; border-radius: 4px;
+  background: #f8fafc; color: #475569; font-size: 11px; font-weight: 600; line-height: 17px; vertical-align: 1px;
+}
+/* The piece of time the list shows */
+.ws-window {
+  display: inline-flex; align-items: center; gap: 4px; margin-top: 5px; padding: 1px 3px 1px 9px; border: 1px solid #c9d8f2;
+  border-radius: 999px; background: var(--primary-soft); color: #23406f; font-size: 12px;
+}
+.ws-window button { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: #23406f; }
+.ws-window button:hover { background: rgba(44, 86, 160, .12); }
+
+/* Over time */
+.ws-trend-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 18px 0; }
+.ws-seg { width: auto; }
+.ws-seg button { padding: 4px 11px; min-height: 28px; font-size: 13px; }
+.ws-trend-body { padding: 12px 18px 4px; transition: opacity .15s; }
+.ws-trend-empty { padding: 28px 0; text-align: center; }
+.ws-trend-hint {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px 18px 14px; color: var(--muted);
+  font-size: 12.5px; line-height: 1.6;
+}
+.ws-trend-hint .mg-text-button { font-size: 12.5px; }
+/* Line keys mirror the 2px lines */
+.ws-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 4px; padding: 0; list-style: none; color: #475569; font-size: 12.5px; }
+.ws-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.ws-key { display: inline-block; flex-shrink: 0; width: 14px; height: 2px; border-radius: 1px; }
+
+.ws-chart { position: relative; width: 100%; outline: none; border-radius: 8px; }
+.ws-chart:focus-visible { box-shadow: 0 0 0 2px #9db8ec; }
+.ws-chart svg { display: block; overflow: visible; }
+.ws-chart-grid { stroke: #eef1f5; stroke-width: 1; shape-rendering: crispEdges; }
+.ws-chart-base { stroke: #cdd4de; stroke-width: 1; shape-rendering: crispEdges; }
+.ws-chart-sep { stroke: #dde3ea; stroke-width: 1; shape-rendering: crispEdges; }
+.ws-chart-tick { fill: #6b7280; font-size: 11px; font-variant-numeric: tabular-nums; }
+.ws-chart-span { stroke: #cdd4de; stroke-width: 1; shape-rendering: crispEdges; }
+.ws-chart-span-label { fill: #475569; font-size: 11px; }
+.ws-chart-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.ws-chart-band { opacity: .14; }
+.ws-chart-dot { stroke: #fff; stroke-width: 2; }
+.ws-chart-cross { stroke: #9aa3af; stroke-width: 1; shape-rendering: crispEdges; }
+.ws-chart-picked { fill: #e4edfc; }
+.ws-chart-end { fill: #334155; font-size: 12px; font-weight: 600; }
+.ws-chart-tip {
+  position: absolute; z-index: 5; min-width: 190px; max-width: 300px; padding: 8px 10px; transform: translateX(14px);
+  border: 1px solid #e1e6ee; border-radius: 8px; background: #fff; box-shadow: 0 6px 18px rgba(15, 23, 42, .12);
+  pointer-events: none;
+}
+.ws-chart-tip-left { transform: translateX(calc(-100% - 14px)); }
+.ws-tip-head { margin-bottom: 4px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.ws-tip-row { display: grid; grid-template-columns: 14px auto minmax(0, 1fr); align-items: baseline; column-gap: 8px; padding: 3px 0; }
+.ws-tip-row .ws-key { align-self: center; }
+.ws-tip-row strong { color: #161a1d; font-size: 13.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ws-tip-row span { color: #475569; font-size: 12.5px; }
+.ws-tip-row small { grid-column: 2 / -1; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+
+/* One small chart per type */
+.ws-multiples-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 14px; margin-bottom: 8px; }
+.ws-multiples-head .ws-legend { margin: 0; }
+.ws-multiples-hint { font-size: 12.5px; line-height: 1.5; }
+.ws-multiples { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.ws-multiple { min-width: 0; padding: 8px 10px 4px; border: 1px solid #e8ecf2; border-radius: 10px; background: #fff; }
+.ws-multiple-selected { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+.ws-multiple-head {
+  display: flex; width: 100%; min-height: 38px; align-items: flex-start; justify-content: space-between; gap: 8px;
+  border-radius: 6px; text-align: left;
+}
+.ws-multiple-name { display: inline-flex; align-items: center; gap: 6px; padding-top: 1px; color: #223046; font-size: 13.5px; font-weight: 700; white-space: nowrap; }
+.ws-multiple-name .ws-kind { margin-left: 0; }
+.ws-multiple-value { display: flex; flex-direction: column; align-items: flex-end; min-width: 0; text-align: right; }
+.ws-multiple-value strong { color: #161a1d; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ws-multiple-value small { color: var(--muted); font-size: 11px; line-height: 1.45; }
+.ws-multiples-blank { margin-top: 10px; font-size: 12.5px; }
+
+/* The trend as a table */
+.ws-trend-table { max-height: 380px; overflow: auto; border: 1px solid var(--border); border-radius: 9px; }
+.ws-trend-table .mg-table { font-size: 12.5px; }
+.ws-trend-table .mg-table th, .ws-trend-table .mg-table td { padding: 6px 12px; }
+.ws-trend-table thead th { position: sticky; top: 0; z-index: 1; }
+.ws-trend-table th[scope='row'] { background: transparent; border-bottom: 1px solid #edf0f5; color: #334155; font-weight: 500; }
+.ws-trend-table td small { display: block; color: var(--muted); font-size: 11px; white-space: nowrap; }
+
 @keyframes ws-spin { to { transform: rotate(360deg); } }
 .ws-spin { animation: ws-spin .9s linear infinite; }
 

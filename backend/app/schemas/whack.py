@@ -14,6 +14,8 @@ ResultFilter = Literal["killed", "stolen", "escaped", "uncertain"]
 HoleStateWire = Literal["empty", "confirmed", "hitting", "beaten", "ended", "cooldown"]
 KeyframeModeWire = Literal["all", "uncertain", "none"]
 EffectFilter = Literal["all", "kill_self", "kill_other"]
+KindWire = Literal["small", "boss"]
+TrendAxis = Literal["timeline", "hour"]
 
 
 def _limited(name: str, kind: type) -> Any:
@@ -299,6 +301,8 @@ class HistogramBin(BaseModel):
 
 class WhackClassStats(BaseModel):
     class_name: str
+    kind: KindWire = Field(description="small：小怪（记在洞里）；boss：大怪（记在大怪位置上）")
+    taps: int = Field(description="点在这一类上的总下数：打掉、被抢、超时、不确定都算")
     samples: int = Field(description="计入统计的样本数：被打掉（按 effect 筛选打掉 / 被抢）且不是 uncertain")
     mode: int | None = Field(description="众数：最常见的打掉所需下数")
     mode_share: float | None = Field(description="众数在样本里的占比")
@@ -323,6 +327,50 @@ class WhackStatsResponse(BaseModel):
     total_samples: int
     total_moles: int
     reasons: dict[str, int]
+
+
+class WhackTrendBucket(BaseModel):
+    """One piece of time: a piece of one session (timeline), or one hour of the day (hour)."""
+
+    session_id: int | None = Field(description="timeline：这一段属于第几次；hour：null")
+    start: str | None = Field(description="timeline：这一段开始的本地时间（ISO 8601）")
+    offset_s: float | None = Field(description="timeline：这一段从这次开始后第几秒起")
+    hour: int | None = Field(description="hour：几点（0–23，记录时的本地时间）")
+    seconds: float = Field(description="这一段里实际在点击的秒数；算每分钟多少用它")
+
+
+class WhackTrendCell(BaseModel):
+    """The moles of one series first seen in one piece of time."""
+
+    moles: int
+    killed: int = Field(description="打掉（自己）")
+    stolen: int = Field(description="被抢")
+    escaped: int = Field(description="超时")
+    uncertain: int
+    taps: int = Field(description="点在它们上的总下数：各种结果都算")
+    samples: int = Field(description="计入「打掉要几下」的只数：被打掉的，按 effect 筛选")
+    median: float | None = Field(description="这些样本要几下：中位数")
+    p25: float | None = Field(description="四分位：样本中间一半的下沿")
+    p75: float | None = Field(description="四分位：样本中间一半的上沿")
+    mean: float | None
+
+
+class WhackTrendSeries(BaseModel):
+    key: str = Field(description="small / boss，或类型名")
+    kind: KindWire
+    class_name: str | None = Field(description="按类型时是类型名；大怪 / 小怪两条线为 null")
+    cells: list[WhackTrendCell] = Field(description="与 buckets 一一对应")
+
+
+class WhackTrendResponse(BaseModel):
+    ok: bool = True
+    session_id: int | None
+    effect: EffectFilter
+    axis: TrendAxis
+    bucket_s: int | None = Field(description="timeline：每段多少秒，0 为每次一段；hour：null")
+    buckets: list[WhackTrendBucket]
+    kinds: list[WhackTrendSeries] = Field(description="小怪、大怪各一条（范围里没有的不列）")
+    classes: list[WhackTrendSeries] = Field(description="每个类型一条：先小怪后大怪，各按模型里的类别顺序")
 
 
 class WhackSessionRow(BaseModel):

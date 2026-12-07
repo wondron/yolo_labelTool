@@ -3,7 +3,7 @@ import type { WhackConfigWire, WhackStatusWire } from '../../shared/api'
 import {
   clampTunable, holesForFrame, isWhackActive, isWhackTapping, reasonLabel, resultOf, slotLabel, statusTitle,
   toConfigPatch, toHolesBody, toWhackConfigState, toWhackEventDetail, toWhackHolesState, toWhackSessions,
-  toWhackStats, toWhackStatus,
+  toWhackStats, toWhackStatus, toWhackTrend,
 } from './model'
 
 const SESSION = {
@@ -176,14 +176,46 @@ describe('whack records', () => {
       ok: true, session_id: null, effect: 'all', total_samples: 7, total_moles: 9,
       reasons: { frame_gap: 1, stopped: 3 },
       classes: [{
-        class_name: '老鼠', samples: 6, mode: 3, mode_share: 0.5, share_of_samples: 0.8571, mean: 3.667, median: 3,
-        min: 2, max: 7, histogram: [{ clicks: 2, count: 1 }, { clicks: 3, count: 3 }, { clicks: 4, count: 1 }, { clicks: 7, count: 1 }],
+        class_name: '老鼠', kind: 'small', taps: 22, samples: 6, mode: 3, mode_share: 0.5, share_of_samples: 0.8571,
+        mean: 3.667, median: 3, min: 2, max: 7,
+        histogram: [{ clicks: 2, count: 1 }, { clicks: 3, count: 3 }, { clicks: 4, count: 1 }, { clicks: 7, count: 1 }],
         killed: 6, kill_self: 5, kill_other: 1, escaped: 0, uncertain: 0,
       }],
     })!
     expect(stats.classes[0].mode).toBe(3)
     expect(stats.classes[0].modeShare).toBe(0.5)
+    expect([stats.classes[0].kind, stats.classes[0].taps]).toEqual(['small', 22])
     expect(stats.reasons).toEqual([{ reason: 'stopped', count: 3 }, { reason: 'frame_gap', count: 1 }])
+  })
+
+  it('maps the trend and checks every series against the pieces', () => {
+    const cell = { moles: 5, killed: 2, stolen: 1, escaped: 1, uncertain: 1, taps: 14, samples: 3, median: 3, p25: 2.5,
+      p75: 4, mean: 3.33 }
+    const empty = { moles: 0, killed: 0, stolen: 0, escaped: 0, uncertain: 0, taps: 0, samples: 0, median: null,
+      p25: null, p75: null, mean: null }
+    const body = {
+      ok: true, session_id: null, effect: 'all', axis: 'timeline', bucket_s: 60,
+      buckets: [
+        { session_id: 1, start: '2026-12-07T06:27:45-07:00', offset_s: 0, hour: null, seconds: 60 },
+        { session_id: 1, start: '2026-12-07T06:28:45-07:00', offset_s: 60, hour: null, seconds: 70 },
+      ],
+      kinds: [{ key: 'small', kind: 'small', class_name: null, cells: [cell, empty] }],
+      classes: [{ key: '白熊', kind: 'boss', class_name: '白熊', cells: [empty, { ...empty, moles: 1, escaped: 1, taps: 30 }] }],
+    }
+    const trend = toWhackTrend(body)!
+    expect([trend.axis, trend.bucketS, trend.buckets.length]).toEqual(['timeline', 60, 2])
+    expect(trend.buckets[1]).toEqual({ sessionId: 1, start: '2026-12-07T06:28:45-07:00', offsetS: 60, hour: null, seconds: 70 })
+    expect(trend.kinds[0].cells[0]).toEqual(cell)
+    expect(trend.kinds[0].cells[1].median).toBeNull()
+    expect([trend.classes[0].kind, trend.classes[0].className, trend.classes[0].cells[1].taps]).toEqual(['boss', '白熊', 30])
+
+    expect(toWhackTrend({ ...body, kinds: [{ ...body.kinds[0], cells: [cell] }] })).toBeNull() // one cell short
+    expect(toWhackTrend({ ...body, axis: 'week' })).toBeNull()
+    expect(toWhackTrend({ ...body, buckets: [{ ...body.buckets[0], session_id: null }, body.buckets[1]] })).toBeNull()
+    const hours = toWhackTrend({ ...body, axis: 'hour', bucket_s: null, kinds: [], classes: [],
+      buckets: [{ session_id: null, start: null, offset_s: null, hour: 6, seconds: 600 }] })!
+    expect(hours.buckets[0].hour).toBe(6)
+    expect(toWhackTrend({ ...body, axis: 'hour', buckets: [{ ...body.buckets[0], hour: 24 }] })).toBeNull()
   })
 
   it('maps the sessions with 打掉 and 被抢 apart', () => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Ban, ChartColumn, Hammer, LoaderCircle, RefreshCw, Shapes } from 'lucide-react'
+import { Ban, ChartColumn, Hammer, LoaderCircle, MousePointerClick, RefreshCw, Shapes, X } from 'lucide-react'
 import { MessageBanner } from '../../components/MessageBanner'
 import {
   EFFECT_FILTERS, EFFECT_FILTER_LABELS, RESULTS, RESULT_LABELS, getWhackEvents, getWhackSessions, getWhackStats,
@@ -12,6 +12,8 @@ import { EmptyState, Metric } from '../../shared/ui'
 import { useWorkbench } from '../workbench'
 import { EventDialog } from './EventDialog'
 import { Histogram, columnLabel, columnsOf } from './Histogram'
+import { TrendPanel } from './TrendPanel'
+import type { TrendWindow } from './trend'
 import './whack-stats.css'
 
 /** While tapping, the numbers are read again this often. */
@@ -33,21 +35,28 @@ function number(value: number | null, digits = 1): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(digits)
 }
 
+/** 21,198 */
+function count(value: number): string {
+  return value.toLocaleString('zh-CN')
+}
+
 function eventNote(event: WhackEvent): string {
   if (event.result === 'uncertain') return reasonLabel(event.reason)
   return event.effectClass ? `特效：${event.effectClass}` : ''
 }
 
-function ClassRow({ entry, selected, effect, onSelect }: {
+function ClassRow({ entry, selected, effect, totalTaps, onSelect }: {
   entry: WhackClassStats
   selected: boolean
   effect: WhackEffectFilter
+  /** Of every type in the range: this type's share of the taps. */
+  totalTaps: number
   onSelect: () => void
 }) {
   return (
     <tr className={`ws-row${selected ? ' ws-row-selected' : ''}`} onClick={onSelect} tabIndex={0} aria-selected={selected}
       onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect() } }}>
-      <th scope="row">{entry.className}</th>
+      <th scope="row">{entry.className}{entry.kind === 'boss' && <small className="ws-kind">大怪</small>}</th>
       <td className="mg-number ws-mode">{entry.mode !== null ? `${entry.mode} 下` : '—'}</td>
       <td className="mg-number">{percent(entry.modeShare)}</td>
       <td className="mg-number">
@@ -62,6 +71,10 @@ function ClassRow({ entry, selected, effect, onSelect }: {
       <td><Histogram bins={entry.histogram} mode={entry.mode} size="mini" /></td>
       <td className="mg-number">{entry.escaped}</td>
       <td className="mg-number">{entry.uncertain}</td>
+      <td className="mg-number">
+        {count(entry.taps)}
+        {totalTaps > 0 && <small className="ws-effects">占 {percent(entry.taps / totalTaps)}</small>}
+      </td>
     </tr>
   )
 }
@@ -121,6 +134,8 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
   const [eventsLoading, setEventsLoading] = useState(false)
   const [opened, setOpened] = useState<number | null>(null)
   const [tick, setTick] = useState(0)
+  /** A piece of time picked on the trend: the list of moles shows only it. */
+  const [picked, setPicked] = useState<TrendWindow | null>(null)
 
   const tapping = isWhackTapping(whack)
   useEffect(() => {
@@ -153,7 +168,10 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
   const loadEvents = useCallback(async (beforeId: number | null, signal?: AbortSignal) => {
     setEventsLoading(true)
     try {
-      const page = await getWhackEvents({ sessionId, className: selected, result, beforeId, limit: EVENTS_PAGE }, signal)
+      const page = await getWhackEvents({
+        sessionId: picked?.sessionId ?? sessionId, className: selected, result, beforeId, limit: EVENTS_PAGE,
+        fromS: picked?.fromS ?? null, toS: picked?.toS ?? null,
+      }, signal)
       setEvents(current => beforeId === null ? [...page.events] : [...current, ...page.events])
       setNextBeforeId(page.nextBeforeId)
     } catch (error) {
@@ -161,7 +179,7 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
     } finally {
       if (!signal?.aborted) setEventsLoading(false)
     }
-  }, [sessionId, selected, result])
+  }, [sessionId, selected, result, picked])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -171,9 +189,15 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
 
   const chosen = stats?.classes.find(entry => entry.className === selected) ?? null
   const uncertain = stats ? stats.classes.reduce((sum, entry) => sum + entry.uncertain, 0) : 0
-  const withSamples = stats ? stats.classes.filter(entry => entry.samples > 0).length : 0
+  const taps = stats ? stats.classes.reduce((sum, entry) => sum + entry.taps, 0) : 0
+  const bossTaps = stats ? stats.classes.reduce((sum, entry) => sum + (entry.kind === 'boss' ? entry.taps : 0), 0) : 0
   const session = sessions?.find(entry => entry.id === sessionId) ?? null
   const regions: readonly WhackRegion[] = whack?.layout?.regions ?? []
+
+  const pick = useCallback((window: TrendWindow | null, className?: string) => {
+    setPicked(window)
+    if (window && className !== undefined) setSelected(className)
+  }, [])
 
   return (
     <div className="mg-page ws-page">
@@ -184,6 +208,7 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
           <select value={sessionId ?? ''} onChange={event => {
             setSessionId(event.target.value ? Number(event.target.value) : null)
             setSelected(null)
+            setPicked(null)
           }}>
             <option value="">全部记录</option>
             {sessions?.map(entry => <option key={entry.id} value={entry.id}>{sessionLabel(entry)}</option>)}
@@ -220,7 +245,8 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
               detail={session ? `第 ${session.id} 次，共点 ${session.clicks} 下` : '打掉、被抢、超时和不确定'} />
             <Metric label="不确定" value={stats ? String(uncertain) : '—'} icon={Ban}
               detail={stats && stats.totalMoles > 0 ? `占 ${percent(uncertain / stats.totalMoles)}，不计入统计` : '不计入统计'} />
-            <Metric label="类型" value={stats ? String(withSamples) : '—'} icon={ChartColumn} detail="有打掉样本的类型数" />
+            <Metric label="点击" value={stats ? count(taps) : '—'} icon={MousePointerClick}
+              detail={taps > 0 ? `点在大怪上的占 ${percent(bossTaps / taps)}` : '各种结果的都算'} />
           </div>
 
           <section className="mg-panel">
@@ -246,11 +272,13 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
                       <th scope="col">分布</th>
                       <th scope="col" className="mg-number">超时</th>
                       <th scope="col" className="mg-number">不确定</th>
+                      <th scope="col" className="mg-number" title="点在这一类上的总下数：打掉、被抢、超时、不确定都算">点击</th>
                     </tr>
                   </thead>
                   <tbody>
                     {stats.classes.map(entry => (
                       <ClassRow key={entry.className} entry={entry} effect={effect} selected={entry.className === selected}
+                        totalTaps={taps}
                         onSelect={() => setSelected(current => current === entry.className ? null : entry.className)} />
                     ))}
                   </tbody>
@@ -264,13 +292,26 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
             )}
           </section>
 
+          <TrendPanel sessionId={sessionId} effect={effect} tick={tick} selected={selected} onSelect={setSelected}
+            picked={picked} onPick={pick} onError={setBanner} />
+
           <div className="ws-split">
             <div className="ws-main">
               {chosen && <Distribution entry={chosen} />}
 
               <section className="mg-panel">
                 <div className="mg-panel-heading">
-                  <div><h2>{selected ? `${selected}：每一只` : '每一只地鼠'}</h2></div>
+                  <div>
+                    <h2>{selected ? `${selected}：每一只` : '每一只地鼠'}</h2>
+                    {picked && (
+                      <span className="ws-window">
+                        只看 {picked.label}
+                        <button type="button" aria-label="不只看这一段" title="不只看这一段" onClick={() => setPicked(null)}>
+                          <X size={12} />
+                        </button>
+                      </span>
+                    )}
+                  </div>
                   <div className="segmented ws-outcome" role="group" aria-label="按结果筛选">
                     <button type="button" className={result === null ? 'selected' : undefined} aria-pressed={result === null}
                       onClick={() => setResult(null)}>全部</button>

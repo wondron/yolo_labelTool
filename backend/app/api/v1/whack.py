@@ -22,6 +22,7 @@ from app.schemas.whack import (
     EffectFilter,
     FrameSize,
     ResultFilter,
+    TrendAxis,
     WhackCalibrateRequest,
     WhackClassItem,
     WhackConfigItem,
@@ -36,6 +37,7 @@ from app.schemas.whack import (
     WhackSessionsResponse,
     WhackStatsResponse,
     WhackStatusResponse,
+    WhackTrendResponse,
 )
 from app.services.whack.calibrate import reading_order
 from app.services.whack.config import (
@@ -217,9 +219,38 @@ def get_stats(
     effect: EffectFilter = Query("all", description="all：打掉和被抢都算；kill_self：只算打掉；kill_other：只算被抢"),
 ) -> WhackStatsResponse:
     stats = state.whack.store.stats(session_id=session_id, effect_role=None if effect == "all" else effect)
-    order = {name: index for index, name in sorted(state.whack.class_names().items())}
+    order = _class_order(state)
     stats["classes"].sort(key=lambda item: (item["samples"] == 0, order.get(item["class_name"], 1_000_000)))
     return WhackStatsResponse(session_id=session_id, effect=effect, **stats)
+
+
+def _class_order(state: ApplicationState) -> dict[str, int]:
+    """Type name → its place among the model's classes."""
+    return {name: index for index, name in sorted(state.whack.class_names().items())}
+
+
+@router.get("/api/whack/trend", response_model=WhackTrendResponse, summary="How the numbers change over time",
+            description="把地鼠按第一次看到的时间分段，每段按小怪 / 大怪和每个类型统计：出现几只、各种结果几只、"
+                        "一共点了几下、被打掉的要几下（中位数和四分位，按 effect 筛选）。"
+                        "axis=timeline：每次从开始起按 bucket_s 切段，各次按先后排；axis=hour：按一天中的几点，"
+                        "所有记录合在一起。每段的 seconds 是实际在点击的秒数，算每分钟多少用它。",
+            responses=error_statuses(422))
+def get_trend(
+    state: StateDep,
+    session_id: int | None = Query(None, ge=1, description="只看这一次；省略时是全部"),
+    effect: EffectFilter = Query("all", description="哪些被打掉的计入「要几下」：all / kill_self（打掉）/ kill_other（被抢）"),
+    axis: TrendAxis = Query("timeline", description="timeline：按时间先后；hour：按一天中的几点"),
+    bucket_s: int | None = Query(None, ge=0, le=86400,
+                                 description="timeline 每段多少秒（60–86400）；0 为每次一段；省略时自动选，全部不超过 30 段"),
+) -> WhackTrendResponse:
+    if bucket_s is not None and 0 < bucket_s < 60:
+        raise errors.validation_error("每段至少 60 秒")
+    trend = state.whack.store.trend(session_id=session_id, effect_role=None if effect == "all" else effect,
+                                    axis=axis, width=bucket_s)
+    order = _class_order(state)
+    trend["classes"].sort(key=lambda item: (item["kind"] == "boss", order.get(item["key"], 1_000_000), item["key"]))
+    return WhackTrendResponse(session_id=session_id, effect=effect, axis=axis, bucket_s=trend["width"],
+                              buckets=trend["buckets"], kinds=trend["kinds"], classes=trend["classes"])
 
 
 @router.get("/api/whack/sessions", response_model=WhackSessionsResponse, summary="List the sessions")
@@ -227,7 +258,8 @@ def get_sessions(state: StateDep, limit: int = Query(100, ge=1, le=1000)) -> Wha
     return WhackSessionsResponse.model_validate({"sessions": state.whack.store.sessions(limit)})
 
 
-@router.get("/api/whack/events", response_model=WhackEventsResponse, summary="List the moles, newest first")
+@router.get("/api/whack/events", response_model=WhackEventsResponse, summary="List the moles, newest first",
+            responses=error_statuses(422))
 def get_events(
     state: StateDep,
     session_id: int | None = Query(None, ge=1),
@@ -235,9 +267,15 @@ def get_events(
     outcome: ResultFilter | None = Query(None, description="killed：打掉（自己）；stolen：被抢；escaped：超时；uncertain：不确定"),
     before_id: int | None = Query(None, ge=1, description="翻页：只要 id 小于它的"),
     limit: int = Query(100, ge=1, le=500),
+    from_s: float | None = Query(None, ge=0, le=10_000_000,
+                                 description="只要这一次开始后这么多秒及以后才出现的（要同时给 session_id）"),
+    to_s: float | None = Query(None, gt=0, le=10_000_000,
+                               description="只要这一次开始后这么多秒以前出现的（要同时给 session_id）"),
 ) -> WhackEventsResponse:
+    if (from_s is not None or to_s is not None) and session_id is None:
+        raise errors.validation_error("按时段筛选要同时给 session_id")
     events = state.whack.store.events(session_id=session_id, class_name=class_name, result=outcome,
-                                      before_id=before_id, limit=limit)
+                                      before_id=before_id, limit=limit, from_s=from_s, to_s=to_s)
     return WhackEventsResponse.model_validate({
         "events": events, "next_before_id": events[-1]["id"] if len(events) == limit else None,
     })

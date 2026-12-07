@@ -10,20 +10,24 @@ waits for the disk. The keyframes (JPEG, next to the database) are written by th
 Every t_* is time.perf_counter() seconds of the backend process that recorded it: comparable within a
 session (sessions.t_start is on the same clock), not across restarts. started_at says when, for people.
 Ids are handed out here, before the rows are written, so a keyframe can carry its mole's id.
+
+A small mole (小怪) is recorded in a hole (slot 0, 1 …), a boss (大怪) in a boss place (slot -1, -2 …): the
+kind of a record is what the tracker made of it then, whatever the roles of the classes are now.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import queue
 import re
 import sqlite3
 import statistics
 import threading
 from collections.abc import Iterable
-from dataclasses import dataclass
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +51,18 @@ RESULTS: dict[str, tuple[str, str | None]] = {
     "uncertain": (MoleOutcome.UNCERTAIN.value, None),
 }
 _BATCH = 200
+
+KIND_SMALL = "small"  # 小怪: one hole
+KIND_BOSS = "boss"  # 大怪: a boss place
+TREND_AXES = ("timeline", "hour")
+# The timeline cuts every session into pieces of one width, from the session's start. Left to itself it
+# takes the smallest of these that keeps the whole range to AUTO_PIECES pieces; past that, one per session.
+NICE_PIECES_S = (60, 120, 300, 600, 900, 1800, 3600, 7200, 14400)
+AUTO_PIECES = 30
+MAX_PIECES = 1000
+# A session's last piece shorter than this share of the width joins the piece before it: a few seconds
+# would make a per-minute rate out of one or two moles
+TAIL_SHARE = 1 / 3
 
 SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -168,6 +184,92 @@ def _draw(image: np.ndarray, box: Box | None, color: tuple[int, int, int], click
         x, y = int(click.x * width / max(click.width, 1)), int(click.y * height / max(click.height, 1))
         cv2.drawMarker(out, (x, y), (255, 255, 255), cv2.MARKER_TILTED_CROSS, 14, 2)
     return out
+
+
+# -- over time --------------------------------------------------------------------------------
+
+
+def _result(outcome: str, effect_role: str | None) -> str:
+    """killed (打掉, by us), stolen (被抢), escaped (超时) or uncertain."""
+    if outcome == MoleOutcome.KILLED.value:
+        return "stolen" if effect_role == "kill_other" else "killed"
+    return outcome
+
+
+def pieces(duration: float, width: float) -> int:
+    """Into how many pieces of `width` seconds the timeline cuts a session of `duration` seconds (width 0:
+    the whole session is one); a short last piece joins the one before it."""
+    if width <= 0:
+        return 1
+    count = max(1, math.ceil(duration / width))
+    if count > 1 and duration - (count - 1) * width < width * TAIL_SHARE:
+        count -= 1
+    return count
+
+
+def auto_width(durations: Iterable[float]) -> int:
+    """The width the timeline takes when none is asked for: the smallest of NICE_PIECES_S that keeps it to
+    AUTO_PIECES pieces, else 0 (one piece per session)."""
+    durations = list(durations)
+    for width in NICE_PIECES_S:
+        if sum(pieces(duration, width) for duration in durations) <= AUTO_PIECES:
+            return width
+    return 0
+
+
+def hours_covered(start: datetime, duration: float) -> dict[int, float]:
+    """Seconds of [start, start + duration) in each hour of the day (local time of start)."""
+    covered: dict[int, float] = {}
+    at, end = start, start + timedelta(seconds=max(duration, 0.0))
+    while at < end:
+        stop = min(at.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1), end)
+        covered[at.hour] = covered.get(at.hour, 0.0) + (stop - at).total_seconds()
+        at = stop
+    return covered
+
+
+def _local_time(text: str) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo is not None else moment.astimezone()
+
+
+@dataclass(slots=True)
+class _Cell:
+    """The moles of one series in one piece of time."""
+
+    moles: int = 0
+    killed: int = 0
+    stolen: int = 0
+    escaped: int = 0
+    uncertain: int = 0
+    taps: int = 0  # on all of them, whatever their outcome
+    kills: list[int] = field(default_factory=list)  # taps of each one counted for 打掉要几下
+
+    def add(self, result: str, clicks: int, counted: bool) -> None:
+        self.moles += 1
+        setattr(self, result, getattr(self, result) + 1)
+        self.taps += clicks
+        if counted:
+            self.kills.append(clicks)
+
+    def to_json(self) -> dict[str, Any]:
+        kills = self.kills
+        if len(kills) >= 2:
+            low, _, high = statistics.quantiles(kills, n=4, method="inclusive")
+            median, mean = statistics.median(kills), statistics.fmean(kills)
+        elif kills:
+            low = high = median = mean = float(kills[0])
+        else:
+            low = high = median = mean = None
+        return {
+            "moles": self.moles, "killed": self.killed, "stolen": self.stolen, "escaped": self.escaped,
+            "uncertain": self.uncertain, "taps": self.taps, "samples": len(kills),
+            "median": median, "p25": None if low is None else round(low, 2),
+            "p75": None if high is None else round(high, 2), "mean": None if mean is None else round(mean, 2),
+        }
 
 
 class WhackStore:
@@ -366,7 +468,8 @@ class WhackStore:
 
     def stats(self, *, session_id: int | None = None, effect_role: str | None = None) -> dict[str, Any]:
         """Per type: how many taps knocked it out (the mode, its share, the sample size and the whole
-        distribution), plus how many escaped or stayed uncertain. Uncertain moles are never in a sample."""
+        distribution), plus how many escaped or stayed uncertain, all the taps it got and whether it is a
+        boss. Uncertain moles are never in a sample."""
         connection = self._reader()
         if connection is None:
             return {"classes": [], "total_samples": 0, "total_moles": 0, "reasons": {}}
@@ -379,8 +482,8 @@ class WhackStore:
                 f" WHERE {where} AND outcome = 'killed' GROUP BY class_name, effect_role, clicks", params,
             ).fetchall()
             outcomes = connection.execute(
-                f"SELECT class_name, outcome, COUNT(*) AS n FROM mole_events WHERE {where}"
-                f" GROUP BY class_name, outcome", params,
+                f"SELECT class_name, outcome, COUNT(*) AS n, SUM(clicks) AS taps, SUM(slot < 0) AS bosses"
+                f" FROM mole_events WHERE {where} GROUP BY class_name, outcome", params,
             ).fetchall()
             reasons = connection.execute(
                 f"SELECT reason, COUNT(*) AS n FROM mole_events WHERE {where} AND outcome = 'uncertain'"
@@ -394,11 +497,14 @@ class WhackStore:
             key = name or "?"
             return classes.setdefault(key, {
                 "class_name": key, "histogram": {}, "killed": 0, "escaped": 0, "uncertain": 0,
-                "kill_self": 0, "kill_other": 0,
+                "kill_self": 0, "kill_other": 0, "taps": 0, "bosses": 0,
             })
 
         for row in outcomes:
-            entry(row["class_name"])[row["outcome"]] = row["n"]
+            item = entry(row["class_name"])
+            item[row["outcome"]] += row["n"]
+            item["taps"] += row["taps"] or 0
+            item["bosses"] += row["bosses"] or 0
         for row in killed:
             item = entry(row["class_name"])
             item[row["effect_role"]] = item.get(row["effect_role"], 0) + row["n"]
@@ -412,8 +518,11 @@ class WhackStore:
             samples = sum(histogram.values())
             values = [clicks for clicks, count in histogram.items() for _ in range(count)]
             mode = min(histogram, key=lambda clicks: (-histogram[clicks], clicks)) if histogram else None
+            moles = item["killed"] + item["escaped"] + item["uncertain"]
             out.append({
                 "class_name": item["class_name"],
+                "kind": KIND_BOSS if item["bosses"] * 2 > moles else KIND_SMALL,
+                "taps": item["taps"],
                 "samples": samples,
                 "mode": mode,
                 "mode_share": round(histogram[mode] / samples, 4) if mode is not None else None,
@@ -432,6 +541,118 @@ class WhackStore:
             "total_samples": total,
             "total_moles": sum(item["killed"] + item["escaped"] + item["uncertain"] for item in out),
             "reasons": {row["reason"]: row["n"] for row in reasons},
+        }
+
+    def trend(self, *, session_id: int | None = None, effect_role: str | None = None, axis: str = "timeline",
+              width: int | None = None) -> dict[str, Any]:
+        """The moles cut into pieces of time, counted per kind (small / boss) and per type.
+
+        axis timeline: every session (with records) from its start, in pieces of `width` seconds (0: the
+        whole session is one piece; None: auto_width), sessions one after the other. axis hour: the hours
+        of the day (local time), all sessions together. A mole is in the piece it was first seen in.
+
+        Per piece: how long tapping went on in it (for rates), and per series the moles by result, all
+        the taps on them, and how many taps the killed ones took (the effect_role ones when given)."""
+        if axis not in TREND_AXES:
+            raise errors.validation_error(f"axis 只能是 {' / '.join(TREND_AXES)}")
+        empty: dict[str, Any] = {"axis": axis, "width": None, "buckets": [], "kinds": [], "classes": []}
+        connection = self._reader()
+        if connection is None:
+            return empty
+        where, params = ("WHERE s.id = ?", [session_id]) if session_id is not None else ("", [])
+        try:
+            sessions = connection.execute(
+                "SELECT s.id, s.started_at, s.t_start, s.t_end, MAX(m.t_decided) AS last FROM sessions s"
+                f" JOIN mole_events m ON m.session_id = s.id {where} GROUP BY s.id ORDER BY s.id", params,
+            ).fetchall()
+            moles = connection.execute(
+                "SELECT m.session_id, m.t_appear - s.t_start, m.slot < 0, m.class_name, m.outcome,"
+                f" m.effect_role, m.clicks FROM mole_events m JOIN sessions s ON s.id = m.session_id {where}",
+                params,
+            ).fetchall()
+        finally:
+            connection.close()
+        if not sessions:
+            return empty
+        # How long each one went on: till it ended, or (never ended: the backend stopped) its last outcome
+        durations = {
+            row["id"]: max([0.0, *(end - row["t_start"] for end in (row["t_end"], row["last"]) if end is not None)])
+            for row in sessions
+        }
+        buckets: list[dict[str, Any]] = []
+        if axis == "timeline":
+            width = auto_width(durations.values()) if width is None else width
+            counts = {sid: pieces(duration, width) for sid, duration in durations.items()}
+            total = sum(counts.values())
+            if total > MAX_PIECES:
+                raise errors.validation_error(
+                    f"按每段 {width} 秒会分成 {total} 段，最多 {MAX_PIECES} 段：请选大一点的时间粒度")
+            first: dict[int, int] = {}
+            for row in sessions:
+                sid, start = row["id"], _local_time(row["started_at"])
+                first[sid] = len(buckets)
+                for k in range(counts[sid]):
+                    offset = k * width
+                    buckets.append({
+                        "session_id": sid,
+                        "start": start and (start + timedelta(seconds=offset)).isoformat(timespec="seconds"),
+                        "offset_s": float(offset), "hour": None,
+                        "seconds": round(durations[sid] - offset if k == counts[sid] - 1 else float(width), 1),
+                    })
+
+            def place(sid: int, rel: float) -> int | None:
+                if width == 0:
+                    return first[sid]
+                return first[sid] + min(counts[sid] - 1, max(0, int(rel // width)))
+        else:
+            starts = {row["id"]: start for row in sessions if (start := _local_time(row["started_at"])) is not None}
+            covered: dict[int, float] = {}
+            for sid, start in starts.items():
+                for hour, seconds in hours_covered(start, durations[sid]).items():
+                    covered[hour] = covered.get(hour, 0.0) + seconds
+
+            def hour_of(sid: int, rel: float) -> int | None:
+                start = starts.get(sid)
+                if start is None:
+                    return None
+                return (start + timedelta(seconds=min(max(rel, 0.0), max(durations[sid] - 0.001, 0.0)))).hour
+
+            hours = sorted(set(covered) | {hour for sid, rel, *_ in moles if (hour := hour_of(sid, rel)) is not None})
+            index = {hour: position for position, hour in enumerate(hours)}
+            buckets = [{"session_id": None, "start": None, "offset_s": None, "hour": hour,
+                        "seconds": round(covered.get(hour, 0.0), 1)} for hour in hours]
+
+            def place(sid: int, rel: float) -> int | None:
+                hour = hour_of(sid, rel)
+                return None if hour is None else index[hour]
+
+        kinds: dict[str, list[_Cell]] = {}
+        classes: dict[str, list[_Cell]] = {}
+        bosses: dict[str, list[int]] = {}  # type -> [moles in a hole, moles in a boss place]
+        for sid, rel, boss, name, outcome, role, clicks in moles:
+            position = place(sid, rel)
+            if position is None:
+                continue
+            result = _result(outcome, role)
+            counted = outcome == MoleOutcome.KILLED.value and (effect_role is None or role == effect_role)
+            key = name or "?"
+            for table, series in ((kinds, KIND_BOSS if boss else KIND_SMALL), (classes, key)):
+                cells = table.get(series)
+                if cells is None:
+                    cells = table[series] = [_Cell() for _ in buckets]
+                cells[position].add(result, clicks, counted)
+            bosses.setdefault(key, [0, 0])[1 if boss else 0] += 1
+
+        def series(key: str, kind: str, class_name: str | None, cells: list[_Cell]) -> dict[str, Any]:
+            return {"key": key, "kind": kind, "class_name": class_name, "cells": [cell.to_json() for cell in cells]}
+
+        return {
+            "axis": axis,
+            "width": width if axis == "timeline" else None,
+            "buckets": buckets,
+            "kinds": [series(kind, kind, None, kinds[kind]) for kind in (KIND_SMALL, KIND_BOSS) if kind in kinds],
+            "classes": [series(name, KIND_BOSS if tally[1] > tally[0] else KIND_SMALL, name, classes[name])
+                        for name, tally in bosses.items()],
         }
 
     def sessions(self, limit: int = 100) -> list[dict[str, Any]]:
@@ -467,8 +688,10 @@ class WhackStore:
         ]
 
     def events(self, *, session_id: int | None = None, class_name: str | None = None,
-               result: str | None = None, before_id: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
-        """result: killed (by us), stolen, escaped or uncertain."""
+               result: str | None = None, before_id: int | None = None, limit: int = 100,
+               from_s: float | None = None, to_s: float | None = None) -> list[dict[str, Any]]:
+        """result: killed (by us), stolen, escaped or uncertain. from_s / to_s: only those first seen this
+        many seconds after their session started, or later / before that (a piece of the timeline)."""
         connection = self._reader()
         if connection is None:
             return []
@@ -479,6 +702,11 @@ class WhackStore:
             if value is not None:
                 conditions.append(f"{column} = ?")
                 params.append(value)
+        for operator, seconds in ((">=", from_s), ("<", to_s)):
+            if seconds is not None:
+                conditions.append(
+                    f"t_appear {operator} (SELECT t_start FROM sessions s WHERE s.id = mole_events.session_id) + ?")
+                params.append(seconds)
         if before_id is not None:
             conditions.append("id < ?")
             params.append(before_id)

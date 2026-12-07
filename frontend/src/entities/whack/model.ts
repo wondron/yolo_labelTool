@@ -4,9 +4,10 @@ import type {
   WhackDevicesResponseWire, WhackEffectFilterWire, WhackEffectRoleWire, WhackEngineStateWire, WhackEventDetailWire, WhackEventWire,
   WhackEventsResponseWire, WhackFrameSizeWire, WhackHistogramBinWire, WhackHoleStateWire, WhackHolesResponseWire,
   WhackHolesWire, WhackKeyframeModeWire, WhackKeyframesWire, WhackLayoutWire, WhackLoopInfoWire,
-  WhackModelInfoWire, WhackOutcomeWire, WhackRecentWire, WhackRegionWire, WhackResultWire, WhackScrcpyServerWire,
-  WhackSessionRowWire, WhackSessionsResponseWire, WhackSessionWire, WhackSlotWire, WhackStatsResponseWire,
-  WhackStatusWire, WhackTapWire,
+  WhackKindWire, WhackModelInfoWire, WhackOutcomeWire, WhackRecentWire, WhackRegionWire, WhackResultWire,
+  WhackScrcpyServerWire, WhackSessionRowWire, WhackSessionsResponseWire, WhackSessionWire, WhackSlotWire,
+  WhackStatsResponseWire, WhackStatusWire, WhackTapWire, WhackTrendAxisWire, WhackTrendBucketWire,
+  WhackTrendCellWire, WhackTrendResponseWire, WhackTrendSeriesWire,
 } from '../../shared/api'
 import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../shared/lib'
 
@@ -20,6 +21,10 @@ export type WhackKeyframeMode = WhackKeyframeModeWire
 export type WhackEffectFilter = WhackEffectFilterWire
 export type WhackEngineState = WhackEngineStateWire
 export type WhackCalibrationStatus = WhackCalibrationStatusWire
+/** 小怪 (one hole) or 大怪 (a boss place), as the record was tracked. */
+export type WhackKind = WhackKindWire
+/** timeline: the sessions one after the other; hour: the hours of the day. */
+export type WhackTrendAxis = WhackTrendAxisWire
 
 /** A place a boss can stand: its slot (-2, -3 …) and the holes it covers (from 0). */
 export interface WhackRegion {
@@ -46,6 +51,8 @@ export const RESULTS: readonly WhackResult[] = ['killed', 'stolen', 'escaped', '
 export const HOLE_STATES: readonly WhackHoleState[] = ['empty', 'confirmed', 'hitting', 'beaten', 'ended', 'cooldown']
 export const KEYFRAME_MODES: readonly WhackKeyframeMode[] = ['all', 'uncertain', 'none']
 export const EFFECT_FILTERS: readonly WhackEffectFilter[] = ['all', 'kill_self', 'kill_other']
+export const KINDS: readonly WhackKind[] = ['small', 'boss']
+export const TREND_AXES: readonly WhackTrendAxis[] = ['timeline', 'hour']
 const ENGINE_STATES: readonly WhackEngineState[] = ['idle', 'connecting', 'connected', 'error']
 const CALIBRATION_STATUSES: readonly WhackCalibrationStatus[] = ['running', 'computing', 'done', 'failed']
 const TRANSPORTS = ['usb', 'tcp'] as const
@@ -88,6 +95,11 @@ export const EFFECT_FILTER_LABELS: Record<WhackEffectFilter, string> = {
   all: '打掉和被抢都算',
   kill_self: '只算打掉',
   kill_other: '只算被抢',
+}
+
+export const KIND_LABELS: Record<WhackKind, string> = {
+  small: '小怪',
+  boss: '大怪',
 }
 
 export const KEYFRAME_MODE_LABELS: Record<WhackKeyframeMode, string> = {
@@ -762,6 +774,9 @@ export interface WhackHistogramBin {
 
 export interface WhackClassStats {
   className: string
+  kind: WhackKind
+  /** Every tap on the type, whatever the outcome. */
+  taps: number
   samples: number
   mode: number | null
   modeShare: number | null
@@ -798,6 +813,8 @@ function toHistogramBin(value: unknown): WhackHistogramBin | null {
 function toClassStats(value: unknown): WhackClassStats | null {
   const body = untrusted<WhackClassStatsWire>(value)
   const className = asText(body?.class_name)
+  const kind = asOneOf(body?.kind, KINDS)
+  const taps = asCount(body?.taps)
   const samples = asCount(body?.samples)
   const histogram = listOf(body?.histogram, toHistogramBin)
   const killed = asCount(body?.killed)
@@ -806,13 +823,13 @@ function toClassStats(value: unknown): WhackClassStats | null {
   const escaped = asCount(body?.escaped)
   const uncertain = asCount(body?.uncertain)
   if (
-    !body || !className || samples === null || !histogram || killed === null || killSelf === null
-    || killOther === null || escaped === null || uncertain === null
+    !body || !className || !kind || taps === null || samples === null || !histogram || killed === null
+    || killSelf === null || killOther === null || escaped === null || uncertain === null
   ) {
     return null
   }
   return {
-    className, samples, histogram, killed, killSelf, killOther, escaped, uncertain,
+    className, kind, taps, samples, histogram, killed, killSelf, killOther, escaped, uncertain,
     mode: asCount(body.mode),
     modeShare: asFiniteNumber(body.mode_share),
     shareOfSamples: asFiniteNumber(body.share_of_samples),
@@ -839,6 +856,121 @@ export function toWhackStats(value: unknown): WhackStats | null {
   }
   reasons.sort((a, b) => b.count - a.count)
   return { sessionId: asCount(body.session_id), effect, classes, totalSamples, totalMoles, reasons }
+}
+
+/** One piece of time: a piece of one session (timeline) or an hour of the day (hour). */
+export interface WhackTrendBucket {
+  /** timeline: the session it belongs to. */
+  sessionId: number | null
+  /** timeline: local time it starts (ISO 8601). */
+  start: string | null
+  /** timeline: seconds after its session started. */
+  offsetS: number | null
+  /** hour: 0–23. */
+  hour: number | null
+  /** How long tapping went on in it: the base of every per-minute rate. */
+  seconds: number
+}
+
+/** The moles of one series first seen in one piece of time. */
+export interface WhackTrendCell {
+  moles: number
+  /** 打掉 */
+  killed: number
+  /** 被抢 */
+  stolen: number
+  /** 超时 */
+  escaped: number
+  uncertain: number
+  /** Taps on all of them, whatever the outcome. */
+  taps: number
+  /** Killed ones counted for 打掉要几下 (by the effect filter). */
+  samples: number
+  median: number | null
+  p25: number | null
+  p75: number | null
+  mean: number | null
+}
+
+export interface WhackTrendSeries {
+  /** small / boss, or the type's name. */
+  key: string
+  kind: WhackKind
+  /** null for the two kind series. */
+  className: string | null
+  /** One per bucket. */
+  cells: readonly WhackTrendCell[]
+}
+
+export interface WhackTrend {
+  sessionId: number | null
+  effect: WhackEffectFilter
+  axis: WhackTrendAxis
+  /** timeline: seconds per piece, 0 one piece per session; hour: null. */
+  bucketS: number | null
+  buckets: readonly WhackTrendBucket[]
+  /** 小怪 and 大怪, those that showed up. */
+  kinds: readonly WhackTrendSeries[]
+  /** One per type: small ones first. */
+  classes: readonly WhackTrendSeries[]
+}
+
+function toTrendBucket(value: unknown, axis: WhackTrendAxis): WhackTrendBucket | null {
+  const body = untrusted<WhackTrendBucketWire>(value)
+  const seconds = asFiniteNumber(body?.seconds)
+  if (!body || seconds === null || seconds < 0) return null
+  const sessionId = asCount(body.session_id)
+  const offsetS = asFiniteNumber(body.offset_s)
+  const hour = asCount(body.hour)
+  if (axis === 'timeline' && (sessionId === null || offsetS === null || offsetS < 0)) return null
+  if (axis === 'hour' && (hour === null || hour > 23)) return null
+  return { sessionId, start: asText(body.start), offsetS, hour, seconds }
+}
+
+function toTrendCell(value: unknown): WhackTrendCell | null {
+  const body = untrusted<WhackTrendCellWire>(value)
+  const moles = asCount(body?.moles)
+  const killed = asCount(body?.killed)
+  const stolen = asCount(body?.stolen)
+  const escaped = asCount(body?.escaped)
+  const uncertain = asCount(body?.uncertain)
+  const taps = asCount(body?.taps)
+  const samples = asCount(body?.samples)
+  if (
+    !body || moles === null || killed === null || stolen === null || escaped === null || uncertain === null
+    || taps === null || samples === null
+  ) {
+    return null
+  }
+  return {
+    moles, killed, stolen, escaped, uncertain, taps, samples,
+    median: asFiniteNumber(body.median),
+    p25: asFiniteNumber(body.p25),
+    p75: asFiniteNumber(body.p75),
+    mean: asFiniteNumber(body.mean),
+  }
+}
+
+function toTrendSeries(value: unknown, buckets: number): WhackTrendSeries | null {
+  const body = untrusted<WhackTrendSeriesWire>(value)
+  const key = asText(body?.key)
+  const kind = asOneOf(body?.kind, KINDS)
+  const cells = listOf(body?.cells, toTrendCell)
+  if (!body || !key || !kind || !cells || cells.length !== buckets) return null
+  return { key, kind, className: asText(body.class_name), cells }
+}
+
+export function toWhackTrend(value: unknown): WhackTrend | null {
+  const body = untrusted<WhackTrendResponseWire>(value)
+  const effect = asOneOf(body?.effect, EFFECT_FILTERS)
+  const axis = asOneOf(body?.axis, TREND_AXES)
+  if (!body || !effect || !axis) return null
+  const buckets = listOf(body.buckets, entry => toTrendBucket(entry, axis))
+  if (!buckets) return null
+  const kinds = listOf(body.kinds, entry => toTrendSeries(entry, buckets.length))
+  const classes = listOf(body.classes, entry => toTrendSeries(entry, buckets.length))
+  if (!kinds || !classes) return null
+  return { sessionId: asCount(body.session_id), effect, axis, bucketS: asCount(body.bucket_s), buckets, kinds, classes }
 }
 
 export interface WhackSessionRow {
