@@ -10,13 +10,23 @@ import unittest
 from app.core import errors
 from app.core.enums import ClassRole, HoleState, MoleOutcome
 from app.services.whack.calibrate import cluster_holes
-from app.services.whack.config import DEFAULT_HOLES, Hole, Holes, WhackConfig, config_from_json
+from app.services.whack.config import (
+    DEFAULT_BOSS_REGIONS,
+    DEFAULT_HOLES,
+    Hole,
+    Holes,
+    WhackConfig,
+    config_from_json,
+    holes_from_json,
+)
 from app.services.whack.scheduler import Scheduler
 from app.services.whack.tracker import (
     BOSS_SLOT,
+    BOSS_UNRESOLVED,
     CONTESTED_EFFECT,
     FRAME_GAP,
     NO_CLICKS,
+    REWARD_BLOCK,
     SCENE_CHANGE,
     STARTED_MIDWAY,
     STOPPED,
@@ -24,10 +34,31 @@ from app.services.whack.tracker import (
     Click,
     Target,
     Tracker,
+    region_slot,
 )
-from tests.whack_support import BEAR, DOG, MONEY, MOLE, MOUSE, NAMES, ROBBED, detection, effect_box, mole_box
+from tests.whack_support import (
+    BEAR,
+    BEAR_HIT,
+    BEAR_REWARD,
+    BEAR_STOLEN,
+    BOSS_BOXES,
+    DOG,
+    KNOCKED,
+    LION,
+    LION_HIT,
+    LION_REWARD,
+    MOLE,
+    MOUSE,
+    NAMES,
+    REWARD_BOX,
+    STOLEN,
+    detection,
+    effect_box,
+    mole_box,
+)
 
 WIDTH, HEIGHT = 1280, 592
+LEFT, MIDDLE, RIGHT = region_slot(0), region_slot(1), region_slot(2)  # holes 1·4·5, 2·5·6, 3·6·7
 
 
 class Feed:
@@ -68,8 +99,26 @@ def mouse(hole: int, class_id: int = MOUSE, confidence: float = 0.9):
     return detection(class_id, mole_box(DEFAULT_HOLES, hole), confidence)
 
 
-def money(hole: int, class_id: int = MONEY):
+def money(hole: int, class_id: int = KNOCKED):
     return detection(class_id, effect_box(mole_box(DEFAULT_HOLES, hole)), 0.8)
+
+
+def boss(place: int, class_id: int = LION, confidence: float = 0.9):
+    return detection(class_id, BOSS_BOXES[place], confidence)
+
+
+def hit(place: int, class_id: int = LION_HIT):
+    """A boss knocked down: its 「X打掉」 where it stood."""
+    return detection(class_id, BOSS_BOXES[place], 0.8)
+
+
+def soul(x: float, class_id: int = LION_HIT):
+    """The small 「X打掉」 floating away afterwards."""
+    return detection(class_id, (x, 0.30, x + 0.05, 0.36), 0.8)
+
+
+def reward(class_id: int = LION_REWARD):
+    return detection(class_id, REWARD_BOX, 0.8)
 
 
 class TrackerCase(unittest.TestCase):
@@ -78,7 +127,7 @@ class TrackerCase(unittest.TestCase):
         self.tracker = Tracker(self.config, DEFAULT_HOLES, NAMES)
         self.feed = Feed(self.tracker)
 
-    def kill(self, hole: int, taps: int, *, effect_after: float = 0.4, effect: int = MONEY) -> None:
+    def kill(self, hole: int, taps: int, *, effect_after: float = 0.4, effect: int = KNOCKED) -> None:
         """A mole in hole seen 10 frames, tapped, gone, and its effect after effect_after seconds."""
         feed = self.feed
         feed.frames(10, mouse(hole))
@@ -145,7 +194,7 @@ class TrackerCase(unittest.TestCase):
         self.assertIsNone(mole.reason)
         self.assertEqual(len(mole.clicks), 3)
         self.assertEqual(mole.class_name, "老鼠")
-        self.assertEqual(mole.effect_class, "赚钱")
+        self.assertEqual(mole.effect_class, "小怪打掉")
         self.assertIs(mole.effect_role, ClassRole.KILL_SELF)
         self.assertEqual(mole.session_id, 7)
         self.assertEqual(mole.slot, 0)
@@ -154,7 +203,7 @@ class TrackerCase(unittest.TestCase):
 
     def test_robbed_counts_as_killed_by_somebody_else(self) -> None:
         self.tracker.begin_session(1)
-        self.kill(2, 1, effect=ROBBED)
+        self.kill(2, 1, effect=STOLEN)
         [mole] = self.feed.settled
         self.assertEqual(mole.outcome, MoleOutcome.KILLED)
         self.assertIs(mole.effect_role, ClassRole.KILL_OTHER)
@@ -322,7 +371,7 @@ class TrackerCase(unittest.TestCase):
         feed.tap(0)
         feed.tap(1)
         feed.seconds(0.4)
-        feed.seconds(0.3, detection(MONEY, (0.46, 0.33, 0.50, 0.38), 0.8))  # right between them
+        feed.seconds(0.3, detection(KNOCKED, (0.46, 0.33, 0.50, 0.38), 0.8))  # right between them
         feed.seconds(2.0)
         self.assertEqual({(m.outcome, m.reason) for m in feed.settled}, {(MoleOutcome.UNCERTAIN, CONTESTED_EFFECT)})
 
@@ -336,7 +385,7 @@ class TrackerCase(unittest.TestCase):
         feed.tap(0)
         feed.tap(1)
         feed.seconds(0.4)
-        feed.seconds(0.3, detection(MONEY, (0.54, 0.33, 0.58, 0.38), 0.8))
+        feed.seconds(0.3, detection(KNOCKED, (0.54, 0.33, 0.58, 0.38), 0.8))
         feed.seconds(2.0)
         outcomes = {m.slot: m.outcome for m in feed.settled}
         self.assertEqual(outcomes, {0: MoleOutcome.ESCAPED, 1: MoleOutcome.KILLED})
@@ -387,13 +436,31 @@ class TrackerCase(unittest.TestCase):
 
     # -- slots ---------------------------------------------------------------------------------
 
-    def test_bosses_go_to_the_boss_slot(self) -> None:
-        feed = self.feed
+    def test_bosses_go_to_their_place(self) -> None:
         self.tracker.begin_session(1)
-        boss = detection(BEAR, (0.40, 0.25, 0.62, 0.72))
-        feed.frames(10, boss, mouse(0))
-        slots = {t.slot for t in self.tracker.targets()}
-        self.assertEqual(slots, {BOSS_SLOT, 0})
+        self.feed.frames(10, boss(LEFT), boss(RIGHT, BEAR), mouse(7))
+        self.assertEqual({t.slot for t in self.tracker.targets()}, {LEFT, RIGHT, 7})
+        views = {view.slot: view for view in self.tracker.view(self.feed.t)}
+        self.assertEqual([views[slot].holes for slot in (LEFT, MIDDLE, RIGHT)], list(DEFAULT_BOSS_REGIONS))
+        self.assertEqual(views[MIDDLE].state, HoleState.EMPTY)
+
+    def test_the_middle_place_holds_one_boss_alone(self) -> None:
+        self.tracker.begin_session(1)
+        self.feed.frames(10, boss(LEFT))
+        self.feed.frames(10, boss(LEFT), boss(MIDDLE, BEAR))  # two cannot stand there: the left one seen twice
+        self.assertEqual([t.slot for t in self.tracker.targets()], [LEFT])
+
+    def test_without_boss_places_every_boss_goes_to_one_slot(self) -> None:
+        tracker = Tracker(self.config, dataclasses.replace(DEFAULT_HOLES, boss_regions=()), NAMES)
+        tracker.begin_session(1)
+        Feed(tracker).frames(10, boss(LEFT), mouse(9))
+        self.assertEqual({t.slot for t in tracker.targets()}, {BOSS_SLOT, 9})
+
+    def test_moles_under_a_boss_are_not_followed(self) -> None:
+        self.tracker.begin_session(1)
+        self.feed.frames(10, boss(LEFT))
+        self.feed.frames(10, boss(LEFT), mouse(4), mouse(9))  # hole 5 is under the left boss
+        self.assertEqual({t.slot for t in self.tracker.targets()}, {LEFT, 9})
 
     def test_a_mole_far_from_every_hole_is_not_followed(self) -> None:
         self.tracker.begin_session(1)
@@ -419,6 +486,205 @@ class TrackerCase(unittest.TestCase):
         self.feed.tap(0)
         self.feed.tap(0)
         self.assertEqual(self.tracker.targets(), [])
+
+
+class BossCase(TrackerCase):
+    def knock_down(self, place: int, *, kind: int = LION, taps: int = 3, hit_class: int = LION_HIT) -> None:
+        """A boss seen, tapped, then its 「X打掉」 where it stood for half a second (it is gone meanwhile)."""
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(place, kind))
+        for _ in range(taps):
+            feed.tap(place)
+            feed.frames(3, boss(place, kind))
+        feed.seconds(0.5, hit(place, hit_class))
+
+    def test_knocked_down_and_rewarded_is_ours(self) -> None:
+        feed = self.feed
+        self.knock_down(LEFT)
+        self.assertEqual(feed.state(LEFT), HoleState.BEATEN)
+        self.assertEqual(self.tracker.targets(), [])  # never tapped again
+        for step in range(36):  # the small one floating away
+            feed.frame(soul(0.30 + 0.01 * step))
+        feed.frames(3, boss(LEFT))  # the boss shows again for a moment
+        feed.seconds(0.9)  # and nothing
+        self.assertEqual(feed.settled, [])
+        feed.seconds(1.0, reward())  # in the middle, though the boss stood on the left
+        [settled] = feed.settled
+        self.assertEqual((settled.outcome, settled.effect_role, settled.effect_class, settled.slot, len(settled.clicks)),
+                         (MoleOutcome.KILLED, ClassRole.KILL_SELF, "狮子奖励", LEFT, 3))
+        self.assertIsNone(settled.reason)
+
+    def test_knocked_down_without_a_reward_was_stolen(self) -> None:
+        feed = self.feed
+        self.knock_down(RIGHT)
+        feed.seconds(2.5)
+        self.assertEqual(feed.settled, [])  # the reward may still come
+        feed.seconds(1.0)
+        [settled] = feed.settled
+        self.assertEqual((settled.outcome, settled.effect_role, settled.effect_class),
+                         (MoleOutcome.KILLED, ClassRole.KILL_OTHER, "狮子打掉"))
+
+    def test_knocked_down_then_another_animal_in_its_place_was_stolen(self) -> None:
+        feed = self.feed
+        self.knock_down(LEFT)
+        feed.frames(10, mouse(3))  # hole 4 is one of the left place's
+        [settled] = [s for s in feed.settled if s.slot == LEFT]
+        self.assertEqual((settled.outcome, settled.effect_role), (MoleOutcome.KILLED, ClassRole.KILL_OTHER))
+
+    def test_another_animal_beside_its_place_says_nothing(self) -> None:
+        feed = self.feed
+        self.knock_down(LEFT)
+        feed.frames(10, mouse(6), boss(RIGHT, BEAR))  # the right place shares no hole with the left one
+        feed.frame()
+        feed.seconds(1.0, reward())
+        [settled] = [s for s in feed.settled if s.slot == LEFT]
+        self.assertEqual((settled.outcome, settled.effect_role), (MoleOutcome.KILLED, ClassRole.KILL_SELF))
+
+    def test_gone_without_being_knocked_down_timed_out(self) -> None:
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(MIDDLE))
+        feed.tap(MIDDLE)
+        feed.frames(3, boss(MIDDLE))
+        feed.seconds(0.5)
+        self.assertEqual(feed.state(MIDDLE), HoleState.ENDED)
+        feed.frames(10, mouse(5))  # hole 6 is one of the middle place's
+        [settled] = [s for s in feed.settled if s.slot == MIDDLE]
+        self.assertEqual((settled.outcome, settled.effect_role), (MoleOutcome.ESCAPED, None))
+
+    def test_gone_and_nothing_else_timed_out_too(self) -> None:
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(RIGHT))
+        feed.tap(RIGHT)
+        feed.frames(3, boss(RIGHT))
+        feed.seconds(2.5)
+        self.assertEqual(feed.settled, [])
+        feed.seconds(1.0)
+        self.assertEqual([s.outcome for s in feed.settled], [MoleOutcome.ESCAPED])
+
+    def test_a_gap_in_a_standing_boss_is_the_same_boss(self) -> None:
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(RIGHT))
+        first = feed.tap(RIGHT)
+        feed.frames(3, boss(RIGHT))
+        feed.seconds(0.4)  # not seen for a moment
+        feed.frames(5, boss(RIGHT))
+        second = feed.tap(RIGHT)
+        self.assertEqual(self.tracker.pending, 0)
+        feed.frames(3, boss(RIGHT))
+        feed.seconds(0.5, hit(RIGHT))
+        feed.seconds(1.0, reward())
+        [settled] = feed.settled
+        self.assertEqual((settled.outcome, settled.clicks), (MoleOutcome.KILLED, (first, second)))
+
+    def test_the_white_bear_is_stolen_by_its_own_class(self) -> None:
+        feed = self.feed
+        self.knock_down(MIDDLE, kind=BEAR, taps=1, hit_class=BEAR_HIT)
+        feed.frames(4, boss(MIDDLE, BEAR))  # shows again for a moment
+        self.assertEqual(feed.state(MIDDLE), HoleState.BEATEN)
+        self.assertEqual(self.tracker.targets(), [])
+        feed.seconds(0.3, hit(MIDDLE, BEAR_HIT))
+        feed.seconds(1.0, detection(BEAR_STOLEN, BOSS_BOXES[MIDDLE], 0.8))
+        [settled] = feed.settled
+        self.assertEqual((settled.outcome, settled.effect_role, settled.effect_class, len(settled.clicks)),
+                         (MoleOutcome.KILLED, ClassRole.KILL_OTHER, "白熊被抢", 1))
+
+    def test_the_white_bear_rewarded_is_ours(self) -> None:
+        feed = self.feed
+        self.knock_down(LEFT, kind=BEAR, hit_class=BEAR_HIT)
+        feed.seconds(1.0, reward(BEAR_REWARD))
+        [settled] = feed.settled
+        self.assertEqual((settled.outcome, settled.effect_role), (MoleOutcome.KILLED, ClassRole.KILL_SELF))
+
+    def test_the_white_bear_with_neither_is_uncertain(self) -> None:
+        feed = self.feed
+        self.knock_down(LEFT, kind=BEAR, hit_class=BEAR_HIT)
+        feed.frames(10, mouse(3))  # another animal in its place does not say it was stolen
+        self.assertEqual([s for s in feed.settled if s.slot == LEFT], [])
+        feed.seconds(3.5)
+        [settled] = [s for s in feed.settled if s.slot == LEFT]
+        self.assertEqual((settled.outcome, settled.reason), (MoleOutcome.UNCERTAIN, BOSS_UNRESOLVED))
+
+    def test_no_taps_while_a_reward_shows(self) -> None:
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(LEFT), mouse(9))
+        feed.tap(LEFT)
+        feed.tap(9)
+        feed.frames(3, boss(LEFT), mouse(9))
+        feed.seconds(0.5, hit(LEFT), mouse(9))
+        feed.frames(3, reward(), mouse(9))
+        self.assertTrue(self.tracker.reward_showing)
+        self.assertEqual(self.tracker.targets(), [])
+        feed.seconds(1.0, reward())  # the moles go with the reward
+        feed.seconds(2.0)
+        self.assertFalse(self.tracker.reward_showing)
+        by_slot = {s.slot: s for s in feed.settled}
+        self.assertEqual((by_slot[LEFT].outcome, by_slot[LEFT].effect_role), (MoleOutcome.KILLED, ClassRole.KILL_SELF))
+        self.assertEqual((by_slot[9].outcome, by_slot[9].reason), (MoleOutcome.UNCERTAIN, REWARD_BLOCK))
+        feed.frames(10, mouse(8))
+        self.assertEqual([t.slot for t in self.tracker.targets()], [8])
+
+    def test_the_small_one_floating_over_another_boss_does_not_knock_it_down(self) -> None:
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(LEFT), boss(RIGHT))  # two lions
+        feed.tap(LEFT)
+        feed.tap(RIGHT)
+        feed.frames(3, boss(LEFT), boss(RIGHT))
+        feed.seconds(0.5, hit(LEFT), boss(RIGHT))
+        feed.frame(boss(RIGHT))
+        feed.seconds(1.0, boss(RIGHT), soul(0.66))  # over the right lion
+        self.assertEqual(feed.state(RIGHT), HoleState.HITTING)
+        self.assertEqual([t.slot for t in self.tracker.targets()], [RIGHT])
+        feed.seconds(1.0, boss(RIGHT), reward())
+        [settled] = feed.settled
+        self.assertEqual((settled.slot, settled.outcome, settled.effect_role),
+                         (LEFT, MoleOutcome.KILLED, ClassRole.KILL_SELF))
+
+    def test_a_reward_two_bosses_wait_for_counts_for_neither(self) -> None:
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(LEFT), boss(RIGHT))
+        feed.tap(LEFT)
+        feed.tap(RIGHT)
+        feed.frames(3, boss(LEFT), boss(RIGHT))
+        feed.seconds(0.5, hit(LEFT), hit(RIGHT))
+        feed.seconds(1.0, reward())
+        feed.seconds(3.5)
+        self.assertEqual({(s.slot, s.outcome, s.reason) for s in feed.settled},
+                         {(LEFT, MoleOutcome.UNCERTAIN, CONTESTED_EFFECT), (RIGHT, MoleOutcome.UNCERTAIN, CONTESTED_EFFECT)})
+
+    def test_a_reward_shown_again_after_a_gap_is_not_another_one(self) -> None:
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(LEFT), boss(RIGHT, BEAR))
+        feed.tap(LEFT)
+        feed.tap(RIGHT)
+        feed.frames(3, boss(LEFT), boss(RIGHT, BEAR))
+        feed.seconds(0.5, hit(LEFT), hit(RIGHT, BEAR_HIT))
+        feed.seconds(0.5, reward())
+        feed.seconds(0.8)
+        feed.seconds(0.5, reward())  # the lion's reward again, not the bear's
+        feed.seconds(1.0, reward(BEAR_REWARD))
+        self.assertEqual({(s.slot, s.outcome, s.effect_class) for s in feed.settled},
+                         {(LEFT, MoleOutcome.KILLED, "狮子奖励"), (RIGHT, MoleOutcome.KILLED, "白熊奖励")})
+
+    def test_knocked_down_when_the_session_ends_still_gets_its_outcome(self) -> None:
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(LEFT))
+        feed.tap(LEFT)
+        feed.frames(3, boss(LEFT))
+        feed.frames(2, hit(LEFT))  # knocked down, not gone yet
+        self.assertEqual(self.tracker.end_session(feed.t), [])
+        feed.seconds(0.5, hit(LEFT))
+        feed.seconds(1.0, reward())
+        [settled] = feed.settled
+        self.assertEqual((settled.outcome, settled.session_id), (MoleOutcome.KILLED, 1))
 
 
 class SchedulerCase(unittest.TestCase):
@@ -484,7 +750,23 @@ class ConfigCase(unittest.TestCase):
         self.assertEqual(config.confidence, WhackConfig().confidence)
         self.assertEqual(config.tap_interval_ms, 200)
         self.assertEqual(config.keyframes, "all")
-        self.assertEqual(config.class_roles, {"老鼠": ClassRole.SKIP})
+        self.assertEqual(config.class_roles, {**WhackConfig().class_roles, "老鼠": ClassRole.SKIP})
+
+    def test_saved_roles_keep_the_defaults_of_classes_they_do_not_name(self) -> None:
+        config = config_from_json({"class_roles": {"赚钱": "kill_self", "龙": "mole"}})
+        self.assertEqual((config.role("赚钱"), config.role("龙")), (ClassRole.KILL_SELF, ClassRole.MOLE))
+        self.assertEqual((config.role("小怪打掉"), config.role("小怪被抢")), (ClassRole.KILL_SELF, ClassRole.KILL_OTHER))
+        self.assertEqual((config.role("狮子"), config.role("狮子打掉"), config.role("狮子奖励"), config.role("白熊被抢")),
+                         (ClassRole.BOSS, ClassRole.BOSS_HIT, ClassRole.BOSS_REWARD, ClassRole.BOSS_STOLEN))
+
+    def test_boss_places_of_the_holes(self) -> None:
+        saved = DEFAULT_HOLES.to_json()
+        self.assertEqual(holes_from_json(saved), DEFAULT_HOLES)
+        older = {key: value for key, value in saved.items() if key != "boss_regions"}
+        self.assertEqual(holes_from_json(older).boss_regions, DEFAULT_BOSS_REGIONS)  # written before there were any
+        self.assertEqual(holes_from_json({**saved, "boss_regions": [[0, 1]]}).boss_regions, ((0, 1),))
+        self.assertEqual(holes_from_json({**saved, "boss_regions": [[0, 99]]}).boss_regions, DEFAULT_BOSS_REGIONS)
+        self.assertEqual(holes_from_json({**older, "points": saved["points"][:4]}).boss_regions, ())
 
     def test_aspect(self) -> None:
         self.assertTrue(DEFAULT_HOLES.aspect_matches(2340, 1080))

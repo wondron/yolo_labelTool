@@ -1,10 +1,14 @@
-"""Per-hole state machines: what is in each hole, when it came and went, and whether it was knocked out.
+"""Per-hole and per-boss-place state machines: what is where, when it came and went, and how it ended.
 
-Pure logic, no threads and no I/O: frames with their detections go in, settled moles come out. The
+Pure logic, no threads and no I/O: frames with their detections go in, settled animals come out. The
 engine calls it from its loop thread only. Times are time.perf_counter() seconds.
 
-A slot is a hole (0, 1, 2 … in reading order) or the boss slot (-1), where the big animals that are not
-bound to a hole go, one at a time. Every slot runs
+A small mole (小怪) stands in one hole: slots 0, 1, 2 … are the holes in reading order (1, 2, 3 … on the
+page). A boss (大怪) covers three holes and stands in one of a few places, the boss regions of the holes
+(on the 3-4-3 board holes 1·4·5, 2·5·6 and 3·6·7): slots -2, -3, -4 … in that order. Places sharing a
+hole never hold two bosses at once, so a boss seen there goes to the place already taken; while a boss
+stands somewhere, small moles seen in its holes are not followed. Holes without boss regions send every
+boss to the one boss slot -1. Every slot runs
 
     EMPTY ──(seen in appear_frames frames over appear_ms)──▶ CONFIRMED ──(first tap)──▶ HITTING
       ▲                                                          │                         │
@@ -12,19 +16,35 @@ bound to a hole go, one at a time. Every slot runs
       │                                                          ▼                         ▼
     COOLDOWN ◀──────────────(nothing new for cooldown_ms)─────── ENDED (waiting for the outcome)
 
-A mole that vanished waits in the pending list for its outcome, while its hole may already show the
-next one:
+and a boss knocked down (its 「X打掉」 seen where it stands) is BEATEN: never tapped again, waiting for its
+reward, also while it shows again for a moment. An animal that vanished waits in the pending list for its
+outcome, while its slot may already show the next one; a boss of the same type seen in its place before
+then is that boss back.
 
-    killed     a kill effect (赚钱 / 被抢) first seen inside its last box, between effect_lead before it was
-               last seen and effect_wait after it vanished
-    escaped    effect_wait went by, every frame of it was seen, and no such effect came
-    uncertain  the rest, with a reason: frames missing (frame_gap), several holes emptied at once
-               (scene_change), an effect between two moles (contested_effect), no clear type
-               (type_unclear), killed without a tap of ours (no_clicks), a tap that failed (tap_failed),
-               the tap limit reached (max_clicks), there before the session began (started_midway),
-               still there when it ended (stopped)
+Outcomes (killed by us and stolen are both killed, told apart by effect_role: kill_self / kill_other):
 
-Its type is the class seen in most of its frames. A mole replaced by another animal without a gap (the
+    small mole  killed    its kill effect first seen inside its last box, between effect_lead before it
+                          was last seen and effect_wait after it vanished: 「小怪打掉」 ours, 「小怪被抢」
+                          somebody else's
+                escaped   timed out: gone, or another animal in the hole, and no kill effect by then
+    boss        killed    knocked down and its reward (「X奖励」) came: ours. The reward shows big in the
+                          middle of the screen wherever the boss stood, so it goes by type to the boss
+                          waiting for it
+                stolen    knocked down, then no reward within reward_wait of the last sign of it (itself,
+                          or its 「X打掉」 floating away), or another animal came up in its place first. A
+                          boss with a stolen class of its own (「白熊被抢」) is stolen by that class only
+                escaped   timed out: gone without being knocked down, then another animal in its place, or
+                          reward_wait went by
+
+While a reward shows the screen takes no taps: nothing is tapped, and what is still followed then (and
+every small mole still waiting for its kill effect) is not counted. Uncertain, with a reason: frames
+missing (frame_gap), several holes emptied at once (scene_change), evidence between two animals
+(contested_effect), no clear type (type_unclear), killed without a tap of ours (no_clicks), a tap that
+failed (tap_failed), the tap limit reached (max_clicks), there before the session began (started_midway),
+still there when it ended (stopped), there while a reward blocked the screen (reward_block), a boss
+knocked down that got neither its reward nor its own stolen class (boss_unresolved).
+
+Its type is the class seen in most of its frames. An animal replaced by another one without a gap (the
 hole changed animals) ends once the other one is steady: switch_frames frames over switch_ms.
 """
 
@@ -38,12 +58,12 @@ import numpy as np
 
 from app.clients.detector import Detection
 from app.core.enums import ClassRole, HoleState, MoleOutcome
-from app.services.whack.config import Holes, WhackConfig
+from app.services.whack.config import BOSS_SUFFIXES, Holes, WhackConfig
 
-BOSS_SLOT = -1
+BOSS_SLOT = -1  # every boss, when the holes have no boss regions
 Box = tuple[float, float, float, float]  # x1, y1, x2, y2 as fractions of the frame
 
-# Why a mole is uncertain (mole_events.reason)
+# Why an animal is uncertain (mole_events.reason)
 FRAME_GAP = "frame_gap"
 SCENE_CHANGE = "scene_change"
 CONTESTED_EFFECT = "contested_effect"
@@ -53,16 +73,30 @@ TAP_FAILED = "tap_failed"
 MAX_CLICKS = "max_clicks"
 STARTED_MIDWAY = "started_midway"
 STOPPED = "stopped"
+REWARD_BLOCK = "reward_block"
+BOSS_UNRESOLVED = "boss_unresolved"
 REASONS = (FRAME_GAP, SCENE_CHANGE, CONTESTED_EFFECT, TYPE_UNCLEAR, NO_CLICKS, TAP_FAILED, MAX_CLICKS,
-           STARTED_MIDWAY, STOPPED)
+           STARTED_MIDWAY, STOPPED, REWARD_BLOCK, BOSS_UNRESOLVED)
 
-KILL_ROLES = (ClassRole.KILL_SELF, ClassRole.KILL_OTHER)
+KILL_ROLES = (ClassRole.KILL_SELF, ClassRole.KILL_OTHER)  # a small mole's kill effects
+BOSS_EFFECT_ROLES = (ClassRole.BOSS_HIT, ClassRole.BOSS_REWARD, ClassRole.BOSS_STOLEN)
+EFFECT_ROLES = KILL_ROLES + BOSS_EFFECT_ROLES
 TARGET_ROLES = (ClassRole.MOLE, ClassRole.BOSS)
 
 _EFFECT_TRACK_S = 0.5  # an effect not seen for this long is gone; seen again later, it is another one
 _EFFECT_STEP = (1.5, 3.0)  # an effect moves at most this many of its widths / heights a frame (it floats up)
 _CLEAR_WINNER = 0.7  # an effect is a mole's when it is this much nearer to it than to the next one
-_TAP_WAIT_S = 2.0  # a mole waits at most this long for a tap under way before it is settled
+_TAP_WAIT_S = 2.0  # an animal waits at most this long for a tap under way before it is settled
+_REWARD_GRACE_S = 0.3  # the screen takes taps again this long after a reward was last seen
+# A 「X打掉」 knocks a boss down where it stands, at least this much of the boss's width: the small one
+# floating away afterwards is not another boss of the type knocked down
+_HIT_WIDTH = 0.4
+_REPEAT_S = 5.0  # a reward or stolen class seen again within this long after a gap is the same one
+
+
+def region_slot(index: int) -> int:
+    """The slot of the index-th boss region: -2, -3, -4 …"""
+    return -2 - index
 
 
 def _center(box: Box) -> tuple[float, float]:
@@ -82,6 +116,27 @@ def _distance(x: float, y: float, box: Box) -> float:
 
 
 @dataclass(frozen=True, slots=True)
+class Region:
+    """A place a boss can stand: its slot, the holes it covers, and its middle (fractions of the frame)."""
+
+    slot: int
+    holes: tuple[int, ...]
+    x: float
+    y: float
+
+
+def regions_of(holes: Holes) -> list[Region]:
+    """The boss slots of these holes: one per boss region, or the one boss slot when there are none."""
+    regions = []
+    for index, members in enumerate(holes.boss_regions):
+        points = [holes.points[hole] for hole in members if 0 <= hole < len(holes.points)]
+        if points:
+            regions.append(Region(slot=region_slot(index), holes=tuple(members),
+                                  x=sum(p.x for p in points) / len(points), y=sum(p.y for p in points) / len(points)))
+    return regions or [Region(slot=BOSS_SLOT, holes=(), x=0.5, y=0.5)]
+
+
+@dataclass(frozen=True, slots=True)
 class Seen:
     """One detection, in the frame it was made in."""
 
@@ -92,7 +147,7 @@ class Seen:
 
 @dataclass(slots=True)
 class Click:
-    """One tap on a mole; t_down, t_up and ok are filled in when the tap is done."""
+    """One tap on an animal; t_down, t_up and ok are filled in when the tap is done."""
 
     slot: int
     x: float  # pixels of the frame aimed at
@@ -110,7 +165,8 @@ class Click:
 
 @dataclass(slots=True)
 class Effect:
-    """One kill effect, followed over the frames it is seen in."""
+    """One piece of evidence (a kill effect, or a boss's 「打掉」 / 「奖励」 / 「被抢」), followed over the
+    frames it is seen in."""
 
     uid: int
     class_id: int
@@ -121,12 +177,12 @@ class Effect:
     box: Box
     image: np.ndarray | None
     frames: int = 1
-    owner: int | None = None  # uid of the mole it was given to; -1: nobody's for sure
+    owner: int | None = None  # uid of the animal it was given to; -1: nobody's for sure
 
 
 @dataclass(slots=True)
 class _Candidate:
-    """Something seen in an empty slot, not yet long enough to be a mole."""
+    """Something seen in an empty slot, not yet long enough to be an animal."""
 
     t_first: float
     frames: int = 0
@@ -135,11 +191,11 @@ class _Candidate:
 
 @dataclass(slots=True)
 class _Switch:
-    """Another animal seen where a mole is: the mole may have been replaced."""
+    """Another animal seen where one is: that one may have been replaced."""
 
     class_id: int
     t_first: float
-    old_box: Box  # the mole as seen last before; restored when it was replaced indeed
+    old_box: Box  # the animal as seen last before; restored when it was replaced indeed
     old_t: float
     old_image: np.ndarray | None
     frames: int = 0
@@ -147,6 +203,8 @@ class _Switch:
 
 @dataclass(slots=True)
 class Mole:
+    """An animal followed in a slot: a small mole in a hole, or a boss in its place."""
+
     uid: int
     slot: int
     session_id: int | None  # None: seen outside a session, never recorded
@@ -158,16 +216,21 @@ class Mole:
     t_last_seen: float
     image_appear: np.ndarray | None
     image_last: np.ndarray | None
+    boss: bool = False
     clicks: list[Click] = field(default_factory=list)
     misses: int = 0  # frames in a row it was not seen in
     t_first_miss: float | None = None
     t_vanish: float | None = None  # the first frame it was no longer seen in
     t_ended: float | None = None  # when the vanish was decided
     settle_at: float = math.inf  # no outcome before this (a scene change may still show up)
-    deadline: float = math.inf  # escaped when no kill effect came by then
-    effect: Effect | None = None
+    deadline: float = math.inf  # a small mole escaped when no kill effect came by then
+    effect: Effect | None = None  # the kill effect of a small mole; the reward or stolen class of a boss
     taint: str | None = None  # the first reason it cannot be counted
     switch: _Switch | None = None
+    beaten: Effect | None = None  # a boss: the 「X打掉」 that knocked it down
+    verdict: ClassRole | None = None  # a boss: KILL_SELF by its reward, KILL_OTHER by its stolen class
+    t_sign: float = -math.inf  # a boss: when its 「X打掉」 was seen last, wherever it floated
+    t_held: float = -math.inf  # a boss: when its 「X打掉」 was seen last where it stood
 
     def leading(self) -> tuple[int | None, float]:
         """The class seen in most of its frames, and its share of them."""
@@ -184,7 +247,7 @@ class Mole:
 
 @dataclass(frozen=True, slots=True)
 class Settled:
-    """A mole with its outcome: what the store writes."""
+    """An animal with its outcome: what the store writes."""
 
     uid: int
     session_id: int
@@ -196,8 +259,8 @@ class Settled:
     frames: int
     outcome: MoleOutcome
     reason: str | None
-    effect_class: str | None
-    effect_role: ClassRole | None
+    effect_class: str | None  # the evidence: kill effect, reward, stolen class, or the 「X打掉」 of a boss stolen
+    effect_role: ClassRole | None  # KILL_SELF: ours, KILL_OTHER: somebody else's (killed only, mostly)
     clicks: tuple[Click, ...]
     box: Box
     effect_box: Box | None
@@ -217,19 +280,21 @@ class SlotView:
     """A slot as the page shows it."""
 
     slot: int
+    holes: tuple[int, ...]  # a hole: itself; a boss place: the holes it covers
     state: HoleState
-    class_id: int | None  # the present mole's type so far; ended: the type of the one waiting for its outcome
+    class_id: int | None  # the present animal's type so far; ended: the type of the one waiting for its outcome
     clicks: int
     seen: Seen | None  # what this frame shows there
     mole_uid: int | None
-    last_outcome: MoleOutcome | None  # of the mole settled last in this slot
+    last_outcome: MoleOutcome | None  # of the animal settled last in this slot
+    last_effect_role: ClassRole | None
     last_class_id: int | None
     last_clicks: int | None
 
 
 @dataclass(frozen=True, slots=True)
 class Target:
-    """A mole that can be tapped now: seen in this frame, in a session, below the tap limit."""
+    """An animal that can be tapped now: seen in this frame, in a session, below the tap limit."""
 
     slot: int
     uid: int
@@ -245,7 +310,8 @@ class _Slot:
     candidate: _Candidate | None = None
     seen: Seen | None = None
     quiet_until: float = -math.inf  # nothing new is taken in before this (cooldown)
-    last: tuple[MoleOutcome, int | None, int] | None = None  # outcome, class, taps of the last settled
+    # outcome, effect role, class, taps of the one settled last
+    last: tuple[MoleOutcome, ClassRole | None, int | None, int] | None = None
 
 
 class Tracker:
@@ -260,9 +326,13 @@ class Tracker:
         self._pending: list[Mole] = []
         self._ends: list[Mole] = []  # recent vanishes, for scene changes
         self._last_t: float | None = None
+        self._reward_until = -math.inf
+        self._given: dict[int, float] = {}  # class of a reward or stolen class -> when one given away was seen last
         self.frames = 0
         self.orphan_effects = 0  # effects nobody could be given (diagnostics)
         self._slots: dict[int, _Slot] = {}
+        self._regions: dict[int, Region] = {}
+        self._sharing: dict[int, frozenset[int]] = {}  # boss slot -> the boss slots sharing a hole with it (itself too)
         self.holes = holes
         self.configure(config)
         self.set_holes(holes)
@@ -272,21 +342,42 @@ class Tracker:
     def configure(self, config: WhackConfig) -> None:
         self.config = config
         self._roles = {class_id: config.role(name) for class_id, name in self._names.items()}
+        # Each boss class of 「X打掉」 / 「X奖励」 / 「X被抢」 belongs to the boss class X
+        bosses = {name: class_id for class_id, name in self._names.items() if self._roles[class_id] is ClassRole.BOSS}
+        self._boss_of: dict[int, int] = {}
+        self._stolen_shown: set[int] = set()  # bosses with a stolen class of their own
+        for class_id, name in self._names.items():
+            suffix = BOSS_SUFFIXES.get(self._roles[class_id])
+            boss = bosses.get(name[:-len(suffix)]) if suffix and name.endswith(suffix) else None
+            if boss is not None:
+                self._boss_of[class_id] = boss
+                if self._roles[class_id] is ClassRole.BOSS_STOLEN:
+                    self._stolen_shown.add(boss)
         self._appear_s = config.appear_ms / 1000
         self._vanish_s = config.vanish_ms / 1000
         self._switch_s = config.switch_ms / 1000
         self._cooldown_s = config.cooldown_ms / 1000
         self._effect_wait_s = config.effect_wait_ms / 1000
         self._effect_lead_s = config.effect_lead_ms / 1000
+        self._reward_wait_s = config.reward_wait_ms / 1000
         self._gap_s = config.max_frame_gap_ms / 1000
         self._scene_s = config.scene_change_ms / 1000
 
     def set_holes(self, holes: Holes) -> None:
-        """Moles in holes are forgotten (the engine allows this outside sessions only); the boss stays."""
+        """Moles in holes are forgotten (the engine allows this outside sessions only); a boss stays while
+        its place is still there."""
         self.holes = holes
-        boss = self._slots.get(BOSS_SLOT) or _Slot(BOSS_SLOT)
+        regions = regions_of(holes)
+        old = self._slots
         self._slots = {index: _Slot(index) for index in range(len(holes.points))}
-        self._slots[BOSS_SLOT] = boss
+        for region in regions:
+            self._slots[region.slot] = old.get(region.slot) or _Slot(region.slot)
+        self._regions = {region.slot: region for region in regions}
+        self._sharing = {
+            region.slot: frozenset(other.slot for other in regions
+                                   if other.slot == region.slot or set(other.holes) & set(region.holes))
+            for region in regions
+        }
 
     def role(self, class_id: int) -> ClassRole:
         return self._roles.get(class_id, ClassRole.IGNORE)
@@ -294,10 +385,14 @@ class Tracker:
     def name(self, class_id: int | None) -> str | None:
         return None if class_id is None else self._names.get(class_id, str(class_id))
 
+    @property
+    def regions(self) -> list[Region]:
+        return list(self._regions.values())
+
     # -- sessions -----------------------------------------------------------------------------
 
     def begin_session(self, session_id: int) -> None:
-        """From now on moles are recorded; those already there are, but not counted (started_midway)."""
+        """From now on animals are recorded; those already there are, but not counted (started_midway)."""
         self.session_id = session_id
         for slot in self._slots.values():
             if slot.mole is not None:
@@ -305,11 +400,15 @@ class Tracker:
                 slot.mole.mark(STARTED_MIDWAY)
 
     def end_session(self, t: float) -> list[Settled]:
-        """Moles still there are settled as uncertain (stopped); those that vanished still get their outcome."""
+        """Animals still there are settled as uncertain (stopped); those that vanished still get their
+        outcome, and so does a boss knocked down (its reward may still come)."""
         out: list[Settled] = []
         for slot in self._slots.values():
             mole = slot.mole
             if mole is None or mole.session_id is None:
+                continue
+            if mole.beaten is not None or mole.verdict is not None:
+                self._end(slot, mole, t, vanished_at=None)
                 continue
             mole.mark(STOPPED)
             self._finish(mole, MoleOutcome.UNCERTAIN, t, out)
@@ -322,9 +421,10 @@ class Tracker:
         """Everything still open, settled now: the device is going away."""
         out = self.end_session(t) if self.session_id is not None else []
         for mole in self._pending:
-            if mole.effect is None:
+            role = mole.verdict if mole.boss else (mole.effect.role if mole.effect is not None else None)
+            if role is None:
                 mole.mark(STOPPED)
-            self._finish(mole, MoleOutcome.KILLED if mole.effect is not None else MoleOutcome.UNCERTAIN, t, out)
+            self._finish(mole, MoleOutcome.KILLED if role is not None else MoleOutcome.UNCERTAIN, t, out, role=role)
         self._pending = []
         return out
 
@@ -332,17 +432,27 @@ class Tracker:
 
     def update(self, *, t: float, width: int, height: int, detections: Sequence[Detection],
                image: np.ndarray | None = None) -> list[Settled]:
-        """One frame: t is when it arrived. Returns the moles of a session whose outcome is now known."""
+        """One frame: t is when it arrived. Returns the animals of a session whose outcome is now known."""
         if self._last_t is not None and t - self._last_t > self._gap_s:
             self._mark_all(FRAME_GAP)
         self._last_t = t
         self.frames += 1
         seen_in, effects = self._assign(detections, width, height)
         self._follow_effects(effects, t, image)
+        if any(effect.role is ClassRole.BOSS_REWARD and effect.t_last == t for effect in self._effects):
+            self._reward_until = t + _REWARD_GRACE_S
         for slot in self._slots.values():
             self._step(slot, seen_in.get(slot.index), t, image)
         self._claim()
+        self._claim_boss(t)
+        if self.reward_showing:
+            self._block()
         return self._settle(t)
+
+    @property
+    def reward_showing(self) -> bool:
+        """A boss's reward is on the screen (or was a moment ago): the screen takes no taps."""
+        return self._last_t is not None and self._last_t <= self._reward_until
 
     def _mark_all(self, reason: str) -> None:
         for slot in self._slots.values():
@@ -354,24 +464,27 @@ class Tracker:
 
     def _assign(self, detections: Sequence[Detection], width: int, height: int
                 ) -> tuple[dict[int, Seen], list[tuple[Seen, ClassRole]]]:
-        """Each mole to the nearest hole around its bottom middle, each boss to the boss slot (the surest
-        one per slot), kill effects apart. Everything else is not followed."""
+        """Each small mole to the nearest hole around its bottom middle (unless a boss stands over that
+        hole), each boss to its place, the surest one per slot; evidence apart. Everything else is not
+        followed."""
         config = self.config
         aspect = width / height if height else 1.0
         points, radius = self.holes.points, self.holes.radius
+        covered = {hole for slot, region in self._regions.items() if self._slots[slot].mole is not None
+                   for hole in region.holes}
         slots: dict[int, Seen] = {}
         effects: list[tuple[Seen, ClassRole]] = []
         for found in detections:
             role = self.role(found.class_id)
             seen = Seen(found.class_id, float(found.confidence), (found.x1, found.y1, found.x2, found.y2))
-            if role in KILL_ROLES:
+            if role in EFFECT_ROLES:
                 if found.confidence >= config.effect_confidence:
                     effects.append((seen, role))
                 continue
             if role not in TARGET_ROLES or found.confidence < config.confidence:
                 continue
             if role is ClassRole.BOSS:
-                index: int | None = BOSS_SLOT
+                index: int | None = self._place(seen, aspect)
             else:
                 anchor_x, anchor_y = (found.x1 + found.x2) / 2, found.y2
                 index, nearest = None, radius
@@ -379,12 +492,32 @@ class Tracker:
                     distance = math.hypot((anchor_x - hole.x) * aspect, anchor_y - hole.y)
                     if distance <= nearest:
                         index, nearest = number, distance
-                if index is None:
+                if index is None or index in covered:
                     continue
             held = slots.get(index)
             if held is None or seen.confidence > held.confidence:
                 slots[index] = seen
         return slots, effects
+
+    def _place(self, seen: Seen, aspect: float) -> int:
+        """The boss slot a boss seen here goes to: the nearest place; but a place sharing a hole with it
+        where a boss stands (two cannot), or one a boss of this type just left (it may be back), first."""
+        x, y = _center(seen.box)
+
+        def distance(slot: int) -> float:
+            region = self._regions[slot]
+            return math.hypot((x - region.x) * aspect, y - region.y)
+
+        nearest = min(self._regions, key=distance)
+        sharing = self._sharing[nearest]
+        standing = [slot for slot in sharing if self._slots[slot].mole is not None]
+        if standing:
+            return min(standing, key=distance)
+        left = [mole.slot for mole in self._pending
+                if mole.boss and mole.verdict is None and mole.slot in sharing and mole.leading()[0] == seen.class_id]
+        if left:
+            return min(left, key=distance)
+        return nearest
 
     # -- one slot -----------------------------------------------------------------------------
 
@@ -397,6 +530,11 @@ class Tracker:
             else:
                 self._observe(slot, mole, seen, t, image)
             return
+        if seen is not None and slot.index < 0:
+            back = self._back(slot.index, seen.class_id)
+            if back is not None:
+                self._resume(slot, back, seen, t, image)
+                return
         if seen is None or t < slot.quiet_until:
             slot.candidate = None
             return
@@ -410,9 +548,24 @@ class Tracker:
             slot.mole = Mole(
                 uid=self._uid, slot=slot.index, session_id=self.session_id, t_appear=candidate.t_first,
                 t_confirm=t, votes=dict(candidate.votes), frames=candidate.frames, box=seen.box,
-                t_last_seen=t, image_appear=image, image_last=image,
+                t_last_seen=t, image_appear=image, image_last=image, boss=slot.index < 0,
             )
             slot.candidate = None
+
+    def _back(self, slot: int, class_id: int) -> Mole | None:
+        """The boss of this type that left this place and is still waiting for its outcome."""
+        found = [mole for mole in self._pending
+                 if mole.boss and mole.slot == slot and mole.verdict is None and mole.leading()[0] == class_id]
+        return max(found, key=lambda mole: mole.t_last_seen, default=None)
+
+    def _resume(self, slot: _Slot, mole: Mole, seen: Seen, t: float, image: np.ndarray | None) -> None:
+        """A boss seen again in its place: it never left (a gap in the detections), or it shows for a
+        moment after it was knocked down. Same animal, same taps."""
+        self._pending.remove(mole)
+        mole.t_vanish = mole.t_ended = None
+        mole.settle_at = mole.deadline = math.inf
+        slot.mole, slot.candidate, slot.quiet_until = mole, None, -math.inf
+        self._observe(slot, mole, seen, t, image)
 
     def _miss(self, slot: _Slot, mole: Mole, t: float) -> None:
         mole.misses += 1
@@ -457,7 +610,7 @@ class Tracker:
             mole.switch = None
 
     def _replace(self, slot: _Slot, old: Mole, seen: Seen, t: float, image: np.ndarray | None) -> None:
-        """The hole changed animals: the old one ended when the new one came, taps since are the new one's."""
+        """The slot changed animals: the old one ended when the new one came, taps since are the new one's."""
         switch = old.switch
         assert switch is not None
         old.switch = None
@@ -467,7 +620,7 @@ class Tracker:
         new = Mole(
             uid=self._uid, slot=slot.index, session_id=self.session_id, t_appear=switch.t_first, t_confirm=t,
             votes={switch.class_id: switch.frames}, frames=switch.frames, box=seen.box, t_last_seen=t,
-            image_appear=image, image_last=image,
+            image_appear=image, image_last=image, boss=slot.index < 0,
         )
         new.clicks = [click for click in old.clicks if click.t_frame >= switch.t_first]
         old.clicks = [click for click in old.clicks if click.t_frame < switch.t_first]
@@ -480,9 +633,12 @@ class Tracker:
         slot.candidate = None
         mole.t_vanish = vanished_at if vanished_at is not None else t
         mole.t_ended = t
+        self._pending.append(mole)
+        if mole.boss:  # a boss's end clears the screen by itself: not a scene change
+            mole.settle_at = t
+            return
         mole.settle_at = t + self._scene_s
         mole.deadline = mole.t_vanish + self._effect_wait_s
-        self._pending.append(mole)
         self._check_scene(mole)
 
     def _check_scene(self, mole: Mole) -> None:
@@ -496,7 +652,7 @@ class Tracker:
             for other in together:
                 other.mark(SCENE_CHANGE)
 
-    # -- kill effects -------------------------------------------------------------------------
+    # -- evidence -----------------------------------------------------------------------------
 
     def _follow_effects(self, found: list[tuple[Seen, ClassRole]], t: float, image: np.ndarray | None) -> None:
         live = [effect for effect in self._effects if t - effect.t_last <= _EFFECT_TRACK_S]
@@ -506,7 +662,7 @@ class Tracker:
             width, height = seen.box[2] - seen.box[0], seen.box[3] - seen.box[1]
             best, best_step = None, math.inf
             for effect in live:
-                if effect.role is not role or effect.uid in taken:
+                if effect.class_id != seen.class_id or effect.uid in taken:
                     continue
                 ex, ey = _center(effect.box)
                 step_x = abs(x - ex) / max(width, effect.box[2] - effect.box[0], 1e-6)
@@ -522,7 +678,7 @@ class Tracker:
                 best.t_last, best.box = t, seen.box
                 best.frames += 1
             taken.add(best.uid)
-        # An unclaimed effect is kept as long as a mole could still end and claim it
+        # An unclaimed effect is kept as long as an animal could still end and claim it
         horizon = self._effect_lead_s + self._vanish_s + self._effect_wait_s + self._scene_s + 0.5
         kept: list[Effect] = []
         for effect in self._effects:
@@ -533,7 +689,7 @@ class Tracker:
         self._effects = kept
 
     def _could_claim(self, mole: Mole, effect: Effect) -> bool:
-        """The effect came up while this mole could have been dying, inside its last box."""
+        """The kill effect came up while this small mole could have been dying, inside its last box."""
         x, y = _center(effect.first_box)
         if not mole.t_appear <= effect.t_first:
             return False
@@ -544,15 +700,16 @@ class Tracker:
         return _inside(x, y, mole.box, self.config.effect_margin)
 
     def _claim(self) -> None:
-        """Give each new effect to the vanished mole it belongs to. A mole still there that may yet vanish
-        with it makes it wait; two moles equally near make it nobody's, and both uncertain."""
+        """Give each new kill effect to the vanished small mole it belongs to. A mole still there that may
+        yet vanish with it makes it wait; two moles equally near make it nobody's, and both uncertain."""
         for effect in self._effects:
-            if effect.owner is not None:
+            if effect.owner is not None or effect.role not in KILL_ROLES:
                 continue
-            pending = [m for m in self._pending if m.effect is None and self._could_claim(m, effect)]
+            pending = [m for m in self._pending if not m.boss and m.effect is None and self._could_claim(m, effect)]
             if not pending:
                 continue
-            present = [s.mole for s in self._slots.values() if s.mole is not None and self._could_claim(s.mole, effect)]
+            present = [s.mole for s in self._slots.values()
+                       if s.mole is not None and not s.mole.boss and self._could_claim(s.mole, effect)]
             x, y = _center(effect.first_box)
             ranked = sorted(pending + present, key=lambda m: _distance(x, y, m.box))
             best = ranked[0]
@@ -571,6 +728,91 @@ class Tracker:
             effect.owner = best.uid
             best.effect = effect
 
+    def _bosses(self) -> list[Mole]:
+        """Bosses not decided yet: standing in their place, or gone and waiting for their outcome."""
+        bosses = [slot.mole for slot in self._slots.values() if slot.mole is not None and slot.mole.boss]
+        bosses += [mole for mole in self._pending if mole.boss]
+        return [mole for mole in bosses if mole.verdict is None]
+
+    def _claim_boss(self, t: float) -> None:
+        """Boss evidence. A 「X打掉」 where a boss stands knocks it down; seen on (also floating away), it is
+        a sign of that boss for as long. A reward or a stolen class decides the boss waiting for it."""
+        for effect in self._effects:
+            if effect.role not in BOSS_EFFECT_ROLES:
+                continue
+            if effect.owner is None:
+                if effect.role is ClassRole.BOSS_HIT:
+                    self._knock_down(effect)
+                else:
+                    self._decide(effect, t)
+            if effect.role is not ClassRole.BOSS_HIT:
+                if effect.owner is not None and effect.t_last == t:
+                    self._given[effect.class_id] = t
+            elif effect.owner is not None and effect.t_last == t:
+                boss = next((m for m in self._bosses() if m.uid == effect.owner), None)
+                if boss is not None:
+                    boss.t_sign = t
+                    x, y = _center(effect.box)
+                    if _inside(x, y, boss.box, self.config.effect_margin):
+                        boss.t_held = t
+
+    def _knock_down(self, effect: Effect) -> None:
+        x, y = _center(effect.first_box)
+        width = effect.first_box[2] - effect.first_box[0]
+        kind = self._boss_of.get(effect.class_id)
+        bosses = [m for m in self._bosses() if m.t_appear <= effect.t_first]
+        standing = [m for m in bosses if m.beaten is None and _inside(x, y, m.box, self.config.effect_margin)
+                    and width >= _HIT_WIDTH * (m.box[2] - m.box[0])]
+        hit = [m for m in standing if m.leading()[0] == kind] or standing  # its type misread: where it stands decides
+        if hit:
+            boss = min(hit, key=lambda m: _distance(x, y, m.box))
+            boss.beaten = effect
+            effect.owner = boss.uid
+            return
+        beaten = [m for m in bosses if m.beaten is not None and (kind is None or m.leading()[0] == kind)]
+        if beaten:  # the small one floating away from a boss knocked down
+            effect.owner = min(beaten, key=lambda m: _distance(x, y, m.box)).uid
+
+    def _decide(self, effect: Effect, t: float) -> None:
+        """A reward (ours) or a stolen class (somebody else's) for the boss of its type: the one knocked
+        down, else (its 「X打掉」 missed) the only one of the type. It shows wherever the boss stood, so
+        where it is says nothing. Two bosses it may be for: neither is counted."""
+        kind = self._boss_of.get(effect.class_id)
+        bosses = [m for m in self._bosses() if m.t_appear <= effect.t_first]
+        same = [m for m in bosses if kind is not None and m.leading()[0] == kind]
+        chosen = [m for m in same if m.beaten is not None] or same
+        if not chosen:
+            if t - self._given.get(effect.class_id, -math.inf) <= _REPEAT_S:
+                effect.owner = -1  # the one already given, seen again after a gap
+                return
+            chosen = [m for m in bosses if m.beaten is not None]  # the boss's type misread
+        if not chosen:
+            return  # nobody's, for now
+        if len(chosen) > 1:
+            effect.owner = -1
+            for mole in chosen:
+                mole.mark(CONTESTED_EFFECT)
+            return
+        boss = chosen[0]
+        effect.owner = boss.uid
+        boss.effect = effect
+        boss.verdict = ClassRole.KILL_SELF if effect.role is ClassRole.BOSS_REWARD else ClassRole.KILL_OTHER
+        slot = self._slots.get(boss.slot)
+        if slot is not None and slot.mole is boss:
+            self._end(slot, boss, t, vanished_at=None)
+            slot.quiet_until = t + self._cooldown_s
+
+    def _block(self) -> None:
+        """A reward on the screen: taps do not reach the game, so what is still followed now is not counted,
+        and neither is a small mole whose kill effect the reward may hide."""
+        for slot in self._slots.values():
+            mole = slot.mole
+            if mole is not None and mole.beaten is None and mole.verdict is None:
+                mole.mark(REWARD_BLOCK)
+        for mole in self._pending:
+            if not mole.boss and mole.effect is None:
+                mole.mark(REWARD_BLOCK)
+
     # -- outcomes -----------------------------------------------------------------------------
 
     def _settle(self, t: float) -> list[Settled]:
@@ -578,20 +820,51 @@ class Tracker:
         waiting: list[Mole] = []
         for mole in self._pending:
             under_way = [click for click in mole.clicks if click.ok is None]
-            if under_way and t - max(click.t_sent for click in under_way) < _TAP_WAIT_S:
+            if (under_way and t - max(click.t_sent for click in under_way) < _TAP_WAIT_S) or t < mole.settle_at:
                 waiting.append(mole)
-            elif t < mole.settle_at or (mole.effect is None and t < mole.deadline):
+            elif mole.boss:
+                decided = self._boss_outcome(mole, t)
+                if decided is None:
+                    waiting.append(mole)
+                else:
+                    self._finish(mole, decided[0], t, out, role=decided[1])
+            elif mole.effect is None and t < mole.deadline:
                 waiting.append(mole)
             elif mole.effect is not None:
-                self._finish(mole, MoleOutcome.KILLED, t, out)
+                self._finish(mole, MoleOutcome.KILLED, t, out, role=mole.effect.role)
             else:
-                if any(e.owner is None and self._could_claim(mole, e) for e in self._effects):
+                if any(e.owner is None and e.role in KILL_ROLES and self._could_claim(mole, e) for e in self._effects):
                     mole.mark(CONTESTED_EFFECT)  # an effect that may be its own is still waiting for another
                 self._finish(mole, MoleOutcome.ESCAPED, t, out)
         self._pending = waiting
         return out
 
-    def _finish(self, mole: Mole, outcome: MoleOutcome, t: float, out: list[Settled]) -> None:
+    def _boss_outcome(self, boss: Mole, t: float) -> tuple[MoleOutcome, ClassRole | None] | None:
+        """Killed (KILL_SELF: its reward; KILL_OTHER: stolen), escaped (timed out), or None: not yet."""
+        if boss.verdict is not None:
+            return MoleOutcome.KILLED, boss.verdict
+        waited = t - max(boss.t_last_seen, boss.t_sign) >= self._reward_wait_s
+        if boss.beaten is None:
+            return (MoleOutcome.ESCAPED, None) if waited or self._displaced(boss) else None
+        if boss.leading()[0] in self._stolen_shown:  # only its own stolen class says it was stolen
+            if not waited:
+                return None
+            boss.mark(BOSS_UNRESOLVED)
+            return MoleOutcome.UNCERTAIN, None
+        return (MoleOutcome.KILLED, ClassRole.KILL_OTHER) if waited or self._displaced(boss) else None
+
+    def _displaced(self, boss: Mole) -> bool:
+        """Another animal came up in the boss's place after the boss was last there."""
+        region = self._regions.get(boss.slot)
+        if region is None:
+            return False
+        since = max(boss.t_last_seen, boss.t_held)
+        others = [self._slots[hole].mole for hole in region.holes if hole in self._slots]
+        others += [self._slots[slot].mole for slot in self._sharing[boss.slot]]
+        return any(other is not None and other is not boss and other.t_appear > since for other in others)
+
+    def _finish(self, mole: Mole, outcome: MoleOutcome, t: float, out: list[Settled], *,
+                role: ClassRole | None = None) -> None:
         class_id, share = mole.leading()
         reason = mole.taint
         if reason is None:
@@ -606,17 +879,16 @@ class Tracker:
         final = MoleOutcome.UNCERTAIN if reason is not None else outcome
         slot = self._slots.get(mole.slot)
         if slot is not None:
-            slot.last = (final, class_id, len(mole.clicks))
+            slot.last = (final, role, class_id, len(mole.clicks))
         if mole.session_id is None:
             return
-        effect = mole.effect
+        effect = mole.effect if mole.effect is not None else mole.beaten
         out.append(Settled(
             uid=mole.uid, session_id=mole.session_id, slot=mole.slot, class_id=class_id,
             class_name=self.name(class_id), vote_share=share,
             votes={self.name(key) or str(key): count for key, count in sorted(mole.votes.items())},
             frames=mole.frames, outcome=final, reason=reason,
-            effect_class=self.name(effect.class_id) if effect else None,
-            effect_role=effect.role if effect else None,
+            effect_class=self.name(effect.class_id) if effect else None, effect_role=role,
             clicks=tuple(mole.clicks), box=mole.box, effect_box=effect.first_box if effect else None,
             t_appear=mole.t_appear, t_confirm=mole.t_confirm, t_last_seen=mole.t_last_seen,
             t_vanish=mole.t_vanish, t_effect=effect.t_first if effect else None, t_decided=t,
@@ -627,12 +899,15 @@ class Tracker:
     # -- what the loop and the page need ------------------------------------------------------
 
     def targets(self) -> list[Target]:
-        if self.session_id is None:
+        """Nothing while a reward is on the screen; never a boss knocked down."""
+        if self.session_id is None or self.reward_showing:
             return []
         out: list[Target] = []
         for slot in self._slots.values():
             mole, seen = slot.mole, slot.seen
             if mole is None or seen is None or mole.session_id is None:
+                continue
+            if mole.beaten is not None or mole.verdict is not None:
                 continue
             if len(mole.clicks) >= self.config.max_clicks_per_mole:
                 continue
@@ -641,7 +916,7 @@ class Tracker:
         return out
 
     def add_click(self, uid: int, click: Click) -> bool:
-        """Count a tap ordered on a present mole; False when it is no longer there."""
+        """Count a tap ordered on a present animal; False when it is no longer there."""
         for slot in self._slots.values():
             if slot.mole is not None and slot.mole.uid == uid:
                 slot.mole.clicks.append(click)
@@ -649,27 +924,33 @@ class Tracker:
         return False
 
     def view(self, t: float) -> list[SlotView]:
-        """Holes in order, then the boss slot."""
-        # A hole whose mole is gone shows that mole (the newest, if more wait) until its outcome is decided
+        """Holes in order, then the boss slots in order."""
+        # A slot whose animal is gone shows it (the newest, if more wait) until its outcome is decided
         ended = {mole.slot: mole for mole in self._pending}
         out: list[SlotView] = []
-        for slot in sorted(self._slots.values(), key=lambda s: (s.index < 0, s.index)):
+        for slot in sorted(self._slots.values(), key=lambda s: (s.index < 0, abs(s.index))):
             mole = slot.mole
             shown = mole
             if mole is not None:
-                state = HoleState.HITTING if mole.clicks else HoleState.CONFIRMED
+                if mole.beaten is not None or mole.verdict is not None:
+                    state = HoleState.BEATEN
+                else:
+                    state = HoleState.HITTING if mole.clicks else HoleState.CONFIRMED
             elif slot.index in ended:
-                state, shown = HoleState.ENDED, ended[slot.index]
+                shown = ended[slot.index]
+                state = HoleState.BEATEN if shown.beaten is not None else HoleState.ENDED
             elif t < slot.quiet_until:
                 state = HoleState.COOLDOWN
             else:
                 state = HoleState.EMPTY
+            region = self._regions.get(slot.index)
             last = slot.last
             out.append(SlotView(
-                slot=slot.index, state=state, class_id=shown.leading()[0] if shown else None,
-                clicks=len(shown.clicks) if shown else 0, seen=slot.seen, mole_uid=mole.uid if mole else None,
-                last_outcome=last[0] if last else None, last_class_id=last[1] if last else None,
-                last_clicks=last[2] if last else None,
+                slot=slot.index, holes=region.holes if region is not None else (slot.index,), state=state,
+                class_id=shown.leading()[0] if shown else None, clicks=len(shown.clicks) if shown else 0,
+                seen=slot.seen, mole_uid=mole.uid if mole else None,
+                last_outcome=last[0] if last else None, last_effect_role=last[1] if last else None,
+                last_class_id=last[2] if last else None, last_clicks=last[3] if last else None,
             ))
         return out
 

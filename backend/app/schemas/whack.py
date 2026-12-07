@@ -6,9 +6,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.services.whack.config import LIMITS
 
-ClassRoleWire = Literal["mole", "boss", "skip", "kill_self", "kill_other", "ignore"]
+ClassRoleWire = Literal["mole", "boss", "skip", "kill_self", "kill_other", "boss_hit", "boss_reward", "boss_stolen",
+                        "ignore"]
 OutcomeWire = Literal["killed", "escaped", "uncertain"]
-HoleStateWire = Literal["empty", "confirmed", "hitting", "ended", "cooldown"]
+EffectRoleWire = Literal["kill_self", "kill_other"]
+ResultFilter = Literal["killed", "stolen", "escaped", "uncertain"]
+HoleStateWire = Literal["empty", "confirmed", "hitting", "beaten", "ended", "cooldown"]
 KeyframeModeWire = Literal["all", "uncertain", "none"]
 EffectFilter = Literal["all", "kill_self", "kill_other"]
 
@@ -38,6 +41,7 @@ class WhackConfigItem(BaseModel):
     effect_wait_ms: int
     effect_lead_ms: int
     effect_margin: float
+    reward_wait_ms: int
     min_vote_share: float
     max_frame_gap_ms: int
     stale_frame_ms: int
@@ -49,7 +53,8 @@ class WhackConfigItem(BaseModel):
 
 
 class WhackConfigPatch(BaseModel):
-    """Only what changes; class_roles, when given, replaces the whole map (unlisted classes are moles)."""
+    """Only what changes; class_roles, when given, replaces the whole map (classes it does not name get
+    their default role, and unlisted ones beyond those are moles)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -69,6 +74,7 @@ class WhackConfigPatch(BaseModel):
     effect_wait_ms: _limited("effect_wait_ms", int) = None
     effect_lead_ms: _limited("effect_lead_ms", int) = None
     effect_margin: _limited("effect_margin", float) = None
+    reward_wait_ms: _limited("reward_wait_ms", int) = None
     min_vote_share: _limited("min_vote_share", float) = None
     max_frame_gap_ms: _limited("max_frame_gap_ms", int) = None
     stale_frame_ms: _limited("stale_frame_ms", int) = None
@@ -112,6 +118,9 @@ class WhackHolesItem(BaseModel):
     frame_height: int = Field(ge=16, le=20000)
     radius: float = Field(gt=0, le=0.5, description="洞的半径，以画面高度为单位")
     points: list[HolePoint] = Field(min_length=1, max_length=50, description="洞号即下标，从 0 起")
+    boss_regions: list[list[int]] | None = Field(
+        None, description="大怪能站的位置，每个列出它占的洞号（从 0 起）；共享洞的位置不会同时有两只大怪。"
+                          "保存时省略：洞数不变就沿用原来的，否则 10 个洞用默认的 1·4·5 / 2·5·6 / 3·6·7，别的洞数没有")
 
 
 class FrameSize(BaseModel):
@@ -204,20 +213,35 @@ class WhackSessionItem(BaseModel):
     ended_at: str | None
     elapsed_s: float
     taps: int
-    killed: int
-    escaped: int
+    killed: int = Field(description="打掉（自己）")
+    stolen: int = Field(description="被抢")
+    escaped: int = Field(description="超时")
     uncertain: int
 
 
 class WhackSlotItem(BaseModel):
-    slot: int = Field(description="洞号从 0 起；-1 是大怪")
+    slot: int = Field(description="洞号从 0 起；大怪位置 -2、-3 …（按 boss_regions 的顺序）；没有大怪位置时大怪都在 -1")
+    holes: list[int] = Field(description="洞：它自己；大怪位置：它占的洞")
     state: HoleStateWire
     class_name: str | None
     clicks: int
     confidence: float | None
     last_outcome: OutcomeWire | None
+    last_effect_role: EffectRoleWire | None = Field(description="上一只是 killed 时：kill_self 打掉，kill_other 被抢")
     last_class_name: str | None
     last_clicks: int | None
+
+
+class WhackRegionItem(BaseModel):
+    slot: int
+    holes: list[int]
+
+
+class WhackLayoutItem(BaseModel):
+    """The holes (as the hole editor has them) and the boss places, for drawing the board."""
+
+    points: list[HolePoint]
+    regions: list[WhackRegionItem]
 
 
 class WhackRecentItem(BaseModel):
@@ -229,6 +253,7 @@ class WhackRecentItem(BaseModel):
     reason: str | None
     clicks: int
     effect_class: str | None
+    effect_role: EffectRoleWire | None
     at: str
 
 
@@ -257,6 +282,8 @@ class WhackStatusResponse(BaseModel):
     session: WhackSessionItem | None
     last_session: WhackSessionItem | None
     slots: list[WhackSlotItem]
+    reward_showing: bool = Field(description="大怪奖励正在屏幕上：屏幕点不了，暂停点击")
+    layout: WhackLayoutItem
     recent: list[WhackRecentItem]
     calibration: WhackCalibrationItem | None
     store_error: str | None
@@ -272,7 +299,7 @@ class HistogramBin(BaseModel):
 
 class WhackClassStats(BaseModel):
     class_name: str
-    samples: int = Field(description="计入统计的样本数：打掉且没有 uncertain")
+    samples: int = Field(description="计入统计的样本数：被打掉（按 effect 筛选打掉 / 被抢）且不是 uncertain")
     mode: int | None = Field(description="众数：最常见的打掉所需下数")
     mode_share: float | None = Field(description="众数在样本里的占比")
     share_of_samples: float | None = Field(description="这一类占全部样本的比例")
@@ -281,10 +308,10 @@ class WhackClassStats(BaseModel):
     min: int | None
     max: int | None
     histogram: list[HistogramBin]
-    killed: int
+    killed: int = Field(description="被打掉的：kill_self（打掉）+ kill_other（被抢）")
     kill_self: int
     kill_other: int
-    escaped: int
+    escaped: int = Field(description="超时")
     uncertain: int
 
 
@@ -308,8 +335,9 @@ class WhackSessionRow(BaseModel):
     frame_width: int | None
     frame_height: int | None
     moles: int
-    killed: int
-    escaped: int
+    killed: int = Field(description="打掉（自己）")
+    stolen: int = Field(description="被抢")
+    escaped: int = Field(description="超时")
     uncertain: int
     clicks: int
 
@@ -336,7 +364,7 @@ class WhackEventItem(BaseModel):
     outcome: OutcomeWire
     reason: str | None
     effect_class: str | None
-    effect_role: Literal["kill_self", "kill_other"] | None
+    effect_role: EffectRoleWire | None
     clicks: int
     created_at: str
     confirm_ms: float | None = Field(description="以下各时刻都是首次看到它之后的毫秒数")

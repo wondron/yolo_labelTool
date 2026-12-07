@@ -1,20 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft, ArrowRight, Ban, Check, CheckCheck, Copy, Film, LoaderCircle, Redo2, SquareDashed, Trash2, TriangleAlert, Undo2,
+  WandSparkles,
 } from 'lucide-react'
 import { MessageBanner } from '../../components/MessageBanner'
 import { isLabelling } from '../../entities/auto-label'
 import { classColor, className, type LabelClass } from '../../entities/label-class'
-import { frameImageUrl, getAnnotation, isOpen, type FrameStatus } from '../../entities/frame'
+import { detectFrame, frameImageUrl, getAnnotation, isOpen, type DetectModel, type FrameStatus } from '../../entities/frame'
 import { isExtracting } from '../../entities/video'
 import { errorMessage } from '../../shared/api'
-import { formatDuration } from '../../shared/lib'
+import { fileName, formatDuration } from '../../shared/lib'
 import { EmptyState } from '../../shared/ui'
 import { useWorkbench } from '../workbench'
 import { BoxCanvas, type BoxCanvasHandle } from './BoxCanvas'
 import { ClassPicker } from './ClassPicker'
 import { FrameList, matches, type FrameFilter } from './FrameList'
-import { addBoxes, confirmSuggestion, toggleSkipped, withBoxes, type Snapshot } from './editor'
+import { addBoxes, confirmSuggestion, replaceWithDetection, toggleSkipped, withBoxes, type Snapshot } from './editor'
 import type { SaveState } from './saver'
 import { useAnnotationSession } from './useAnnotationSession'
 import { useFrames } from './useFrames'
@@ -43,12 +44,14 @@ function isTyping(target: EventTarget | null): boolean {
   return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement
 }
 
-export function AnnotatePanel({ visible, place, filter, onPlace, onFilter, onImport }: {
+export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFilter, onImport }: {
   /** The panel stays mounted on the other pages, but must not react to their keys. */
   visible: boolean
   place: FramePlace
   /** Which frames the list shows and 上一帧 / 下一帧 stop at. */
   filter: FrameFilter
+  /** The model the 自动标注 page has open; null: the one auto-labelling used last. */
+  modelPath: string | null
   onPlace: (place: FramePlace) => void
   onFilter: (filter: FrameFilter) => void
   onImport: () => void
@@ -68,6 +71,11 @@ export function AnnotatePanel({ visible, place, filter, onPlace, onFilter, onImp
   const shown = useRef({ videoKey: '', index: -1, since: 0 })
   /** C pressed right after moving on, before the annotation of this frame arrived. */
   const copyWhenLoaded = useRef<FramePlace | null>(null)
+  /** The model is looking at a frame; its answer replaces that frame's annotation. */
+  const [detecting, setDetecting] = useState(false)
+  /** The same at once: a second key press may come before the page shows the first. */
+  const detectingNow = useRef(false)
+  const [detectError, setDetectError] = useState<string | null>(null)
 
   // Where to start when no frame is given, or it does not exist: the first one still to annotate or confirm
   const wanted = place.videoKey === key ? place.index : null
@@ -83,6 +91,9 @@ export function AnnotatePanel({ visible, place, filter, onPlace, onFilter, onImp
   const boxes = snapshot?.boxes ?? []
   const selected = boxes.find(box => box.id === selectedId) ?? null
   const activeClassId = classes.some(entry => entry.id === chosenClass) ? chosenClass : classes[0]?.id ?? null
+  /** The frame that is open, for answers that arrive after the user may have moved on. */
+  const here = useRef<{ key: string | null; index: number | null }>({ key, index })
+  useEffect(() => { here.current = { key, index } }, [key, index])
 
   // Pin the starting frame: the "first one to annotate" changes as soon as it is annotated
   useEffect(() => {
@@ -117,6 +128,7 @@ export function AnnotatePanel({ visible, place, filter, onPlace, onFilter, onImp
       if (await flush()) {
         setSelectedId(null)
         setNotice(null)
+        setDetectError(null)
         onPlace(next)
       }
     } finally {
@@ -206,6 +218,43 @@ export function AnnotatePanel({ visible, place, filter, onPlace, onFilter, onImp
     }
   }
 
+  // The model the 自动标注 page has open, with the settings auto-labelling used last
+  const choices = autoLabel?.choices ?? null
+  const chosenModel = modelPath ?? choices?.modelPath ?? ''
+  const model: DetectModel | null = choices && chosenModel
+    ? { modelPath: chosenModel, confidence: choices.confidence, classMap: choices.classMap } : null
+
+  /** Replace the frame's annotation with what the model finds; Ctrl+Z brings the old one back. */
+  async function labelWithModel() {
+    if (key === null || index === null || !snapshot || detectingNow.current || movingTo.current) return
+    if (!model) { setNotice('先在「自动标注」页选择模型'); return }
+    detectingNow.current = true
+    setDetecting(true)
+    setDetectError(null)
+    setNotice(null)
+    const stillHere = () => here.current.key === key && here.current.index === index && !movingTo.current
+    try {
+      const { boxes: found } = await detectFrame(key, index, model)
+      if (!stillHere()) return
+      let had = false
+      const replaced = session.update(current => {
+        had = current.status !== 'pending'
+        return replaceWithDetection(current, found)
+      })
+      if (!replaced) return
+      setSelectedId(null)
+      const undoHint = had ? '，替换了原来的标注（Ctrl+Z 可恢复）' : ''
+      setNotice(found.length > 0
+        ? `模型标出 ${found.length} 个框${undoHint}；都对就按 S 确认`
+        : had ? '模型没有找到目标，已清空这一帧的标注（Ctrl+Z 可恢复）' : '模型没有找到目标')
+    } catch (error) {
+      if (stillHere()) setDetectError(errorMessage(error))
+    } finally {
+      detectingNow.current = false
+      setDetecting(false)
+    }
+  }
+
   const copyHandler = useRef(copyPrevious)
   useEffect(() => { copyHandler.current = copyPrevious })
   useEffect(() => {
@@ -236,6 +285,7 @@ export function AnnotatePanel({ visible, place, filter, onPlace, onFilter, onImp
     else if (name === 'escape') setSelectedId(null)
     else if (event.repeat) return // held down, the keys below would run through the video
     else if (name === 'c') run(() => void copyPrevious())
+    else if (name === 'a') run(() => void labelWithModel())
     else if (name === 's') run(confirm)
     else if (name === 'n') run(markEmpty)
     else if (name === 'x') run(skip)
@@ -294,6 +344,10 @@ export function AnnotatePanel({ visible, place, filter, onPlace, onFilter, onImp
         <button type="button" className="mg-btn mg-secondary mg-small" title="把上一帧的框复制过来（C）" disabled={!snapshot} onClick={() => void copyPrevious()}><Copy size={14} />复制上一帧</button>
         <button type="button" className="mg-btn mg-secondary mg-small" title="画面里没有要标的目标，作为负样本（N）" disabled={!snapshot} onClick={markEmpty}><SquareDashed size={14} />无目标</button>
         <button type="button" className="mg-btn mg-secondary mg-small" title="不放进数据集，如模糊的画面（X）" disabled={!snapshot} onClick={skip}><Ban size={14} />{snapshot?.status === 'skipped' ? '取消跳过' : '跳过'}</button>
+        <button type="button" className="mg-btn mg-secondary mg-small" disabled={!snapshot || !model || detecting} onClick={() => void labelWithModel()}
+          title={model ? `用模型 ${fileName(model.modelPath)} 标注这一帧，替换已有的标注（A）；模型在「自动标注」页选择` : '先在「自动标注」页选择模型'}>
+          {detecting ? <LoaderCircle size={14} className="spin" /> : <WandSparkles size={14} />}模型标注
+        </button>
         {snapshot?.status === 'suggested' && <button type="button" className="mg-btn mg-primary mg-small" title="模型标的框都对，确认并到下一帧（S）" onClick={confirm}><CheckCheck size={14} />确认</button>}
         <span className={`an-save is-${saveState.kind}`} role="status">
           {saveState.kind === 'saved' ? <Check size={13} /> : saveState.kind === 'failed' ? <TriangleAlert size={13} /> : <LoaderCircle size={13} className="spin" />}
@@ -305,6 +359,7 @@ export function AnnotatePanel({ visible, place, filter, onPlace, onFilter, onImp
         <button type="button" className="mg-text-button" onClick={session.reload}>放弃我的修改并重新加载</button>
       </MessageBanner>}
       {session.loadError && <MessageBanner kind="error">{session.loadError} <button type="button" className="mg-text-button" onClick={session.reload}>重试</button></MessageBanner>}
+      {detectError && <MessageBanner kind="error" onClose={() => setDetectError(null)}>{detectError}</MessageBanner>}
       {index !== null && <BoxCanvas
         ref={canvas} imageUrl={frameImageUrl(video.key, index)} boxes={boxes} suggested={snapshot?.status === 'suggested'}
         classes={classes} selectedId={selectedId}

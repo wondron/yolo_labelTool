@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackConfigWire, WhackStatusWire } from '../../shared/api'
 import {
-  clampTunable, holesForFrame, isWhackActive, isWhackTapping, reasonLabel, slotLabel, statusTitle, toConfigPatch,
-  toHolesBody, toWhackConfigState, toWhackEventDetail, toWhackHolesState, toWhackStats, toWhackStatus,
+  clampTunable, holesForFrame, isWhackActive, isWhackTapping, reasonLabel, resultOf, slotLabel, statusTitle,
+  toConfigPatch, toHolesBody, toWhackConfigState, toWhackEventDetail, toWhackHolesState, toWhackSessions,
+  toWhackStats, toWhackStatus,
 } from './model'
 
 const SESSION = {
   id: 3, started_at: '2026-12-06T10:00:00+08:00', ended_at: null, elapsed_s: 12.5,
-  taps: 40, killed: 9, escaped: 2, uncertain: 1,
+  taps: 40, killed: 9, stolen: 2, escaped: 2, uncertain: 1,
 }
+
+const REGIONS = [{ slot: -2, holes: [0, 3, 4] }, { slot: -3, holes: [1, 4, 5] }, { slot: -4, holes: [2, 5, 6] }]
 
 function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
   return {
@@ -25,13 +28,19 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
     session: SESSION,
     last_session: null,
     slots: [
-      { slot: 0, state: 'hitting', class_name: '老鼠', clicks: 2, confidence: 0.91, last_outcome: null,
-        last_class_name: null, last_clicks: null },
-      { slot: -1, state: 'empty', class_name: null, clicks: 0, confidence: null, last_outcome: 'killed',
-        last_class_name: '白熊', last_clicks: 30 },
+      { slot: 0, holes: [0], state: 'hitting', class_name: '老鼠', clicks: 2, confidence: 0.91, last_outcome: null,
+        last_effect_role: null, last_class_name: null, last_clicks: null },
+      { slot: -3, holes: [1, 4, 5], state: 'beaten', class_name: '狮子', clicks: 14, confidence: 0.88,
+        last_outcome: 'killed', last_effect_role: 'kill_other', last_class_name: '白熊', last_clicks: 30 },
     ],
-    recent: [{ id: 7, session_id: 3, slot: 4, class_name: '鼹鼠', outcome: 'uncertain', reason: 'frame_gap',
-      clicks: 3, effect_class: null, at: '2026-12-06T10:00:11+08:00' }],
+    reward_showing: false,
+    layout: { points: [{ x: 0.32, y: 0.37 }, { x: 0.5, y: 0.37 }], regions: REGIONS },
+    recent: [
+      { id: 7, session_id: 3, slot: 4, class_name: '鼹鼠', outcome: 'uncertain', reason: 'frame_gap', clicks: 3,
+        effect_class: null, effect_role: null, at: '2026-12-06T10:00:11+08:00' },
+      { id: 8, session_id: 3, slot: -2, class_name: '狮子', outcome: 'killed', reason: null, clicks: 12,
+        effect_class: '狮子打掉', effect_role: 'kill_other', at: '2026-12-06T10:00:15+08:00' },
+    ],
     calibration: null,
     store_error: null,
     ...patch,
@@ -42,18 +51,25 @@ const CONFIG: WhackConfigWire = {
   confidence: 0.35, effect_confidence: 0.3, tap_interval_ms: 150, hole_interval_ms: 350, press_ms: 40,
   max_clicks_per_mole: 80, appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
   switch_ms: 800, cooldown_ms: 300, effect_wait_ms: 1500, effect_lead_ms: 600, effect_margin: 0.25,
-  min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4, scene_change_ms: 400,
-  keyframes: 'all', preview_fps: 12, class_roles: { 赚钱: 'kill_self', 被抢: 'kill_other', 龙: 'skip' },
+  reward_wait_ms: 3000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
+  scene_change_ms: 400, keyframes: 'all', preview_fps: 12,
+  class_roles: { 小怪打掉: 'kill_self', 小怪被抢: 'kill_other', 龙: 'skip', 狮子打掉: 'boss_hit', 狮子奖励: 'boss_reward' },
 }
 
 describe('whack status', () => {
   it('maps the pushed status', () => {
     const mapped = toWhackStatus(status())!
     expect(mapped.session?.killed).toBe(9)
+    expect(mapped.session?.stolen).toBe(2)
     expect(mapped.loop?.detectMs).toBe(18.4)
-    expect(mapped.slots.map(slot => slotLabel(slot.slot))).toEqual(['1 号洞', '大怪'])
-    expect(mapped.slots[1].lastOutcome).toBe('killed')
+    expect(mapped.slots.map(slot => slotLabel(slot.slot, mapped.layout?.regions))).toEqual(['1 号洞', '大怪 2·5·6'])
+    expect(mapped.slots[1].holes).toEqual([1, 4, 5])
+    expect(mapped.slots[1].state).toBe('beaten')
+    expect(mapped.slots[1].lastResult).toBe('stolen')
     expect(mapped.recent[0].reason).toBe('frame_gap')
+    expect(mapped.recent.map(entry => entry.result)).toEqual(['uncertain', 'stolen'])
+    expect(mapped.rewardShowing).toBe(false)
+    expect(mapped.layout?.points).toHaveLength(2)
     expect(isWhackTapping(mapped)).toBe(true)
     expect(statusTitle(mapped)).toBe('正在点击')
   })
@@ -71,8 +87,22 @@ describe('whack status', () => {
 
   it('rejects a body that is not the contract', () => {
     expect(toWhackStatus({ ...status(), state: 'running' })).toBeNull()
-    expect(toWhackStatus({ ...status(), slots: [{ slot: -2, state: 'empty', clicks: 0 }] })).toBeNull()
+    expect(toWhackStatus({ ...status(), slots: [{ slot: 0, state: 'gone', clicks: 0 }] })).toBeNull()
     expect(toWhackStatus({ ...status(), session: { id: 1 } })).toBeNull()
+    expect(toWhackStatus({ ...status(), layout: { points: [{ x: 2, y: 0 }], regions: [] } })).toBeNull()
+    expect(toWhackStatus({ ...status(), layout: { points: [], regions: [{ slot: 2, holes: [] }] } })).toBeNull()
+  })
+
+  it('tells 打掉 from 被抢 and names the boss places', () => {
+    expect(resultOf('killed', 'kill_self')).toBe('killed')
+    expect(resultOf('killed', 'kill_other')).toBe('stolen')
+    expect(resultOf('killed', null)).toBe('killed')
+    expect(resultOf('escaped', null)).toBe('escaped')
+    expect(slotLabel(-2)).toBe('大怪 1·4·5')
+    expect(slotLabel(-4, [])).toBe('大怪 3·6·7')
+    expect(slotLabel(-2, [{ slot: -2, holes: [0, 1] }])).toBe('大怪 1·2')
+    expect(slotLabel(-1)).toBe('大怪')
+    expect(slotLabel(9)).toBe('10 号洞')
   })
 
   it('says why a mole is uncertain', () => {
@@ -86,7 +116,8 @@ describe('whack config', () => {
   const state = toWhackConfigState({
     ok: true, config: { ...CONFIG, tap_interval_ms: 200 }, defaults: CONFIG,
     limits: { tap_interval_ms: [30, 5000], confidence: [0.01, 0.99] },
-    classes: [{ id: 0, name: '老鼠', role: 'mole' }, { id: 15, name: '赚钱', role: 'kill_self' }],
+    classes: [{ id: 0, name: '老鼠', role: 'mole' }, { id: 15, name: '小怪打掉', role: 'kill_self' },
+      { id: 19, name: '白熊被抢', role: 'boss_stolen' }],
   })!
 
   it('maps the tunables, their defaults and limits', () => {
@@ -94,12 +125,15 @@ describe('whack config', () => {
     expect(state.defaults.tapIntervalMs).toBe(150)
     expect(state.limits.tapIntervalMs).toEqual([30, 5000])
     expect(state.config.classRoles['龙']).toBe('skip')
+    expect(state.config.classRoles['狮子奖励']).toBe('boss_reward')
+    expect(state.config.rewardWaitMs).toBe(3000)
     expect(state.classes[1].role).toBe('kill_self')
+    expect(state.classes[2].role).toBe('boss_stolen')
   })
 
   it('sends only what changed, in wire names', () => {
-    expect(toConfigPatch({ tapIntervalMs: 120, classRoles: { 龙: 'mole' } })).toEqual({
-      tap_interval_ms: 120, class_roles: { 龙: 'mole' },
+    expect(toConfigPatch({ tapIntervalMs: 120, rewardWaitMs: 2500, classRoles: { 龙: 'mole' } })).toEqual({
+      tap_interval_ms: 120, reward_wait_ms: 2500, class_roles: { 龙: 'mole' },
     })
   })
 
@@ -152,10 +186,21 @@ describe('whack records', () => {
     expect(stats.reasons).toEqual([{ reason: 'stopped', count: 3 }, { reason: 'frame_gap', count: 1 }])
   })
 
+  it('maps the sessions with 打掉 and 被抢 apart', () => {
+    const [row] = toWhackSessions({
+      ok: true,
+      sessions: [{ id: 2, started_at: '2026-12-06T10:00:00+08:00', ended_at: null, duration_s: null, device: null,
+        model: null, frame_width: null, frame_height: null, moles: 9, killed: 6, stolen: 1, escaped: 1, uncertain: 1,
+        clicks: 38 }],
+    })!
+    expect([row.killed, row.stolen, row.escaped]).toEqual([6, 1, 1])
+    expect(toWhackSessions({ ok: true, sessions: [{ ...row, stolen: undefined }] })).toBeNull()
+  })
+
   it('keeps keyframe links on our own API only', () => {
     const event = toWhackEventDetail({
       id: 12, session_id: 3, slot: 2, class_name: '老鼠', vote_share: 0.9, votes: { 鼹鼠: 1, 老鼠: 9 }, frames: 10,
-      outcome: 'killed', reason: null, effect_class: '赚钱', effect_role: 'kill_self', clicks: 3,
+      outcome: 'killed', reason: null, effect_class: '小怪打掉', effect_role: 'kill_self', clicks: 3,
       created_at: '2026-12-06T10:00:11+08:00', confirm_ms: 120, first_click_ms: 150, last_click_ms: 900,
       last_seen_ms: 1000, vanish_ms: 1050, effect_ms: 1300, decided_ms: 1400,
       keyframes: { appear: '/api/whack/keyframes/3/12_appear.jpg', last: 'https://example.com/x.jpg', effect: null },
@@ -165,5 +210,6 @@ describe('whack records', () => {
     expect(event.keyframes).toEqual({ appear: '/api/whack/keyframes/3/12_appear.jpg', last: null, effect: null })
     expect(event.votes[0]).toEqual({ name: '老鼠', frames: 9 })
     expect(event.taps[0].tDown).toBe(1.021)
+    expect(event.result).toBe('killed')
   })
 })

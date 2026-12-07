@@ -6,19 +6,22 @@ from dataclasses import asdict
 
 from fastapi import APIRouter
 
-from app.api.deps import StateDep, VideoKey, WorkspaceDep
+from app.api.deps import FrameIndex, StateDep, VideoKey, WorkspaceDep
 from app.bootstrap.state import ApplicationState
 from app.repositories.workspace import Workspace
 from app.schemas.auto_label import (
     AutoLabelChoicesItem,
     AutoLabelJobItem,
     AutoLabelResponse,
+    DetectFrameRequest,
+    DetectFrameResponse,
     ReadModelRequest,
     ReadModelResponse,
     StartAutoLabelRequest,
     SuggestionsResponse,
 )
 from app.schemas.common import error_statuses
+from app.schemas.frames import BoxItem
 
 router = APIRouter(tags=["auto-label"])
 
@@ -94,6 +97,28 @@ def start_auto_label(state: StateDep, workspace: WorkspaceDep, body: StartAutoLa
 def stop_auto_label(state: StateDep, workspace: WorkspaceDep) -> AutoLabelResponse:
     state.auto_label_worker.cancel(workspace)
     return _response(state, workspace)
+
+
+@router.post(
+    "/api/videos/{key}/frames/{index}/detect",
+    response_model=DetectFrameResponse,
+    summary="Detect the objects in one frame with a model",
+    description=(
+        "用模型检测这一帧，返回找到的框，不写标注文件：页面拿它替换这一帧的标注（成为待确认），再照常保存。"
+        "class_map 里没有对应的类别按同名对上，一个也对不上返回 AUTO_LABEL_EMPTY（422）。"
+        "模型加载后保留几分钟，逐帧使用不必每次等加载；模型文件被重新导出时会重新加载。"
+    ),
+    responses=error_statuses(404, 422, 503),
+)
+def detect_frame(
+    state: StateDep, workspace: WorkspaceDep, key: VideoKey, index: FrameIndex, body: DetectFrameRequest
+) -> DetectFrameResponse:
+    found = state.auto_label.detect_frame(
+        workspace, key, index, model=body.model_path, confidence=body.confidence, class_map=body.class_map
+    )
+    return DetectFrameResponse(
+        model_path=str(found.model_path), device=found.device, boxes=[BoxItem(**asdict(box)) for box in found.boxes]
+    )
 
 
 @router.post(

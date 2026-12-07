@@ -63,7 +63,7 @@ class SessionCase(WhackCase):
             Spawn(0.3, 9, DOG, 999, lifetime=1.2),  # never knocked out: it goes back by itself
             Spawn(0.4, 4, MOLE, 2),
             Spawn(1.6, 7, MOUSE, 3),
-            Spawn(2.0, -1, BEAR, 4),  # a boss, not in a hole
+            Spawn(2.0, -3, BEAR, 4),  # a boss in the middle place (holes 2·5·6)
         ], key=lambda spawn: spawn.at))
         self.fast()
         self.connect(game)
@@ -91,7 +91,8 @@ class SessionCase(WhackCase):
         events = self.client.get("/api/whack/events", params={"session_id": session}).json()["events"]
         self.assertEqual(sum(event["clicks"] for event in events), len(game.taps))  # every tap on record
         boss = next(event for event in events if event["class_name"] == "白熊")
-        self.assertEqual((boss["slot"], boss["outcome"], boss["effect_class"]), (-1, "killed", "赚钱"))
+        self.assertEqual((boss["slot"], boss["outcome"], boss["effect_role"], boss["effect_class"]),
+                         (-3, "killed", "kill_self", "白熊奖励"))
         detail = self.client.get(f"/api/whack/events/{boss['id']}").json()["event"]
         self.assertEqual([tap["n"] for tap in detail["taps"]], [1, 2, 3, 4])
         self.assertTrue(all(tap["ok"] and tap["t_down"] < tap["t_up"] for tap in detail["taps"]))
@@ -101,7 +102,8 @@ class SessionCase(WhackCase):
         self.assertEqual(keyframe.content[:2], b"\xff\xd8")
 
         [row] = self.client.get("/api/whack/sessions").json()["sessions"]
-        self.assertEqual((row["id"], row["killed"], row["escaped"], row["clicks"]), (session, 4, 1, len(game.taps)))
+        self.assertEqual((row["id"], row["killed"], row["stolen"], row["escaped"], row["clicks"]),
+                         (session, 4, 0, 1, len(game.taps)))
         self.assertIsNotNone(row["ended_at"])
 
     def test_only_one_kind_of_effect(self) -> None:
@@ -187,7 +189,14 @@ class ControlCase(WhackCase):
         with self.client.websocket_connect("/api/whack/ws") as socket:
             first = socket.receive_json()
             self.assertEqual(first["state"], "connected")
-            self.assertEqual(len(first["slots"]), len(DEFAULT_HOLES.points) + 1)
+            self.assertEqual(len(first["slots"]), len(DEFAULT_HOLES.points) + len(DEFAULT_HOLES.boss_regions))
+            regions = [slot["holes"] for slot in first["slots"] if slot["slot"] < 0]
+            self.assertEqual(regions, [[0, 3, 4], [1, 4, 5], [2, 5, 6]])
+            self.assertEqual(first["layout"]["regions"], [{"slot": -2, "holes": [0, 3, 4]},
+                                                          {"slot": -3, "holes": [1, 4, 5]},
+                                                          {"slot": -4, "holes": [2, 5, 6]}])
+            self.assertEqual(len(first["layout"]["points"]), len(DEFAULT_HOLES.points))
+            self.assertFalse(first["reward_showing"])
             second = socket.receive_json()  # sent again once something changed
             self.assertEqual(second["state"], "connected")
 
@@ -213,7 +222,7 @@ class SettingsCase(WhackCase):
         changed = self.client.put("/api/whack/config", json={"tap_interval_ms": 200, "confidence": 0.5,
                                                               "class_roles": {"老鼠": "skip"}}).json()
         self.assertEqual((changed["config"]["tap_interval_ms"], changed["config"]["confidence"]), (200, 0.5))
-        self.assertEqual(changed["config"]["class_roles"], {"老鼠": "skip"})
+        self.assertEqual(changed["config"]["class_roles"], {**body["defaults"]["class_roles"], "老鼠": "skip"})
         self.assertFails(self.client.put("/api/whack/config", json={"confidence": 2}), 422, "VALIDATION_ERROR")
         self.assertFails(self.client.put("/api/whack/config", json={"speed": 2}), 422, "VALIDATION_ERROR")
         self.assertFails(self.client.put("/api/whack/config", json={"class_roles": {"老鼠": "eat"}}), 422,
@@ -228,8 +237,10 @@ class SettingsCase(WhackCase):
     def test_classes_with_their_roles(self) -> None:
         self.connect(FakeGame(script=[]))
         classes = {item["name"]: item["role"] for item in self.client.get("/api/whack/config").json()["classes"]}
-        self.assertEqual(classes, {"老鼠": "mole", "鼹鼠": "mole", "小狗": "mole", "白熊": "boss", "龙": "skip",
-                                   "赚钱": "kill_self", "被抢": "kill_other"})
+        self.assertEqual(classes, {"老鼠": "mole", "鼹鼠": "mole", "小狗": "mole", "白熊": "boss", "狮子": "boss",
+                                   "龙": "skip", "小怪打掉": "kill_self", "小怪被抢": "kill_other",
+                                   "狮子打掉": "boss_hit", "狮子奖励": "boss_reward", "白熊打掉": "boss_hit",
+                                   "白熊奖励": "boss_reward", "白熊被抢": "boss_stolen"})
 
     def test_holes(self) -> None:
         holes = self.client.get("/api/whack/holes").json()
@@ -239,11 +250,25 @@ class SettingsCase(WhackCase):
                 "points": [{"x": 0.3, "y": 0.4}, {"x": 0.6, "y": 0.4}]}
         changed = self.client.put("/api/whack/holes", json=mine).json()
         self.assertFalse(changed["is_default"])
-        self.assertEqual(changed["holes"], mine)
+        self.assertEqual(changed["holes"], {**mine, "boss_regions": []})  # two holes: no place for a boss
         self.assertFails(self.client.put("/api/whack/holes", json={**mine, "points": []}), 422, "VALIDATION_ERROR")
         self.assertFails(self.client.put("/api/whack/holes", json={**mine, "points": [{"x": 2, "y": 0}]}), 422,
                          "VALIDATION_ERROR")
         self.assertTrue(self.client.delete("/api/whack/holes").json()["is_default"])
+
+    def test_holes_with_boss_places(self) -> None:
+        saved = DEFAULT_HOLES.to_json()
+        shuffled = {key: value for key, value in saved.items() if key != "boss_regions"}
+        shuffled["points"] = saved["points"][::-1]
+        body = self.client.put("/api/whack/holes", json=shuffled).json()
+        self.assertEqual(body["holes"]["points"], saved["points"])  # numbered left to right, top to bottom
+        self.assertEqual(body["holes"]["boss_regions"], saved["boss_regions"])
+        mine = self.client.put("/api/whack/holes", json={**saved, "boss_regions": [[0, 3, 4], [2, 5, 6]]}).json()
+        self.assertEqual(mine["holes"]["boss_regions"], [[0, 3, 4], [2, 5, 6]])
+        self.assertEqual(self.client.put("/api/whack/holes", json=shuffled).json()["holes"]["boss_regions"],
+                         [[0, 3, 4], [2, 5, 6]])  # kept while the holes stay as many
+        self.assertFails(self.client.put("/api/whack/holes", json={**saved, "boss_regions": [[0, 30]]}), 422,
+                         "VALIDATION_ERROR")
 
     def test_holes_cannot_change_while_tapping(self) -> None:
         self.connect(FakeGame(script=[]))

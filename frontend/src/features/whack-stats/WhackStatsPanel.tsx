@@ -2,9 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { Ban, ChartColumn, Hammer, LoaderCircle, RefreshCw, Shapes } from 'lucide-react'
 import { MessageBanner } from '../../components/MessageBanner'
 import {
-  EFFECT_FILTERS, EFFECT_FILTER_LABELS, OUTCOMES, OUTCOME_LABELS, getWhackEvents, getWhackSessions, getWhackStats,
+  EFFECT_FILTERS, EFFECT_FILTER_LABELS, RESULTS, RESULT_LABELS, getWhackEvents, getWhackSessions, getWhackStats,
   isWhackTapping, percent, reasonLabel, slotLabel, type WhackClassStats, type WhackEffectFilter, type WhackEvent,
-  type WhackOutcome, type WhackSessionRow, type WhackStats,
+  type WhackRegion, type WhackResult, type WhackSessionRow, type WhackStats,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { formatDuration } from '../../shared/lib'
@@ -25,7 +25,7 @@ function sessionLabel(session: WhackSessionRow): string {
   const when = Number.isNaN(started.getTime()) ? session.startedAt
     : started.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
   const length = session.durationS !== null ? ` · ${formatDuration(session.durationS)}` : ' · 进行中'
-  return `第 ${session.id} 次 · ${when}${length} · 打掉 ${session.killed} / ${session.moles} 只`
+  return `第 ${session.id} 次 · ${when}${length} · 打掉 ${session.killed} · 被抢 ${session.stolen} / ${session.moles} 只`
 }
 
 function number(value: number | null, digits = 1): string {
@@ -34,9 +34,8 @@ function number(value: number | null, digits = 1): string {
 }
 
 function eventNote(event: WhackEvent): string {
-  if (event.outcome === 'uncertain') return reasonLabel(event.reason)
-  if (event.outcome === 'killed') return event.effectClass ? `特效：${event.effectClass}` : ''
-  return ''
+  if (event.result === 'uncertain') return reasonLabel(event.reason)
+  return event.effectClass ? `特效：${event.effectClass}` : ''
 }
 
 function ClassRow({ entry, selected, effect, onSelect }: {
@@ -54,7 +53,7 @@ function ClassRow({ entry, selected, effect, onSelect }: {
       <td className="mg-number">
         {entry.samples}
         {entry.samples > 0 && entry.samples < FEW_SAMPLES && <small className="ws-few" title="样本还少，众数可能会变">样本少</small>}
-        {effect === 'all' && entry.killOther > 0 && <small className="ws-effects">赚钱 {entry.killSelf} · 被抢 {entry.killOther}</small>}
+        {effect === 'all' && entry.killOther > 0 && <small className="ws-effects">打掉 {entry.killSelf} · 被抢 {entry.killOther}</small>}
       </td>
       <td className="mg-number">{percent(entry.shareOfSamples)}</td>
       <td className="mg-number">{number(entry.mean)}</td>
@@ -116,7 +115,7 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
   const [stats, setStats] = useState<WhackStats | null>(null)
   const [loading, setLoading] = useState(false)
   const [selected, setSelected] = useState<string | null>(null)
-  const [outcome, setOutcome] = useState<WhackOutcome | null>(null)
+  const [result, setResult] = useState<WhackResult | null>(null)
   const [events, setEvents] = useState<WhackEvent[]>([])
   const [nextBeforeId, setNextBeforeId] = useState<number | null>(null)
   const [eventsLoading, setEventsLoading] = useState(false)
@@ -154,7 +153,7 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
   const loadEvents = useCallback(async (beforeId: number | null, signal?: AbortSignal) => {
     setEventsLoading(true)
     try {
-      const page = await getWhackEvents({ sessionId, className: selected, outcome, beforeId, limit: EVENTS_PAGE }, signal)
+      const page = await getWhackEvents({ sessionId, className: selected, result, beforeId, limit: EVENTS_PAGE }, signal)
       setEvents(current => beforeId === null ? [...page.events] : [...current, ...page.events])
       setNextBeforeId(page.nextBeforeId)
     } catch (error) {
@@ -162,7 +161,7 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
     } finally {
       if (!signal?.aborted) setEventsLoading(false)
     }
-  }, [sessionId, selected, outcome])
+  }, [sessionId, selected, result])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -174,6 +173,7 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
   const uncertain = stats ? stats.classes.reduce((sum, entry) => sum + entry.uncertain, 0) : 0
   const withSamples = stats ? stats.classes.filter(entry => entry.samples > 0).length : 0
   const session = sessions?.find(entry => entry.id === sessionId) ?? null
+  const regions: readonly WhackRegion[] = whack?.layout?.regions ?? []
 
   return (
     <div className="mg-page ws-page">
@@ -215,9 +215,9 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
         <div className={`ws-body${loading && stats ? ' ws-refreshing' : ''}`}>
           <div className="mg-metrics ws-metrics">
             <Metric label="样本" value={stats ? String(stats.totalSamples) : '—'} icon={Hammer}
-              detail={effect === 'all' ? '打掉的地鼠（赚钱和被抢）' : `打掉的地鼠（${EFFECT_FILTER_LABELS[effect]}）`} />
+              detail={effect === 'all' ? '被打掉的（打掉和被抢）' : `被打掉的（${EFFECT_FILTER_LABELS[effect]}）`} />
             <Metric label="判定" value={stats ? String(stats.totalMoles) : '—'} icon={Shapes}
-              detail={session ? `第 ${session.id} 次，共点 ${session.clicks} 下` : '打掉、缩回去和不确定'} />
+              detail={session ? `第 ${session.id} 次，共点 ${session.clicks} 下` : '打掉、被抢、超时和不确定'} />
             <Metric label="不确定" value={stats ? String(uncertain) : '—'} icon={Ban}
               detail={stats && stats.totalMoles > 0 ? `占 ${percent(uncertain / stats.totalMoles)}，不计入统计` : '不计入统计'} />
             <Metric label="类型" value={stats ? String(withSamples) : '—'} icon={ChartColumn} detail="有打掉样本的类型数" />
@@ -227,7 +227,7 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
             <div className="mg-panel-heading">
               <div>
                 <h2>每类地鼠要打几下</h2>
-                <p className="ws-subtitle">只统计打掉的（有击杀特效）；缩回去和不确定的另列，不计入众数。点一行看分布和每一只。</p>
+                <p className="ws-subtitle">只统计被打掉的（打掉和被抢）；超时和不确定的另列，不计入众数。点一行看分布和每一只。</p>
               </div>
             </div>
             {stats && stats.classes.length > 0 ? (
@@ -244,7 +244,7 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
                       <th scope="col" className="mg-number">中位数</th>
                       <th scope="col" className="mg-number">范围</th>
                       <th scope="col">分布</th>
-                      <th scope="col" className="mg-number">缩回去</th>
+                      <th scope="col" className="mg-number">超时</th>
                       <th scope="col" className="mg-number">不确定</th>
                     </tr>
                   </thead>
@@ -260,7 +260,7 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
               <p className="ws-panel-body ws-muted">{stats ? '这个范围里没有记录。' : '正在读取…'}</p>
             )}
             {effect !== 'kill_self' && stats && stats.classes.some(entry => entry.killOther > 0) && (
-              <p className="ws-panel-body ws-note">「被抢」的那只里也有别人的点击，下数可能偏少；只想看自己打掉要几下，选「只算赚钱」。</p>
+              <p className="ws-panel-body ws-note">「被抢」的那只里也有别人的点击，下数可能偏少；只想看自己打掉要几下，选「只算打掉」。</p>
             )}
           </section>
 
@@ -272,11 +272,11 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
                 <div className="mg-panel-heading">
                   <div><h2>{selected ? `${selected}：每一只` : '每一只地鼠'}</h2></div>
                   <div className="segmented ws-outcome" role="group" aria-label="按结果筛选">
-                    <button type="button" className={outcome === null ? 'selected' : undefined} aria-pressed={outcome === null}
-                      onClick={() => setOutcome(null)}>全部</button>
-                    {OUTCOMES.map(option => (
-                      <button key={option} type="button" className={outcome === option ? 'selected' : undefined}
-                        aria-pressed={outcome === option} onClick={() => setOutcome(option)}>{OUTCOME_LABELS[option]}</button>
+                    <button type="button" className={result === null ? 'selected' : undefined} aria-pressed={result === null}
+                      onClick={() => setResult(null)}>全部</button>
+                    {RESULTS.map(option => (
+                      <button key={option} type="button" className={result === option ? 'selected' : undefined}
+                        aria-pressed={result === option} onClick={() => setResult(option)}>{RESULT_LABELS[option]}</button>
                     ))}
                   </div>
                 </div>
@@ -295,9 +295,9 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
                             onKeyDown={key => { if (key.key === 'Enter') setOpened(event.id) }}>
                             <td className="ws-nowrap">{new Date(event.createdAt).toLocaleTimeString('zh-CN', { hour12: false })}</td>
                             <td className="mg-number">{event.sessionId}</td>
-                            <td className="ws-nowrap">{slotLabel(event.slot)}</td>
+                            <td className="ws-nowrap">{slotLabel(event.slot, regions)}</td>
                             <td>{event.className ?? '未知'}</td>
-                            <td className={`ws-nowrap ws-outcome-${event.outcome}`}>{OUTCOME_LABELS[event.outcome]}</td>
+                            <td className={`ws-nowrap ws-result-${event.result}`}>{RESULT_LABELS[event.result]}</td>
                             <td className="mg-number">{event.clicks}</td>
                             <td className="ws-muted">{eventNote(event)}</td>
                           </tr>
@@ -319,7 +319,7 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
 
             <aside className="mg-panel mg-aside ws-reasons">
               <h2>为什么不确定</h2>
-              <p>这些地鼠判断不了是打掉还是缩回去，不计入统计。</p>
+              <p>这些判断不了是打掉、被抢还是超时，不计入统计。</p>
               {stats && stats.reasons.length > 0 ? (
                 <ul>
                   {stats.reasons.map(entry => (
@@ -334,7 +334,7 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
         </div>
       )}
 
-      {opened !== null && <EventDialog id={opened} onClose={() => setOpened(null)} />}
+      {opened !== null && <EventDialog id={opened} regions={regions} onClose={() => setOpened(null)} />}
     </div>
   )
 }

@@ -19,17 +19,25 @@ logger = logging.getLogger("whack")
 
 KeyframeMode = Literal["all", "uncertain", "none"]
 
+BOSSES = ("白熊", "龙龟", "狮子", "牛魔王", "火焰鸟", "腾蛇")
+
+# A boss's own classes are named after it: 「狮子打掉」 is the lion knocked down, 「狮子奖励」 its reward,
+# 「白熊被抢」 the white bear killed by somebody else. The tracker finds a class's boss by these endings.
+BOSS_SUFFIXES: dict[ClassRole, str] = {
+    ClassRole.BOSS_HIT: "打掉",
+    ClassRole.BOSS_REWARD: "奖励",
+    ClassRole.BOSS_STOLEN: "被抢",
+}
+
 # What each class does, by name: names survive retraining, ids may not. Unlisted classes are moles.
 DEFAULT_ROLES: dict[str, ClassRole] = {
-    "赚钱": ClassRole.KILL_SELF,
-    "被抢": ClassRole.KILL_OTHER,
+    "小怪打掉": ClassRole.KILL_SELF,
+    "小怪被抢": ClassRole.KILL_OTHER,
     "龙": ClassRole.SKIP,  # the full-screen dragon: never labelled, cannot be hit
-    "白熊": ClassRole.BOSS,
-    "龙龟": ClassRole.BOSS,
-    "狮子": ClassRole.BOSS,
-    "牛魔王": ClassRole.BOSS,
-    "火焰鸟": ClassRole.BOSS,
-    "腾蛇": ClassRole.BOSS,
+    **{boss: ClassRole.BOSS for boss in BOSSES},
+    **{boss + BOSS_SUFFIXES[ClassRole.BOSS_HIT]: ClassRole.BOSS_HIT for boss in BOSSES},
+    **{boss + BOSS_SUFFIXES[ClassRole.BOSS_REWARD]: ClassRole.BOSS_REWARD for boss in BOSSES},
+    "白熊被抢": ClassRole.BOSS_STOLEN,  # only the white bear shows who stole it
 }
 
 # (lowest, highest) of every number; the API and the JSON file are checked against the same table
@@ -50,6 +58,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "effect_wait_ms": (100, 10000),
     "effect_lead_ms": (0, 5000),
     "effect_margin": (0.0, 2.0),
+    "reward_wait_ms": (500, 30000),
     "min_vote_share": (0.0, 1.0),
     "max_frame_gap_ms": (50, 10000),
     "stale_frame_ms": (30, 5000),
@@ -78,11 +87,14 @@ class WhackConfig:
     switch_frames: int = 6
     switch_ms: int = 800
     cooldown_ms: int = 300  # after an outcome, the hole ignores what it shows for this long
-    # Kill evidence: an effect inside the mole's last box (widened by effect_margin of its size), first
-    # seen between effect_lead_ms before the mole was last seen and effect_wait_ms after it vanished
+    # Kill evidence of a small mole: its effect inside its last box (widened by effect_margin of its size),
+    # first seen between effect_lead_ms before the mole was last seen and effect_wait_ms after it vanished
     effect_wait_ms: int = 1500
     effect_lead_ms: int = 600
     effect_margin: float = 0.25
+    # A boss knocked down whose reward has not come this long after the last sign of it (itself, or its
+    # 「X打掉」 floating away) was stolen; one gone without being knocked down timed out after as long
+    reward_wait_ms: int = 3000
     min_vote_share: float = 0.5  # the voted type must have at least this share of the frames
     max_frame_gap_ms: int = 500  # frames further apart than this: what happened in between is unknown
     stale_frame_ms: int = 300  # no taps on a frame older than this
@@ -108,6 +120,12 @@ def _number_ok(name: str, value: Any) -> bool:
             and low <= value <= high)
 
 
+def with_default_roles(roles: dict[str, ClassRole]) -> dict[str, ClassRole]:
+    """The roles given, and the default role of every class they do not name (a class the model gained
+    after the roles were saved)."""
+    return {**DEFAULT_ROLES, **roles}
+
+
 def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
     """A config from a parsed JSON object; values that are missing or out of range keep base's."""
     base = base or WhackConfig()
@@ -126,7 +144,7 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
                         roles[str(name)] = ClassRole(role)
                     except ValueError:
                         logger.warning("ignoring unknown role %r of class %r", role, name)
-                changes["class_roles"] = roles
+                changes["class_roles"] = with_default_roles(roles)
         elif item.name == "keyframes":
             if value in ("all", "uncertain", "none"):
                 changes["keyframes"] = value
@@ -145,12 +163,42 @@ class Hole:
     y: float
 
 
+BossRegions = tuple[tuple[int, ...], ...]
+
+# Where a boss can stand on the 3-4-3 board, as the holes it covers (from 0; holes 1·4·5, 2·5·6 and 3·6·7
+# on the page): left, middle, right. The middle one shares a hole with each side, so a boss there stands
+# alone; one on the left and one on the right can stand at the same time.
+DEFAULT_BOSS_REGIONS: BossRegions = ((0, 3, 4), (1, 4, 5), (2, 5, 6))
+MAX_BOSS_REGIONS = 8
+
+
+def default_boss_regions(holes: int) -> BossRegions:
+    """The boss regions of a board of this many holes: the 3-4-3 ones for ten holes, else none (every boss
+    then goes to one boss slot)."""
+    return DEFAULT_BOSS_REGIONS if holes == len(DEFAULT_HOLE_POINTS) else ()
+
+
+def boss_regions_problem(regions: Any, holes: int) -> str | None:
+    """Why these boss regions do not fit a board of this many holes; None when they do."""
+    if not isinstance(regions, (list, tuple)) or len(regions) > MAX_BOSS_REGIONS:
+        return f"大怪位置最多 {MAX_BOSS_REGIONS} 个"
+    for region in regions:
+        if not isinstance(region, (list, tuple)) or not region:
+            return "每个大怪位置要列出它占的洞"
+        if not all(isinstance(hole, int) and not isinstance(hole, bool) and 0 <= hole < holes for hole in region):
+            return f"大怪位置里的洞号要在 0–{holes - 1} 之间"
+        if len(set(region)) != len(region):
+            return "一个大怪位置里的洞号重复了"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class Holes:
     frame_width: int  # the frame they were calibrated on; another shape of screen needs a new calibration
     frame_height: int
     radius: float  # in frame heights: a mole belongs to the nearest hole within this distance
     points: tuple[Hole, ...]
+    boss_regions: BossRegions = ()  # the holes each place a boss can stand in covers
 
     def aspect_matches(self, width: int, height: int, tolerance: float = 0.03) -> bool:
         if width <= 0 or height <= 0:
@@ -162,6 +210,7 @@ class Holes:
         return {
             "frame_width": self.frame_width, "frame_height": self.frame_height, "radius": self.radius,
             "points": [{"x": p.x, "y": p.y} for p in self.points],
+            "boss_regions": [list(region) for region in self.boss_regions],
         }
 
 
@@ -175,18 +224,24 @@ def holes_from_json(data: Any) -> Holes | None:
         return None
     if not all(0 <= p.x <= 1 and 0 <= p.y <= 1 for p in points):
         return None
-    return holes
+    regions = data.get("boss_regions") if isinstance(data, dict) else None
+    if regions is None:  # written before there were boss regions
+        return replace(holes, boss_regions=default_boss_regions(len(points)))
+    problem = boss_regions_problem(regions, len(points))
+    if problem is not None:
+        logger.warning("ignoring the boss regions of the holes: %s", problem)
+        return replace(holes, boss_regions=default_boss_regions(len(points)))
+    return replace(holes, boss_regions=tuple(tuple(region) for region in regions))
 
 
 # The game as recorded in the training videos (2340 × 1080 phone, 3-4-3 holes); calibrate for other screens
-DEFAULT_HOLES = Holes(
-    frame_width=1280, frame_height=592, radius=0.09,
-    points=(
-        Hole(0.3203, 0.3699), Hole(0.5023, 0.3666), Hole(0.6859, 0.3666),
-        Hole(0.2445, 0.5574), Hole(0.4141, 0.5557), Hole(0.5914, 0.5557), Hole(0.7617, 0.5557),
-        Hole(0.2891, 0.7466), Hole(0.5023, 0.7416), Hole(0.7133, 0.7449),
-    ),
+DEFAULT_HOLE_POINTS = (
+    Hole(0.3203, 0.3699), Hole(0.5023, 0.3666), Hole(0.6859, 0.3666),
+    Hole(0.2445, 0.5574), Hole(0.4141, 0.5557), Hole(0.5914, 0.5557), Hole(0.7617, 0.5557),
+    Hole(0.2891, 0.7466), Hole(0.5023, 0.7416), Hole(0.7133, 0.7449),
 )
+DEFAULT_HOLES = Holes(frame_width=1280, frame_height=592, radius=0.09, points=DEFAULT_HOLE_POINTS,
+                      boss_regions=DEFAULT_BOSS_REGIONS)
 
 
 class ConfigFiles:

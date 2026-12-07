@@ -7,7 +7,9 @@ discards it, and only then is the frame annotated. Frames a person has decided a
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable, Mapping
+import threading
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -22,6 +24,10 @@ from app.repositories.videos import VideosRepository, frame_name
 from app.repositories.workspace import Workspace
 
 logger = logging.getLogger("auto_label")
+
+# The model that labels single frames stays loaded this long after its last use: going on to the
+# next frame must not wait seconds for it again, but a page left alone should not keep GPU memory
+_KEEP_LOADED_SECONDS = 180.0
 
 
 @dataclass(slots=True, eq=False)
@@ -48,6 +54,88 @@ class AutoLabelJob:
     @property
     def video_keys(self) -> list[str]:
         return list(dict.fromkeys(key for key, _ in self.frames))
+
+
+@dataclass(frozen=True, slots=True)
+class FrameDetection:
+    """What a model found in one frame; nothing written yet."""
+
+    model_path: Path
+    device: str
+    boxes: list[Box]
+
+
+def _same_name(a: str, b: str) -> bool:
+    return a.strip().casefold() == b.strip().casefold()
+
+
+def frame_classes(model_names: Mapping[int, str], chosen: Mapping[str, int], classes: Sequence[str]) -> dict[int, int]:
+    """The model's class number -> class id here, as the 自动标注 page offers it: what was chosen there,
+    and for every class nothing was chosen for, the model's class of the same name."""
+    names = list(dict.fromkeys(model_names.values()))
+    by_name = {name: class_id for name, class_id in chosen.items() if name in names and class_id < len(classes)}
+    served = set(by_name.values())
+    for class_id, class_name in enumerate(classes):
+        if class_id in served:
+            continue
+        same = next((name for name in names if name not in by_name and _same_name(name, class_name)), None)
+        if same is not None:
+            by_name[same] = class_id
+    return {number: by_name[name] for number, name in model_names.items() if name in by_name}
+
+
+class LoadedModel:
+    """The model that labels single frames on request: loaded on first use, again when the file changes,
+    and let go after a while unused."""
+
+    def __init__(self, settings: AutoLabelSettings, *, keep_seconds: float = _KEEP_LOADED_SECONDS) -> None:
+        self._settings = settings
+        self._keep_seconds = keep_seconds
+        self._lock = threading.Lock()  # one frame at a time: a detector is not for several threads
+        self._detector: OnnxDetector | None = None
+        self._file: tuple[Path, int, int] | None = None  # path, modification time, size
+        self._uses = 0
+        self._timer: threading.Timer | None = None
+
+    @contextmanager
+    def use(self, path: Path) -> Iterator[OnnxDetector]:
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            try:
+                yield self._load(path)
+            finally:
+                self._uses += 1
+                self._timer = threading.Timer(self._keep_seconds, self._release, args=(self._uses,))
+                self._timer.daemon = True
+                self._timer.start()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = None
+            self._detector = self._file = None
+
+    def _load(self, path: Path) -> OnnxDetector:
+        try:
+            stat = path.stat()
+        except OSError as exc:  # gone since find_model() saw it
+            raise errors.model_not_found(f"没有这个模型文件：{path}") from exc
+        file = (path, stat.st_mtime_ns, stat.st_size)
+        if self._detector is None or self._file != file:
+            # Exported anew over the same path, or another one: the old one's GPU memory goes first
+            self._detector = self._file = None
+            self._detector = OnnxDetector(path, use_gpu=self._settings.use_gpu, device_id=self._settings.device_id)
+            self._file = file
+        return self._detector
+
+    def _release(self, uses: int) -> None:
+        with self._lock:
+            if self._uses == uses and self._detector is not None:  # not used since this timer was set
+                logger.info("letting go of %s, unused for %gs", self._file[0] if self._file else "?", self._keep_seconds)
+                self._detector = self._file = None
+                self._timer = None
 
 
 def find_model(text: str) -> Path:
@@ -82,6 +170,11 @@ class AutoLabelUseCase:
         self._classes = classes
         self._remembered = remembered
         self._settings = settings
+        self._frame_model = LoadedModel(settings)
+
+    def close(self) -> None:
+        """Let go of the model kept for single frames."""
+        self._frame_model.close()
 
     def choices(self, workspace: Workspace) -> AutoLabelChoices:
         """What was chosen last time in this save directory, else the configured defaults."""
@@ -158,6 +251,30 @@ class AutoLabelUseCase:
             if max(classes.values()) >= len(self._classes.list(workspace)):
                 raise errors.class_not_found("有类别在标注过程中被删除，已停止；请重新选择对应关系再开始")
             return len(boxes) if self._labels.suggest(workspace, key, name, boxes) else 0
+
+    # -- one frame, on request ------------------------------------------------------------
+
+    def detect_frame(
+        self, workspace: Workspace, key: str, index: int, *, model: str, confidence: float, class_map: Mapping[str, int]
+    ) -> FrameDetection:
+        """What the model finds in one frame. Writes nothing: the page puts it in place of the frame's
+        annotation, so that undo brings the old one back and a save still checks the version."""
+        path = find_model(model)
+        with workspace.lock:  # the video may be getting deleted
+            self._videos.image_path(workspace, key, index)  # FRAME_NOT_FOUND
+            image = self._videos.read_image(workspace, key, index)
+            class_names = self._classes.list(workspace)
+        if image is None:
+            raise errors.frame_not_found("这一帧的图片读不出来，可能已被删除或损坏")
+        with self._frame_model.use(path) as detector:
+            classes = frame_classes(detector.names, class_map, class_names)
+            if not classes:
+                raise errors.auto_label_empty(
+                    "模型的类别和这里的类别对不上（没有同名的）：请在「自动标注」页选好类别对应，用它标过一次后这里就按它标"
+                )
+            found = detector.detect(image, confidence, classes)
+            device = detector.device
+        return FrameDetection(path, device, [Box(**asdict(detection)) for detection in found])
 
     # -- all suggestions of a video -------------------------------------------------------
 

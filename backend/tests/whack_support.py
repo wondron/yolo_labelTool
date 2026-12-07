@@ -1,9 +1,10 @@
 """A whack-a-mole game in memory, for the engine and the API: it streams frames and reacts to taps.
 
 FakeGame is a Controller: moles come up in holes as scripted, a tap inside a mole takes one of its hits,
-a mole without hits left goes down and a kill effect (赚钱) shows where it was a moment later; a mole
-that is not knocked out goes back after its lifetime. GameDetector plays the model: it answers, for a
-frame, what the game showed in it (the frame number is written into its first pixels).
+a mole without hits left goes down and its kill effect (小怪打掉) shows where it was a moment later; a
+boss knocked down shows its 「X打掉」 where it stood, then its reward (「X奖励」) big in the middle; an
+animal that is not knocked out goes back after its lifetime. GameDetector plays the model: it answers,
+for a frame, what the game showed in it (the frame number is written into its first pixels).
 """
 
 from __future__ import annotations
@@ -18,9 +19,22 @@ from app.clients.controller import Controller, ControllerError, Frame, FrameSlot
 from app.clients.detector import Detection
 from app.services.whack.config import DEFAULT_HOLES, Holes
 
-NAMES = {0: "老鼠", 1: "鼹鼠", 2: "小狗", 8: "白熊", 14: "龙", 15: "赚钱", 16: "被抢"}
-MOUSE, MOLE, DOG, BEAR, DRAGON, MONEY, ROBBED = 0, 1, 2, 8, 14, 15, 16
+# As in the real model
+NAMES = {0: "老鼠", 1: "鼹鼠", 2: "小狗", 8: "白熊", 10: "狮子", 14: "龙", 15: "小怪打掉", 16: "小怪被抢",
+         17: "狮子打掉", 18: "狮子奖励", 19: "白熊被抢", 20: "白熊奖励", 29: "白熊打掉"}
+MOUSE, MOLE, DOG, BEAR, LION, DRAGON = 0, 1, 2, 8, 10, 14
+KNOCKED, STOLEN = 15, 16  # a small mole's kill effects: ours, somebody else's
+LION_HIT, LION_REWARD, BEAR_STOLEN, BEAR_REWARD, BEAR_HIT = 17, 18, 19, 20, 29
+BOSS_EFFECTS = {LION: (LION_HIT, LION_REWARD), BEAR: (BEAR_HIT, BEAR_REWARD)}
 FRAME = (1280, 592)
+
+# A boss standing in each place of DEFAULT_HOLES (left: holes 1·4·5, middle: 2·5·6, right: 3·6·7), by slot
+BOSS_BOXES = {
+    -2: (0.22, 0.22, 0.44, 0.58),
+    -3: (0.39, 0.22, 0.61, 0.58),
+    -4: (0.57, 0.22, 0.79, 0.58),
+}
+REWARD_BOX = (0.25, 0.30, 0.75, 0.95)  # big, in the middle, wherever the boss stood
 
 
 def mole_box(holes: Holes, hole: int, *, width: float = 0.1, height: float = 0.28) -> tuple[float, float, float, float]:
@@ -41,7 +55,7 @@ def detection(class_id: int, box: tuple[float, float, float, float], confidence:
 @dataclass(frozen=True, slots=True)
 class Spawn:
     at: float  # seconds after the game started
-    hole: int  # -1: a boss in the middle of the screen
+    hole: int  # a boss: its place (-2 left, -3 middle, -4 right; -1 middle too)
     class_id: int
     hits: int
     lifetime: float = 4.0
@@ -78,6 +92,9 @@ class FakeGame(Controller):
     fps: float = 30.0
     effect_delay: float = 0.3
     effect_length: float = 0.5
+    hit_length: float = 0.5  # a boss's 「X打掉」 where it stood
+    reward_delay: float = 0.3  # then nothing for this long
+    reward_length: float = 0.8
     taps: list[tuple[float, float]] = field(default_factory=list)
     kills: list[Kill] = field(default_factory=list)
     escapes: list[Kill] = field(default_factory=list)
@@ -123,7 +140,7 @@ class FakeGame(Controller):
 
     def _box(self, spawn: Spawn) -> tuple[float, float, float, float]:
         if spawn.hole < 0:
-            return (0.38, 0.25, 0.62, 0.72)
+            return BOSS_BOXES.get(spawn.hole, BOSS_BOXES[-3])
         return mole_box(self.holes, spawn.hole)
 
     def _run(self) -> None:
@@ -167,8 +184,15 @@ class FakeGame(Controller):
                     if animal.hits <= 0:
                         self._animals.remove(animal)
                         self.kills.append(Kill(animal.spawn.class_id, animal.taps))
-                        self._effects.append(_Effect(MONEY, effect_box(animal.box), now + self.effect_delay,
-                                                     now + self.effect_delay + self.effect_length))
+                        boss = BOSS_EFFECTS.get(animal.spawn.class_id)
+                        if boss is None:
+                            self._effects.append(_Effect(KNOCKED, effect_box(animal.box), now + self.effect_delay,
+                                                         now + self.effect_delay + self.effect_length))
+                        else:
+                            hit, reward = boss
+                            at = now + self.hit_length + self.reward_delay
+                            self._effects.append(_Effect(hit, animal.box, now, now + self.hit_length))
+                            self._effects.append(_Effect(reward, REWARD_BOX, at, at + self.reward_length))
                     break
         if press_s > 0:
             (abort or self._stop).wait(press_s)

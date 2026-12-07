@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config.constant import CONFIDENCE_MAX, CONFIDENCE_MIN
 from app.core.enums import AutoLabelStatus
+from app.schemas.frames import BoxItem
 
 ModelPath = Annotated[str, Field(min_length=1, max_length=1000, description="本机上 ONNX 模型文件的完整路径")]
 ClassMap = Annotated[
@@ -56,6 +57,24 @@ class StartAutoLabelRequest(BaseModel):
     confidence: float = Field(..., ge=CONFIDENCE_MIN, le=CONFIDENCE_MAX, description="低于这个置信度的框不要")
     video_keys: list[Annotated[str, Field(max_length=100)]] = Field(..., min_length=1)
     class_map: ClassMap = Field(..., min_length=1)
+
+
+class DetectFrameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model_path: ModelPath
+    confidence: float = Field(..., ge=CONFIDENCE_MIN, le=CONFIDENCE_MAX, description="低于这个置信度的框不要")
+    class_map: dict[str, Annotated[int, Field(ge=0)]] = Field(
+        default_factory=dict,
+        description="模型里的类别名 → 标成哪个类别（编号），一般是自动标注上次用的；没对应上的类别按同名对上",
+    )
+
+
+class DetectFrameResponse(BaseModel):
+    ok: bool = True
+    model_path: str
+    device: str = Field(..., description="GPU 或 CPU")
+    boxes: list[BoxItem] = Field(..., description="找到的框，带置信度；可能为空")
 
 
 class SuggestionsResponse(BaseModel):

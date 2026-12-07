@@ -1,5 +1,6 @@
 import type {
-  AnnotationResponseWire, BoxWire, FrameItemWire, FrameListResponseWire, FrameStatusWire, SaveAnnotationRequestWire,
+  AnnotationResponseWire, BoxWire, DetectFrameRequestWire, DetectFrameResponseWire, FrameItemWire, FrameListResponseWire,
+  FrameStatusWire, SaveAnnotationRequestWire,
 } from '../../shared/api'
 import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../shared/lib'
 
@@ -33,6 +34,23 @@ export interface Annotation {
   status: FrameStatus
   /** Sent back when saving: the backend refuses to overwrite a newer version. */
   version: string
+  boxes: Box[]
+}
+
+/** The model a frame is labelled with on request, as auto-labelling last used it. */
+export interface DetectModel {
+  modelPath: string
+  confidence: number
+  /** The model's class name → class id; classes without an entry get the model's class of the same name. */
+  classMap: ReadonlyMap<string, number>
+}
+
+/** What a model found in one frame; not saved. */
+export interface FrameDetection {
+  modelPath: string
+  /** GPU or CPU. */
+  device: string
+  /** Each with the model's confidence. */
   boxes: Box[]
 }
 
@@ -78,6 +96,19 @@ export function toAnnotation(value: unknown): Annotation | null {
   // Saving replaces every box, so one that cannot be read must not be dropped silently
   if (boxes.some(box => box === null)) return null
   return { status, version, boxes: boxes as Box[] }
+}
+
+export function toDetectRequest({ modelPath, confidence, classMap }: DetectModel): DetectFrameRequestWire {
+  return { model_path: modelPath, confidence, class_map: Object.fromEntries(classMap) }
+}
+
+export function toFrameDetection(value: unknown): FrameDetection | null {
+  const body = untrusted<DetectFrameResponseWire>(value)
+  const modelPath = asText(body?.model_path)
+  if (!body || !modelPath || !Array.isArray(body.boxes)) return null
+  const boxes = body.boxes.map(toBox)
+  if (boxes.some(box => box === null)) return null
+  return { modelPath, device: asText(body.device) ?? '', boxes: boxes as Box[] }
 }
 
 export function toSaveRequest(version: string, status: FrameStatus, boxes: readonly Box[]): SaveAnnotationRequestWire {

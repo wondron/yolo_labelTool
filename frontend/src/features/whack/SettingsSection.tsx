@@ -28,7 +28,7 @@ const GROUPS: readonly { title: string; open?: boolean; fields: readonly Field[]
   {
     title: '检测', fields: [
       { key: 'confidence', label: '地鼠的置信度下限' },
-      { key: 'effectConfidence', label: '击杀特效的置信度下限', hint: '「赚钱」「被抢」这类小字' },
+      { key: 'effectConfidence', label: '特效的置信度下限', hint: '「小怪打掉」「狮子奖励」这类' },
     ],
   },
   {
@@ -41,13 +41,20 @@ const GROUPS: readonly { title: string; open?: boolean; fields: readonly Field[]
     ],
   },
   {
-    title: '打掉还是缩回去', fields: [
-      { key: 'effectWaitMs', label: '消失后最多等击杀特效', unit: 'ms', hint: '等满也没有特效就是缩回去了' },
+    title: '小怪：打掉、被抢还是超时', fields: [
+      { key: 'effectWaitMs', label: '消失后最多等特效', unit: 'ms',
+        hint: '「小怪打掉」算打掉，「小怪被抢」算被抢；等满都没有，或洞里换成别的动物，就是超时' },
       { key: 'effectLeadMs', label: '特效最多可以早于消失', unit: 'ms' },
       { key: 'effectMargin', label: '特效位置的容差', hint: '把地鼠最后的框向外扩大这么多倍再看特效在不在里面' },
       { key: 'minVoteShare', label: '类型投票的最低占比', hint: '出现期间所有帧投票，票数不够的记为不确定' },
       { key: 'switchFrames', label: '换成另一种动物：连续', unit: '帧' },
       { key: 'switchMs', label: '换成另一种动物：至少', unit: 'ms' },
+    ],
+  },
+  {
+    title: '大怪', fields: [
+      { key: 'rewardWaitMs', label: '打倒后最多等奖励', unit: 'ms',
+        hint: '出现「X打掉」就不再点；等到「X奖励」算打掉，等满没有算被抢。白熊只认「白熊被抢」，两样都没有记为不确定' },
     ],
   },
   {
@@ -195,7 +202,7 @@ export function SettingsSection({ onBanner }: { onBanner: ShowBanner }) {
                   onChange={event => setKeyframes(event.target.value as WhackKeyframeMode)}>
                   {KEYFRAME_MODES.map(mode => <option key={mode} value={mode}>{KEYFRAME_MODE_LABELS[mode]}</option>)}
                 </select>
-                <small className="wk-setting-hint">出现、最后一帧和击杀特效三张，存在数据目录 keyframes 下</small>
+                <small className="wk-setting-hint">出现、最后一帧和特效三张，存在数据目录 keyframes 下</small>
               </label>
             )}
           </details>
@@ -222,7 +229,10 @@ export function SettingsSection({ onBanner }: { onBanner: ShowBanner }) {
               })}
             </ul>
           )}
-          <p className="wk-hint">「击杀特效」类出现在地鼠框里就算打掉；「不能点」的会占着洞但不点；没列出的类别当地鼠。</p>
+          <p className="wk-hint">
+            {'小怪的特效出现在它的框里才算它的；大怪的「X打掉」「X奖励」「X被抢」按名字归到同名的大怪，奖励出现时屏幕点不了，暂停点击。'
+              + '「不能点」的占着洞但不点；没列出的类别当小怪。'}
+          </p>
         </details>
 
         <div className="wk-buttons">

@@ -29,9 +29,10 @@
 .ws-row { cursor: pointer; }
 .ws-row:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
 .ws-row-selected, .ws-row-selected:hover { background: #eef4ff; }
-.ws-outcome-killed { color: #2f7d4a; font-weight: 600; }
-.ws-outcome-escaped { color: #5f6d80; }
-.ws-outcome-uncertain { color: #8a5f2c; }
+.ws-result-killed { color: #2f7d4a; font-weight: 600; }
+.ws-result-stolen { color: #c2410c; font-weight: 600; }
+.ws-result-escaped { color: #5f6d80; }
+.ws-result-uncertain { color: #8a5f2c; }
 .ws-more { display: flex; justify-content: center; padding: 10px 0 14px; }
 
 .ws-split { display: grid; grid-template-columns: minmax(0, 1fr) 280px; align-items: start; gap: 14px; }

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { FakeBackend } from './fake-backend'
+import { FakeBackend, MODEL_PATH } from './fake-backend'
 
 let backend: FakeBackend
 
@@ -161,6 +161,49 @@ test('模型标错了：N 直接改成无目标，X 跳过时不留下没确认�
   expect(backend.frame('kitchen', 0)).toMatchObject({ status: 'done', boxes: [] })
   expect(backend.frame('kitchen', 1)).toMatchObject({ status: 'skipped', boxes: [] })
   await expect(page.getByText('已标注 1 · 待确认 1 · 跳过 1 · 共 5 帧')).toBeVisible()
+})
+
+test('模型标注这一帧：替换已有的标注，成为待确认；撤销恢复原来的', async ({ page }) => {
+  backend.detected = [{ class_id: 1, x1: 0.5, y1: 0.5, x2: 0.75, y2: 0.75, confidence: 0.9 }]
+  await page.goto('/')
+  await settled(page, 0)
+  await drag(page, [0.1, 0.1], [0.3, 0.3])
+  await settled(page, 0)
+  expect(backend.frame('kitchen', 0).status).toBe('done')
+
+  await page.keyboard.press('a')
+  await expect.poll(() => backend.frame('kitchen', 0).status).toBe('suggested')
+  expect(backend.frame('kitchen', 0).boxes).toEqual(backend.detected)
+  expect(backend.detectRequests).toEqual([{ model_path: MODEL_PATH, confidence: 0.25, class_map: {} }])
+  await expect(page.locator('rect.is-suggested')).toHaveCount(1)
+  await expect(page.locator('.an-label')).toHaveText('锅铲 90%')
+  await expect(page.locator('.an-notice')).toContainText('模型标出 1 个框，替换了原来的标注')
+
+  await page.keyboard.press('Control+z')
+  await expect.poll(() => backend.frame('kitchen', 0).status).toBe('done')
+  expect(backend.frame('kitchen', 0).boxes).toHaveLength(1)
+  expect(backend.frame('kitchen', 0).boxes[0].class_id).toBe(0)
+
+  // Nothing found: the frame is left unannotated
+  backend.detected = []
+  await page.getByRole('button', { name: '模型标注' }).click()
+  await expect.poll(() => backend.frame('kitchen', 0)).toMatchObject({ status: 'pending', boxes: [] })
+  await expect(page.locator('.an-notice')).toContainText('模型没有找到目标，已清空这一帧的标注')
+})
+
+test('模型标注这一帧失败时说明原因，标注不变', async ({ page }) => {
+  backend.detectFailure = { status: 404, code: 'MODEL_NOT_FOUND', detail: `没有这个模型文件：${MODEL_PATH}` }
+  await page.goto('/')
+  await settled(page, 0)
+  await page.keyboard.press('a')
+  await expect(page.getByRole('alert')).toContainText(`没有这个模型文件：${MODEL_PATH}`)
+  expect(backend.detectRequests).toHaveLength(1)
+  expect(backend.frame('kitchen', 0).status).toBe('pending')
+  await expect(page.locator('.an-save')).toHaveText('已保存')
+  // Gone once another frame is opened
+  await page.keyboard.press('w')
+  await settled(page, 1)
+  await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
 test('正在看的帧被模型标出来时自动显示；人正在改的不受影响', async ({ page }) => {

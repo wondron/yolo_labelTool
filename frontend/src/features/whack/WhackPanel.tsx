@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Ban, Crosshair, Hammer, Undo2 } from 'lucide-react'
+import { Ban, Crosshair, Hammer, Hourglass, Swords } from 'lucide-react'
 import { MessageBanner } from '../../components/MessageBanner'
 import {
   connectWhack, disconnectWhack, estopWhack, isWhackTapping, startWhack, stopWhack, type WhackSession,
@@ -22,14 +22,16 @@ export type ShowBanner = (banner: { kind: 'error' | 'success'; text: string } | 
 function SessionMetrics({ session, last }: { session: WhackSession | null; last: WhackSession | null }) {
   const shown = session ?? last
   const what = session ? '本次' : last ? '上一次' : '还没有开始'
-  const decided = shown ? shown.killed + shown.escaped + shown.uncertain : 0
+  const decided = shown ? shown.killed + shown.stolen + shown.escaped + shown.uncertain : 0
   return <div className="mg-metrics wk-metrics">
     <Metric label="已点" value={shown ? String(shown.taps) : '—'} icon={Crosshair}
       detail={shown ? `${what} · 用时 ${formatDuration(shown.elapsedS)}` : what} />
     <Metric label="打掉" value={shown ? String(shown.killed) : '—'} icon={Hammer}
-      detail={shown ? `${what}判定了 ${decided} 只` : '有击杀特效的才算'} />
-    <Metric label="缩回去" value={shown ? String(shown.escaped) : '—'} icon={Undo2}
-      detail="等满时间也没有击杀特效" />
+      detail={shown ? `${what}判定了 ${decided} 只` : '小怪打掉；大怪等到奖励'} />
+    <Metric label="被抢" value={shown ? String(shown.stolen) : '—'} icon={Swords}
+      detail="小怪被抢；大怪没等到奖励" />
+    <Metric label="超时" value={shown ? String(shown.escaped) : '—'} icon={Hourglass}
+      detail="没被打掉就不见了" />
     <Metric label="不确定" value={shown ? String(shown.uncertain) : '—'} icon={Ban}
       detail="判断不了，不计入统计" />
   </div>

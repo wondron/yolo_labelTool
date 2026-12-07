@@ -164,6 +164,21 @@ export interface SuggestionsResponseWire {
   frames: number
 }
 
+/** POST /api/videos/{key}/frames/{index}/detect: one frame on request; nothing is written. */
+export interface DetectFrameRequestWire {
+  model_path: string
+  confidence: number
+  /** Classes without an entry get the model's class of the same name. */
+  class_map: Record<string, number>
+}
+
+export interface DetectFrameResponseWire {
+  ok: true
+  model_path: string
+  device: string
+  boxes: BoxWire[]
+}
+
 // -- /api/dataset ---------------------------------------------------------------------------
 
 export type SplitModeWire = 'time' | 'video' | 'random'
@@ -351,10 +366,19 @@ export type VideoDetectStartRequestWire = {
 
 // --- Whack-a-mole (`/api/whack*`) ---
 
-/** What a detected class does: a mole to tap, a big one, not to tap, a kill effect (mine / someone else's), nothing. */
-export type WhackClassRoleWire = 'mole' | 'boss' | 'skip' | 'kill_self' | 'kill_other' | 'ignore'
+/**
+ * What a detected class does: a small mole to tap, a boss to tap (three holes), not to tap, a small mole's
+ * effect (小怪打掉 / 小怪被抢), a boss's (X打掉: knocked down; X奖励: ours; 白熊被抢: stolen), nothing.
+ */
+export type WhackClassRoleWire =
+  | 'mole' | 'boss' | 'skip' | 'kill_self' | 'kill_other' | 'boss_hit' | 'boss_reward' | 'boss_stolen' | 'ignore'
+/** killed covers both 打掉 and 被抢 (told apart by the effect role); escaped is 超时. */
 export type WhackOutcomeWire = 'killed' | 'escaped' | 'uncertain'
-export type WhackHoleStateWire = 'empty' | 'confirmed' | 'hitting' | 'ended' | 'cooldown'
+/** Of a killed mole: kill_self 打掉 (ours), kill_other 被抢. */
+export type WhackEffectRoleWire = 'kill_self' | 'kill_other'
+/** The four results as the events filter takes them: killed is 打掉 only. */
+export type WhackResultWire = 'killed' | 'stolen' | 'escaped' | 'uncertain'
+export type WhackHoleStateWire = 'empty' | 'confirmed' | 'hitting' | 'beaten' | 'ended' | 'cooldown'
 export type WhackKeyframeModeWire = 'all' | 'uncertain' | 'none'
 export type WhackEffectFilterWire = 'all' | 'kill_self' | 'kill_other'
 export type WhackEngineStateWire = 'idle' | 'connecting' | 'connected' | 'error'
@@ -377,6 +401,7 @@ export type WhackConfigWire = {
   effect_wait_ms: number
   effect_lead_ms: number
   effect_margin: number
+  reward_wait_ms: number
   min_vote_share: number
   max_frame_gap_ms: number
   stale_frame_ms: number
@@ -387,7 +412,7 @@ export type WhackConfigWire = {
   class_roles: Record<string, WhackClassRoleWire>
 }
 
-/** PUT /api/whack/config: only what changes; class_roles replaces the whole map. */
+/** PUT /api/whack/config: only what changes; class_roles replaces the whole map (unnamed classes keep their default role). */
 export type WhackConfigPatchWire = Partial<WhackConfigWire>
 
 export type WhackClassWire = {
@@ -418,6 +443,12 @@ export type WhackHolesWire = {
   radius: number
   /** The hole number is the index. */
   points: WhackHolePointWire[]
+  /**
+   * The places a boss can stand, each the holes it covers. Left out when saving: kept while the number of
+   * holes stays, else the defaults (1·4·5 / 2·5·6 / 3·6·7 for 10 holes, none otherwise), and the holes are
+   * numbered left to right, top to bottom.
+   */
+  boss_regions?: number[][]
 }
 
 export type WhackFrameSizeWire = {
@@ -501,21 +532,39 @@ export type WhackSessionWire = {
   ended_at: string | null
   elapsed_s: number
   taps: number
+  /** 打掉 (ours) */
   killed: number
+  /** 被抢 */
+  stolen: number
+  /** 超时 */
   escaped: number
   uncertain: number
 }
 
 export type WhackSlotWire = {
-  /** Hole number from 0; -1 is the big one. */
+  /** Hole number from 0; a boss place -2, -3 … in the order of the boss regions; -1 every boss when there are none. */
   slot: number
+  /** A hole: itself; a boss place: the holes it covers. */
+  holes: number[]
   state: WhackHoleStateWire
   class_name: string | null
   clicks: number
   confidence: number | null
   last_outcome: WhackOutcomeWire | null
+  last_effect_role: WhackEffectRoleWire | null
   last_class_name: string | null
   last_clicks: number | null
+}
+
+export type WhackRegionWire = {
+  slot: number
+  holes: number[]
+}
+
+/** The holes (fractions of the frame, the hole number is the index) and the boss places, to draw the board. */
+export type WhackLayoutWire = {
+  points: WhackHolePointWire[]
+  regions: WhackRegionWire[]
 }
 
 export type WhackRecentWire = {
@@ -527,6 +576,7 @@ export type WhackRecentWire = {
   reason: string | null
   clicks: number
   effect_class: string | null
+  effect_role: WhackEffectRoleWire | null
   at: string
 }
 
@@ -554,6 +604,9 @@ export type WhackStatusWire = {
   session: WhackSessionWire | null
   last_session: WhackSessionWire | null
   slots: WhackSlotWire[]
+  /** A boss's reward is on the screen: it takes no taps, so none are sent. */
+  reward_showing: boolean
+  layout: WhackLayoutWire
   recent: WhackRecentWire[]
   calibration: WhackCalibrationWire | null
   store_error: string | null
@@ -604,7 +657,11 @@ export type WhackSessionRowWire = {
   frame_width: number | null
   frame_height: number | null
   moles: number
+  /** 打掉 (ours) */
   killed: number
+  /** 被抢 */
+  stolen: number
+  /** 超时 */
   escaped: number
   uncertain: number
   clicks: number
@@ -632,7 +689,7 @@ export type WhackEventWire = {
   outcome: WhackOutcomeWire
   reason: string | null
   effect_class: string | null
-  effect_role: 'kill_self' | 'kill_other' | null
+  effect_role: WhackEffectRoleWire | null
   clicks: number
   created_at: string
   /** Milliseconds after the mole was first seen. */

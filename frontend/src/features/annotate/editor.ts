@@ -35,6 +35,15 @@ export function toggleSkipped({ status, boxes }: Snapshot): Snapshot {
   return { status: 'skipped', boxes: status === 'suggested' ? [] : boxes }
 }
 
+/**
+ * Put what a model found in place of the frame's annotation, whatever that was: found boxes wait to be
+ * confirmed, nothing found leaves the frame unannotated. The same snapshot when that changes nothing.
+ */
+export function replaceWithDetection(current: Snapshot, boxes: readonly Box[]): Snapshot {
+  if (boxes.length > 0) return { status: 'suggested', boxes: boxes.map(editorBox) }
+  return current.status === 'pending' ? current : withBoxes([])
+}
+
 /** Add the boxes of another frame, leaving out those already there; the same snapshot when nothing is new. */
 export function addBoxes(current: Snapshot, boxes: readonly Box[]): Snapshot {
   const same = (a: Box, b: Box) => a.classId === b.classId

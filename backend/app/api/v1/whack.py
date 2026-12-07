@@ -16,11 +16,12 @@ from starlette.concurrency import run_in_threadpool
 from app.api.deps import StateDep
 from app.bootstrap.state import ApplicationState
 from app.core import errors
-from app.core.enums import ClassRole, MoleOutcome
+from app.core.enums import ClassRole
 from app.schemas.common import error_statuses
 from app.schemas.whack import (
     EffectFilter,
     FrameSize,
+    ResultFilter,
     WhackCalibrateRequest,
     WhackClassItem,
     WhackConfigItem,
@@ -36,7 +37,17 @@ from app.schemas.whack import (
     WhackStatsResponse,
     WhackStatusResponse,
 )
-from app.services.whack.config import DEFAULT_HOLES, LIMITS, Hole, Holes, WhackConfig
+from app.services.whack.calibrate import reading_order
+from app.services.whack.config import (
+    DEFAULT_HOLES,
+    LIMITS,
+    Hole,
+    Holes,
+    WhackConfig,
+    boss_regions_problem,
+    default_boss_regions,
+    with_default_roles,
+)
 
 logger = logging.getLogger("whack.api")
 router = APIRouter(tags=["whack"])
@@ -119,11 +130,13 @@ def get_config(state: StateDep) -> WhackConfigResponse:
 
 
 @router.put("/api/whack/config", response_model=WhackConfigResponse, summary="Change some tunables",
-            description="只传要改的项；立即生效（点击中也可以改），并存到数据目录的 config.json。")
+            description="只传要改的项；立即生效（点击中也可以改），并存到数据目录的 config.json。"
+                        "class_roles 整个替换，没列出的类别用默认作用。")
 def put_config(state: StateDep, body: WhackConfigPatch) -> WhackConfigResponse:
     changes = body.model_dump(exclude_none=True)
     if "class_roles" in changes:
-        changes["class_roles"] = {name: ClassRole(role) for name, role in changes["class_roles"].items()}
+        changes["class_roles"] = with_default_roles(
+            {name: ClassRole(role) for name, role in changes["class_roles"].items()})
     current = state.whack.config
     for name, value in changes.items():
         if isinstance(getattr(current, name), float) and not isinstance(value, float):
@@ -159,10 +172,21 @@ def get_holes(state: StateDep) -> WhackHolesResponse:
 
 
 @router.put("/api/whack/holes", response_model=WhackHolesResponse, summary="Set the hole positions",
-            description="洞号即 points 的下标。点击进行中不能改。", responses=error_statuses(409))
+            description="洞号即 points 的下标。没给 boss_regions 时，洞按从上到下、从左往右重新编号，"
+                        "大怪位置在洞数不变时沿用原来的。点击进行中不能改。", responses=error_statuses(409, 422))
 def put_holes(state: StateDep, body: WhackHolesItem) -> WhackHolesResponse:
+    points = [(point.x, point.y) for point in body.points]
+    if body.boss_regions is not None:
+        problem = boss_regions_problem(body.boss_regions, len(points))
+        if problem is not None:
+            raise errors.validation_error(problem)
+        regions = tuple(tuple(region) for region in body.boss_regions)
+    else:
+        points = reading_order(points, row_gap=body.radius)
+        current = state.whack.holes
+        regions = current.boss_regions if len(current.points) == len(points) else default_boss_regions(len(points))
     state.whack.set_holes(Holes(frame_width=body.frame_width, frame_height=body.frame_height, radius=body.radius,
-                                points=tuple(Hole(point.x, point.y) for point in body.points)))
+                                points=tuple(Hole(x, y) for x, y in points), boss_regions=regions))
     return _holes_response(state)
 
 
@@ -186,11 +210,11 @@ def post_holes_auto(state: StateDep, body: WhackCalibrateRequest) -> WhackStatus
 
 
 @router.get("/api/whack/stats", response_model=WhackStatsResponse, summary="How many taps each type takes",
-            description="只统计打掉（killed）的地鼠；uncertain 不计入。effect 只看某一种击杀特效。")
+            description="只统计被打掉（killed）的：打掉和被抢；超时和 uncertain 不计入。effect 只看其中一种。")
 def get_stats(
     state: StateDep,
     session_id: int | None = Query(None, ge=1, description="只看这一次；省略时是全部"),
-    effect: EffectFilter = Query("all", description="all：赚钱和被抢都算；kill_self：只算赚钱；kill_other：只算被抢"),
+    effect: EffectFilter = Query("all", description="all：打掉和被抢都算；kill_self：只算打掉；kill_other：只算被抢"),
 ) -> WhackStatsResponse:
     stats = state.whack.store.stats(session_id=session_id, effect_role=None if effect == "all" else effect)
     order = {name: index for index, name in sorted(state.whack.class_names().items())}
@@ -208,11 +232,11 @@ def get_events(
     state: StateDep,
     session_id: int | None = Query(None, ge=1),
     class_name: str | None = Query(None, max_length=100),
-    outcome: MoleOutcome | None = Query(None),
+    outcome: ResultFilter | None = Query(None, description="killed：打掉（自己）；stolen：被抢；escaped：超时；uncertain：不确定"),
     before_id: int | None = Query(None, ge=1, description="翻页：只要 id 小于它的"),
     limit: int = Query(100, ge=1, le=500),
 ) -> WhackEventsResponse:
-    events = state.whack.store.events(session_id=session_id, class_name=class_name, outcome=outcome,
+    events = state.whack.store.events(session_id=session_id, class_name=class_name, result=outcome,
                                       before_id=before_id, limit=limit)
     return WhackEventsResponse.model_validate({
         "events": events, "next_before_id": events[-1]["id"] if len(events) == limit else None,

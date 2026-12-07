@@ -12,7 +12,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from app.core import errors
-from app.services.whack.config import Hole, Holes
+from app.services.whack.config import Hole, Holes, default_boss_regions
 
 MAX_ANCHORS = 3000  # pairwise distances of this many: 36 MB of float32
 MIN_ANCHORS_PER_HOLE = 4
@@ -51,12 +51,15 @@ def cluster_holes(anchors: Sequence[tuple[float, float]], *, width: int, height:
         gaps = np.sqrt(((found[:, None, :] - found[None, :, :]) ** 2).sum(axis=2))
         gaps[np.diag_indices(len(found))] = np.inf
         radius = float(min(radius, gaps.min() * 0.45))
-    ordered = _reading_order([(float(x) / aspect, float(y)) for x, y in found], row_gap=radius)
+    ordered = reading_order([(float(x) / aspect, float(y)) for x, y in found], row_gap=radius)
     return Holes(frame_width=width, frame_height=height, radius=round(radius, 4),
-                 points=tuple(Hole(round(x, 4), round(y, 4)) for x, y in ordered))
+                 points=tuple(Hole(round(x, 4), round(y, 4)) for x, y in ordered),
+                 boss_regions=default_boss_regions(len(ordered)))
 
 
-def _reading_order(points: list[tuple[float, float]], *, row_gap: float) -> list[tuple[float, float]]:
+def reading_order(points: list[tuple[float, float]], *, row_gap: float) -> list[tuple[float, float]]:
+    """Rows top to bottom (a point lower than the one above it by more than row_gap starts a row), each
+    left to right: the order the holes are numbered in."""
     rows: list[list[tuple[float, float]]] = []
     for point in sorted(points, key=lambda p: p[1]):
         if rows and point[1] - rows[-1][-1][1] <= row_gap:

@@ -49,6 +49,7 @@ const SHORTCUTS: readonly { keys: readonly string[]; action: string }[] = [
   { keys: ['W', '→'], action: '下一帧' },
   { keys: ['Q', '←'], action: '上一帧' },
   { keys: ['C'], action: '复制上一帧的框' },
+  { keys: ['A'], action: '用当前模型（「自动标注」页选的）标注这一帧，替换已有的标注；Ctrl+Z 恢复' },
   { keys: ['S'], action: '确认模型标的框，并到下一帧' },
   { keys: ['N'], action: '画面里没有目标（负样本），并到下一帧' },
   { keys: ['X'], action: '跳过这一帧，不放进数据集' },
@@ -163,7 +164,8 @@ export default function App() {
         {problem && <MessageBanner kind="error">{problem} <button type="button" className="mg-text-button" onClick={reconnect}>重试</button></MessageBanner>}
         {/* Stays mounted: switching pages must not lose the frame, the zoom or a change being saved */}
         {workspace?.available && <div className="an-view" hidden={view !== 'annotate'}>
-          <AnnotatePanel key={workspace.path} visible={view === 'annotate'} place={place} filter={filter} onPlace={setPlace} onFilter={setFilter} onImport={() => navigate('import')} />
+          <AnnotatePanel key={workspace.path} visible={view === 'annotate'} place={place} filter={filter} modelPath={autoModelPath}
+            onPlace={setPlace} onFilter={setFilter} onImport={() => navigate('import')} />
         </div>}
         {usable && view === 'import' && <VideoImportPanel queue={queue} interval={interval ?? String(workspace.limits.defaultIntervalSeconds)} onIntervalChange={setInterval} workspace={workspace} onAnnotate={annotate} />}
         {usable && view === 'videos' && <VideoLibraryPanel onAnnotate={annotate} onImport={() => navigate('import')} />}

@@ -32,13 +32,13 @@ from app.clients.controller import Controller, ControllerError, Frame
 from app.clients.detector import Detection
 from app.core import errors
 from app.core.config.settings import AutoLabelSettings, WhackSettings
-from app.core.enums import MoleOutcome, WhackState
+from app.core.enums import ClassRole, MoleOutcome, WhackState
 from app.services.whack.calibrate import cluster_holes
 from app.services.whack.config import DEFAULT_HOLES, ConfigFiles, Holes, WhackConfig
 from app.services.whack.render import encode_jpeg, render
 from app.services.whack.scheduler import Scheduler
 from app.services.whack.store import SessionInfo, WhackStore
-from app.services.whack.tracker import Click, Settled, SlotView, Tracker
+from app.services.whack.tracker import Click, Settled, SlotView, Tracker, regions_of
 
 logger = logging.getLogger("whack")
 
@@ -150,6 +150,7 @@ class _Latest:
     frame: Frame
     detections: list[Detection]
     view: list[SlotView]
+    reward_showing: bool  # a boss's reward on the screen: no taps
 
 
 @dataclass(slots=True)
@@ -160,8 +161,9 @@ class _Session:
     ended_at: str | None = None
     t_end: float | None = None
     taps: int = 0
-    killed: int = 0
-    escaped: int = 0
+    killed: int = 0  # by us
+    stolen: int = 0  # killed by somebody else
+    escaped: int = 0  # timed out
     uncertain: int = 0
 
 
@@ -410,8 +412,8 @@ class WhackEngine:
             for settled in self._run.tracker.end_session(t):
                 self._record(settled)
         self.store.end_session(session.id, t)
-        logger.info("whack session %d ended: %d taps, %d killed, %d escaped, %d uncertain",
-                    session.id, session.taps, session.killed, session.escaped, session.uncertain)
+        logger.info("whack session %d ended: %d taps, %d killed, %d stolen, %d escaped, %d uncertain",
+                    session.id, session.taps, session.killed, session.stolen, session.escaped, session.uncertain)
 
     def _record(self, settled: Settled) -> None:
         mode = self.config.keyframes
@@ -423,7 +425,9 @@ class WhackEngine:
             self.store.error = exc.detail
         for session in (self._session, self._ended):
             if session is not None and session.id == settled.session_id:
-                if settled.outcome is MoleOutcome.KILLED:
+                if settled.outcome is MoleOutcome.KILLED and settled.effect_role is ClassRole.KILL_OTHER:
+                    session.stolen += 1
+                elif settled.outcome is MoleOutcome.KILLED:
                     session.killed += 1
                 elif settled.outcome is MoleOutcome.ESCAPED:
                     session.escaped += 1
@@ -433,7 +437,8 @@ class WhackEngine:
         self._recent.appendleft({
             "id": mole_id, "session_id": settled.session_id, "slot": settled.slot,
             "class_name": settled.class_name, "outcome": settled.outcome.value, "reason": settled.reason,
-            "clicks": len(settled.clicks), "effect_class": settled.effect_class, "at": _now(),
+            "clicks": len(settled.clicks), "effect_class": settled.effect_class,
+            "effect_role": settled.effect_role.value if settled.effect_role else None, "at": _now(),
         })
 
     # -- the threads --------------------------------------------------------------------------
@@ -478,7 +483,7 @@ class WhackEngine:
                                                   detections=found, image=frame.image):
                     self._record(settled)
             self._gather(run, frame, found, now)
-            self._latest = _Latest(frame, found, run.tracker.view(now))
+            self._latest = _Latest(frame, found, run.tracker.view(now), run.tracker.reward_showing)
             session = self._session
             if (session is not None and run.holes_match and not run.tap_busy
                     and (now - frame.t) * 1000 <= config.stale_frame_ms):
@@ -535,7 +540,8 @@ class WhackEngine:
                 drawn = latest.frame.seq
                 try:
                     image = render(latest.frame.image, detections=latest.detections, names=run.names, roles=roles,
-                                   holes=holes, slots=latest.view, taps=taps, now=time.perf_counter())
+                                   holes=holes, slots=latest.view, taps=taps, now=time.perf_counter(),
+                                   reward_showing=latest.reward_showing)
                     self.preview.publish(encode_jpeg(image))
                 except Exception:  # noqa: BLE001 - a bad preview must not end the connection
                     logger.exception("whack preview failed")
@@ -671,14 +677,16 @@ class WhackEngine:
             slots = []
             for view in latest.view if latest is not None else []:
                 slots.append({
-                    "slot": view.slot, "state": view.state.value,
+                    "slot": view.slot, "holes": list(view.holes), "state": view.state.value,
                     "class_name": names.get(view.class_id) if view.class_id is not None else None,
                     "clicks": view.clicks,
                     "confidence": round(view.seen.confidence, 3) if view.seen is not None else None,
                     "last_outcome": view.last_outcome.value if view.last_outcome else None,
+                    "last_effect_role": view.last_effect_role.value if view.last_effect_role else None,
                     "last_class_name": names.get(view.last_class_id) if view.last_class_id is not None else None,
                     "last_clicks": view.last_clicks,
                 })
+            holes = self.holes
             calibration = self._calibration
             return {
                 "state": self._state.value, "error": self._error, "notice": self._notice,
@@ -696,6 +704,11 @@ class WhackEngine:
                 "session": self._session_json(self._session, now),
                 "last_session": self._session_json(self._ended, now),
                 "slots": slots,
+                "reward_showing": latest.reward_showing if latest is not None else False,
+                "layout": {
+                    "points": [{"x": point.x, "y": point.y} for point in holes.points],
+                    "regions": [{"slot": region.slot, "holes": list(region.holes)} for region in regions_of(holes)],
+                },
                 "recent": list(self._recent),
                 "calibration": ({
                     "status": calibration.status, "seconds": calibration.seconds,
@@ -714,7 +727,7 @@ class WhackEngine:
         return {
             "id": session.id, "started_at": session.started_at, "ended_at": session.ended_at,
             "elapsed_s": round(end - session.t_start, 1), "taps": session.taps, "killed": session.killed,
-            "escaped": session.escaped, "uncertain": session.uncertain,
+            "stolen": session.stolen, "escaped": session.escaped, "uncertain": session.uncertain,
         }
 
 

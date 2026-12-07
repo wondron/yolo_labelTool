@@ -1,8 +1,8 @@
 import type { Page, Route } from '@playwright/test'
 import type {
-  AnnotationResponseWire, ApplyDefaultOnnxRequestWire, AutoLabelJobWire, BuildDatasetRequestWire, FrameStatusWire,
-  SaveAnnotationRequestWire, StartAutoLabelRequestWire, StartExportRequestWire, StartTrainRequestWire, TrainExportJobWire,
-  VideoItemWire,
+  AnnotationResponseWire, ApplyDefaultOnnxRequestWire, AutoLabelJobWire, BoxWire, BuildDatasetRequestWire,
+  DetectFrameRequestWire, FrameStatusWire, SaveAnnotationRequestWire, StartAutoLabelRequestWire, StartExportRequestWire,
+  StartTrainRequestWire, TrainExportJobWire, VideoItemWire,
 } from '../src/shared/api'
 
 /** An 800×400 grey picture; size matters because boxes are fractions of it. */
@@ -43,6 +43,11 @@ export class FakeBackend {
   /** The classes of the one model there is, at MODEL_PATH. */
   modelClasses: string[] = ['person', 'cup', 'bottle']
   autoLabelRequest: StartAutoLabelRequestWire | null = null
+  /** What the model finds when one frame is labelled on request, and the requests for it. */
+  detected: BoxWire[] = []
+  readonly detectRequests: DetectFrameRequestWire[] = []
+  /** Labelling one frame fails with this. */
+  detectFailure: { status: number; code: string; detail: string } | null = null
   /** The run; every request for its progress labels one more frame, unless it is paused. */
   job: AutoLabelJobWire | null = null
   paused = false
@@ -262,7 +267,8 @@ export class FakeBackend {
       // Read on every page: the whack-a-mole loop as the backend answers it with no device connected
       await ok({
         state: 'idle', error: null, notice: null, device: null, model: null, loop: null, frame: null, holes_match: null,
-        session: null, last_session: null, slots: [], recent: [], calibration: null, store_error: null,
+        session: null, last_session: null, slots: [], reward_showing: false, layout: { points: [], regions: [] },
+        recent: [], calibration: null, store_error: null,
       })
     } else if (path === '/dataset') {
       this.datasetRequest = request.postDataJSON() as BuildDatasetRequestWire
@@ -278,6 +284,14 @@ export class FakeBackend {
       if (index === undefined) {
         this.frameListReads++
         await ok({ frames: [...frames].map(([number, frame]) => ({ index: number, seconds: number / 10, status: frame.status, has_boxes: frame.boxes.length > 0 })) })
+        return
+      }
+      if (resource === 'detect') {
+        const body = request.postDataJSON() as DetectFrameRequestWire
+        this.detectRequests.push(body)
+        const failure = this.detectFailure
+        if (failure) await fail(failure.status, failure.code, failure.detail)
+        else await ok({ model_path: body.model_path, device: 'CPU', boxes: this.detected })
         return
       }
       if (resource !== 'annotation') { await route.fulfill({ contentType: 'image/svg+xml', body: PICTURE }); return }

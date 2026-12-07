@@ -79,6 +79,12 @@ export function useAnnotationSession(
     loadError,
     saveState,
     apply: useCallback((snapshot: Snapshot) => change(history => record(history, snapshot)), [change]),
+    /** Change what is there now, for an answer that arrives later; false while nothing is loaded. */
+    update: useCallback((next: (snapshot: Snapshot) => Snapshot) => {
+      if (!current.current) return false
+      change(history => record(history, next(history.present)))
+      return true
+    }, [change]),
     undo: useCallback(() => change(undo), [change]),
     redo: useCallback(() => change(redo), [change]),
     /** True when everything is on disk. */

@@ -1,61 +1,92 @@
 import type {
   WhackCalibrationStatusWire, WhackCalibrationWire, WhackClassRoleWire, WhackClassStatsWire, WhackClassWire,
   WhackConfigPatchWire, WhackConfigResponseWire, WhackConfigWire, WhackDeviceEntryWire, WhackDeviceInfoWire,
-  WhackDevicesResponseWire, WhackEffectFilterWire, WhackEngineStateWire, WhackEventDetailWire, WhackEventWire,
+  WhackDevicesResponseWire, WhackEffectFilterWire, WhackEffectRoleWire, WhackEngineStateWire, WhackEventDetailWire, WhackEventWire,
   WhackEventsResponseWire, WhackFrameSizeWire, WhackHistogramBinWire, WhackHoleStateWire, WhackHolesResponseWire,
-  WhackHolesWire, WhackKeyframeModeWire, WhackKeyframesWire, WhackLoopInfoWire, WhackModelInfoWire,
-  WhackOutcomeWire, WhackRecentWire, WhackScrcpyServerWire, WhackSessionRowWire, WhackSessionsResponseWire,
-  WhackSessionWire, WhackSlotWire, WhackStatsResponseWire, WhackStatusWire, WhackTapWire,
+  WhackHolesWire, WhackKeyframeModeWire, WhackKeyframesWire, WhackLayoutWire, WhackLoopInfoWire,
+  WhackModelInfoWire, WhackOutcomeWire, WhackRecentWire, WhackRegionWire, WhackResultWire, WhackScrcpyServerWire,
+  WhackSessionRowWire, WhackSessionsResponseWire, WhackSessionWire, WhackSlotWire, WhackStatsResponseWire,
+  WhackStatusWire, WhackTapWire,
 } from '../../shared/api'
 import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../shared/lib'
 
 export type WhackClassRole = WhackClassRoleWire
 export type WhackOutcome = WhackOutcomeWire
+export type WhackEffectRole = WhackEffectRoleWire
+/** 打掉 (killed by us), 被抢 (killed by someone else), 超时 (escaped), 不确定. */
+export type WhackResult = WhackResultWire
 export type WhackHoleState = WhackHoleStateWire
 export type WhackKeyframeMode = WhackKeyframeModeWire
 export type WhackEffectFilter = WhackEffectFilterWire
 export type WhackEngineState = WhackEngineStateWire
 export type WhackCalibrationStatus = WhackCalibrationStatusWire
 
-/** The slot of the big one that is not in a hole. */
+/** A place a boss can stand: its slot (-2, -3 …) and the holes it covers (from 0). */
+export interface WhackRegion {
+  slot: number
+  holes: readonly number[]
+}
+
+/** The slot of every boss when the holes have no boss places. */
 export const BOSS_SLOT = -1
 
-export const CLASS_ROLES: readonly WhackClassRole[] = ['mole', 'boss', 'skip', 'kill_self', 'kill_other', 'ignore']
+/** The boss places of the 10 default holes (3-4-3): 1·4·5, 2·5·6 and 3·6·7 as the page numbers them. */
+export const DEFAULT_REGIONS: readonly WhackRegion[] = [
+  { slot: -2, holes: [0, 3, 4] },
+  { slot: -3, holes: [1, 4, 5] },
+  { slot: -4, holes: [2, 5, 6] },
+]
+
+export const CLASS_ROLES: readonly WhackClassRole[] = [
+  'mole', 'boss', 'skip', 'kill_self', 'kill_other', 'boss_hit', 'boss_reward', 'boss_stolen', 'ignore',
+]
 export const OUTCOMES: readonly WhackOutcome[] = ['killed', 'escaped', 'uncertain']
-export const HOLE_STATES: readonly WhackHoleState[] = ['empty', 'confirmed', 'hitting', 'ended', 'cooldown']
+export const EFFECT_ROLES: readonly WhackEffectRole[] = ['kill_self', 'kill_other']
+export const RESULTS: readonly WhackResult[] = ['killed', 'stolen', 'escaped', 'uncertain']
+export const HOLE_STATES: readonly WhackHoleState[] = ['empty', 'confirmed', 'hitting', 'beaten', 'ended', 'cooldown']
 export const KEYFRAME_MODES: readonly WhackKeyframeMode[] = ['all', 'uncertain', 'none']
 export const EFFECT_FILTERS: readonly WhackEffectFilter[] = ['all', 'kill_self', 'kill_other']
 const ENGINE_STATES: readonly WhackEngineState[] = ['idle', 'connecting', 'connected', 'error']
 const CALIBRATION_STATUSES: readonly WhackCalibrationStatus[] = ['running', 'computing', 'done', 'failed']
 const TRANSPORTS = ['usb', 'tcp'] as const
-const KILL_ROLES = ['kill_self', 'kill_other'] as const
 
 export const ROLE_LABELS: Record<WhackClassRole, string> = {
-  mole: '地鼠：要点',
+  mole: '小怪：要点',
   boss: '大怪：要点',
   skip: '不能点',
-  kill_self: '击杀特效：自己打掉',
-  kill_other: '击杀特效：被别人抢',
+  kill_self: '小怪特效：打掉',
+  kill_other: '小怪特效：被抢',
+  boss_hit: '大怪特效：被打倒',
+  boss_reward: '大怪特效：奖励',
+  boss_stolen: '大怪特效：被抢',
   ignore: '不参与',
 }
 
-export const OUTCOME_LABELS: Record<WhackOutcome, string> = {
+export const RESULT_LABELS: Record<WhackResult, string> = {
   killed: '打掉',
-  escaped: '缩回去',
+  stolen: '被抢',
+  escaped: '超时',
   uncertain: '不确定',
+}
+
+/** A killed one is 打掉 or 被抢 by the effect that said so (old records without one count as 打掉). */
+export function resultOf(outcome: WhackOutcome, effectRole: WhackEffectRole | null): WhackResult {
+  if (outcome !== 'killed') return outcome
+  return effectRole === 'kill_other' ? 'stolen' : 'killed'
 }
 
 export const HOLE_STATE_LABELS: Record<WhackHoleState, string> = {
   empty: '空',
   confirmed: '确认出现',
   hitting: '打击中',
-  ended: '结束',
+  beaten: '已打倒',
+  ended: '等判定',
   cooldown: '冷却',
 }
 
 export const EFFECT_FILTER_LABELS: Record<WhackEffectFilter, string> = {
-  all: '赚钱和被抢都算',
-  kill_self: '只算赚钱',
+  all: '打掉和被抢都算',
+  kill_self: '只算打掉',
   kill_other: '只算被抢',
 }
 
@@ -76,6 +107,8 @@ export const REASON_LABELS: Record<string, string> = {
   max_clicks: '点满上限还没打掉',
   started_midway: '开始时已经在场',
   stopped: '停止时还在场',
+  reward_block: '大怪奖励出现时还在场（屏幕点不了）',
+  boss_unresolved: '大怪打倒后没等到奖励，也没有被抢的迹象',
 }
 
 export function reasonLabel(reason: string | null): string {
@@ -83,9 +116,20 @@ export function reasonLabel(reason: string | null): string {
   return REASON_LABELS[reason] ?? reason
 }
 
-/** 「3 号洞」 for holes, 「大怪」 for the boss slot; holes are numbered from 1 on the page. */
-export function slotLabel(slot: number): string {
-  return slot === BOSS_SLOT ? '大怪' : `${slot + 1} 号洞`
+/** The holes of a boss place as the page numbers them (from 1): 「1·4·5」. */
+export function regionHoles(holes: readonly number[]): string {
+  return holes.map(hole => hole + 1).join('·')
+}
+
+/**
+ * 「3 号洞」 for a hole; a boss place by the holes it covers (「大怪 1·4·5」), looked up in `regions` and then in
+ * the default places; 「大怪」 for the one boss slot of holes without places.
+ */
+export function slotLabel(slot: number, regions: readonly WhackRegion[] = DEFAULT_REGIONS): string {
+  if (slot >= 0) return `${slot + 1} 号洞`
+  const holes = regions.find(region => region.slot === slot)?.holes
+    ?? DEFAULT_REGIONS.find(region => region.slot === slot)?.holes
+  return holes && holes.length > 0 ? `大怪 ${regionHoles(holes)}` : '大怪'
 }
 
 // --- status ---
@@ -131,18 +175,28 @@ export interface WhackSession {
   endedAt: string | null
   elapsedS: number
   taps: number
+  /** 打掉 */
   killed: number
+  /** 被抢 */
+  stolen: number
+  /** 超时 */
   escaped: number
   uncertain: number
 }
 
 export interface WhackSlot {
+  /** A hole from 0; a boss place -2, -3 …; -1 every boss when there are no places. */
   slot: number
+  /** A hole: itself; a boss place: the holes it covers. */
+  holes: readonly number[]
   state: WhackHoleState
   className: string | null
   clicks: number
   confidence: number | null
   lastOutcome: WhackOutcome | null
+  lastEffectRole: WhackEffectRole | null
+  /** lastOutcome told apart into 打掉 / 被抢. */
+  lastResult: WhackResult | null
   lastClassName: string | null
   lastClicks: number | null
 }
@@ -153,10 +207,18 @@ export interface WhackRecent {
   slot: number
   className: string | null
   outcome: WhackOutcome
+  effectRole: WhackEffectRole | null
+  result: WhackResult
   reason: string | null
   clicks: number
   effectClass: string | null
   at: string
+}
+
+/** What the board is drawn from: where each hole is (fractions of the frame; the index is the hole) and the boss places. */
+export interface WhackLayout {
+  points: readonly WhackHolePoint[]
+  regions: readonly WhackRegion[]
 }
 
 export interface WhackCalibration {
@@ -181,6 +243,9 @@ export interface WhackStatus {
   session: WhackSession | null
   lastSession: WhackSession | null
   slots: readonly WhackSlot[]
+  /** A boss's reward is on the screen: it takes no taps, so none are sent. */
+  rewardShowing: boolean
+  layout: WhackLayout | null
   recent: readonly WhackRecent[]
   calibration: WhackCalibration | null
   storeError: string | null
@@ -269,15 +334,16 @@ function toSession(value: unknown): WhackSession | null {
   const elapsedS = asFiniteNumber(body?.elapsed_s)
   const taps = asCount(body?.taps)
   const killed = asCount(body?.killed)
+  const stolen = asCount(body?.stolen)
   const escaped = asCount(body?.escaped)
   const uncertain = asCount(body?.uncertain)
   if (
-    !body || id === null || !startedAt || elapsedS === null || taps === null || killed === null
+    !body || id === null || !startedAt || elapsedS === null || taps === null || killed === null || stolen === null
     || escaped === null || uncertain === null
   ) {
     return null
   }
-  return { id, startedAt, endedAt: asText(body.ended_at), elapsedS, taps, killed, escaped, uncertain }
+  return { id, startedAt, endedAt: asText(body.ended_at), elapsedS, taps, killed, stolen, escaped, uncertain }
 }
 
 function toSlot(value: unknown): WhackSlot | null {
@@ -285,11 +351,14 @@ function toSlot(value: unknown): WhackSlot | null {
   const slot = asInteger(body?.slot)
   const state = asOneOf(body?.state, HOLE_STATES)
   const clicks = asCount(body?.clicks)
-  if (!body || slot === null || slot < BOSS_SLOT || !state || clicks === null) return null
+  if (!body || slot === null || !state || clicks === null) return null
+  const holes = body.holes === undefined ? (slot >= 0 ? [slot] : []) : listOf(body.holes, asCount)
   const lastOutcome = optional(body.last_outcome, entry => asOneOf(entry, OUTCOMES))
-  if (lastOutcome === undefined) return null
+  if (!holes || lastOutcome === undefined) return null
+  const lastEffectRole = asOneOf(body.last_effect_role, EFFECT_ROLES)
   return {
-    slot, state, clicks, lastOutcome,
+    slot, holes, state, clicks, lastOutcome, lastEffectRole,
+    lastResult: lastOutcome ? resultOf(lastOutcome, lastEffectRole) : null,
     className: asText(body.class_name),
     confidence: asFiniteNumber(body.confidence),
     lastClassName: asText(body.last_class_name),
@@ -305,12 +374,30 @@ function toRecent(value: unknown): WhackRecent | null {
   const clicks = asCount(body?.clicks)
   const at = asText(body?.at)
   if (!body || sessionId === null || slot === null || !outcome || clicks === null || !at) return null
+  const effectRole = asOneOf(body.effect_role, EFFECT_ROLES)
   return {
-    id: asCount(body.id), sessionId, slot, outcome, clicks, at,
+    id: asCount(body.id), sessionId, slot, outcome, effectRole, clicks, at,
+    result: resultOf(outcome, effectRole),
     className: asText(body.class_name),
     reason: asText(body.reason),
     effectClass: asText(body.effect_class),
   }
+}
+
+function toRegion(value: unknown): WhackRegion | null {
+  const body = untrusted<WhackRegionWire>(value)
+  const slot = asInteger(body?.slot)
+  const holes = listOf(body?.holes, asCount)
+  if (slot === null || slot >= 0 || !holes) return null
+  return { slot, holes }
+}
+
+function toLayout(value: unknown): WhackLayout | null {
+  const body = untrusted<WhackLayoutWire>(value)
+  const points = listOf(body?.points, toHolePoint)
+  const regions = listOf(body?.regions, toRegion)
+  if (!points || !regions) return null
+  return { points, regions }
 }
 
 function toCalibration(value: unknown): WhackCalibration | null {
@@ -337,14 +424,16 @@ export function toWhackStatus(value: unknown): WhackStatus | null {
   const session = optional(body.session, toSession)
   const lastSession = optional(body.last_session, toSession)
   const calibration = optional(body.calibration, toCalibration)
+  const layout = optional(body.layout, toLayout)
   if (
     device === undefined || model === undefined || loop === undefined || frame === undefined
-    || session === undefined || lastSession === undefined || calibration === undefined
+    || session === undefined || lastSession === undefined || calibration === undefined || layout === undefined
   ) {
     return null
   }
   return {
-    state, device, model, loop, frame, session, lastSession, slots, recent, calibration,
+    state, device, model, loop, frame, session, lastSession, slots, recent, calibration, layout,
+    rewardShowing: body.reward_showing === true,
     error: asText(body.error),
     notice: asText(body.notice),
     holesMatch: typeof body.holes_match === 'boolean' ? body.holes_match : null,
@@ -459,6 +548,7 @@ export interface WhackConfig {
   effectWaitMs: number
   effectLeadMs: number
   effectMargin: number
+  rewardWaitMs: number
   minVoteShare: number
   maxFrameGapMs: number
   staleFrameMs: number
@@ -503,6 +593,7 @@ export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>
   effectWaitMs: 'effect_wait_ms',
   effectLeadMs: 'effect_lead_ms',
   effectMargin: 'effect_margin',
+  rewardWaitMs: 'reward_wait_ms',
   minVoteShare: 'min_vote_share',
   maxFrameGapMs: 'max_frame_gap_ms',
   staleFrameMs: 'stale_frame_ms',
@@ -760,7 +851,11 @@ export interface WhackSessionRow {
   frameWidth: number | null
   frameHeight: number | null
   moles: number
+  /** 打掉 */
   killed: number
+  /** 被抢 */
+  stolen: number
+  /** 超时 */
   escaped: number
   uncertain: number
   clicks: number
@@ -772,17 +867,18 @@ function toSessionRow(value: unknown): WhackSessionRow | null {
   const startedAt = asText(body?.started_at)
   const moles = asCount(body?.moles)
   const killed = asCount(body?.killed)
+  const stolen = asCount(body?.stolen)
   const escaped = asCount(body?.escaped)
   const uncertain = asCount(body?.uncertain)
   const clicks = asCount(body?.clicks)
   if (
-    !body || id === null || !startedAt || moles === null || killed === null || escaped === null
+    !body || id === null || !startedAt || moles === null || killed === null || stolen === null || escaped === null
     || uncertain === null || clicks === null
   ) {
     return null
   }
   return {
-    id, startedAt, moles, killed, escaped, uncertain, clicks,
+    id, startedAt, moles, killed, stolen, escaped, uncertain, clicks,
     endedAt: asText(body.ended_at),
     durationS: asFiniteNumber(body.duration_s),
     device: asText(body.device),
@@ -812,9 +908,11 @@ export interface WhackEvent {
   votes: readonly { name: string; frames: number }[]
   frames: number
   outcome: WhackOutcome
+  /** outcome told apart into 打掉 / 被抢. */
+  result: WhackResult
   reason: string | null
   effectClass: string | null
-  effectRole: 'kill_self' | 'kill_other' | null
+  effectRole: WhackEffectRole | null
   clicks: number
   createdAt: string
   confirmMs: number | null
@@ -888,13 +986,14 @@ export function toWhackEvent(value: unknown): WhackEvent | null {
   ) {
     return null
   }
+  const effectRole = asOneOf(body.effect_role, EFFECT_ROLES)
   return {
-    id, sessionId, slot, voteShare, frames, outcome, clicks, createdAt,
+    id, sessionId, slot, voteShare, frames, outcome, effectRole, clicks, createdAt,
+    result: resultOf(outcome, effectRole),
     className: asText(body.class_name),
     votes: toVotes(body.votes),
     reason: asText(body.reason),
     effectClass: asText(body.effect_class),
-    effectRole: asOneOf(body.effect_role, KILL_ROLES),
     confirmMs: asFiniteNumber(body.confirm_ms),
     firstClickMs: asFiniteNumber(body.first_click_ms),
     lastClickMs: asFiniteNumber(body.last_click_ms),

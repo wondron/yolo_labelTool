@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import { Dialog } from '../../components/Dialog'
 import {
-  OUTCOME_LABELS, getWhackEvent, reasonLabel, slotLabel, whackKeyframeUrl, type WhackEventDetail,
+  RESULT_LABELS, getWhackEvent, reasonLabel, slotLabel, whackKeyframeUrl, type WhackEventDetail, type WhackRegion,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 
@@ -16,18 +16,23 @@ const TIMELINE: readonly { key: keyof WhackEventDetail; label: string }[] = [
   { key: 'lastClickMs', label: '最后一次点' },
   { key: 'lastSeenMs', label: '最后看到' },
   { key: 'vanishMs', label: '判定消失' },
-  { key: 'effectMs', label: '击杀特效出现' },
+  { key: 'effectMs', label: '特效出现' },
   { key: 'decidedMs', label: '判定结果' },
 ]
 
 const KEYFRAMES: readonly { key: 'appear' | 'last' | 'effect'; label: string }[] = [
   { key: 'appear', label: '确认出现' },
   { key: 'last', label: '最后看到' },
-  { key: 'effect', label: '击杀特效' },
+  { key: 'effect', label: '特效' },
 ]
 
 /** One mole: how its type was voted, when what happened, every tap, and its keyframes. */
-export function EventDialog({ id, onClose }: { id: number; onClose: () => void }) {
+export function EventDialog({ id, regions, onClose }: {
+  id: number
+  /** To name the boss places. */
+  regions?: readonly WhackRegion[]
+  onClose: () => void
+}) {
   const [event, setEvent] = useState<WhackEventDetail | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -39,7 +44,7 @@ export function EventDialog({ id, onClose }: { id: number; onClose: () => void }
     return () => controller.abort()
   }, [id])
 
-  const title = event ? `${slotLabel(event.slot)} · ${event.className ?? '类型未知'} · ${OUTCOME_LABELS[event.outcome]}` : '地鼠记录'
+  const title = event ? `${slotLabel(event.slot, regions)} · ${event.className ?? '类型未知'} · ${RESULT_LABELS[event.result]}` : '地鼠记录'
   return (
     <Dialog title={title} wide onClose={onClose}>
       <div className="dialog-content ws-event">
@@ -48,9 +53,9 @@ export function EventDialog({ id, onClose }: { id: number; onClose: () => void }
         {event && (
           <>
             <dl className="ws-facts">
-              <div><dt>结果</dt><dd>{OUTCOME_LABELS[event.outcome]}{event.reason ? `：${reasonLabel(event.reason)}` : ''}</dd></div>
+              <div><dt>结果</dt><dd>{RESULT_LABELS[event.result]}{event.reason ? `：${reasonLabel(event.reason)}` : ''}</dd></div>
               <div><dt>点了</dt><dd>{event.clicks} 下</dd></div>
-              <div><dt>击杀特效</dt><dd>{event.effectClass ?? '—'}</dd></div>
+              <div><dt>特效</dt><dd>{event.effectClass ?? '—'}</dd></div>
               <div><dt>类型投票</dt><dd>
                 {event.votes.map(vote => `${vote.name} ${vote.frames} 帧`).join(' · ') || '—'}
                 <small>（{event.className ?? '未知'} 占 {Math.round(event.voteShare * 100)}%，共 {event.frames} 帧）</small>

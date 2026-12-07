@@ -1,6 +1,7 @@
 """自动标注: what a model finds is a suggestion until a person confirms it."""
 
 import json
+import tempfile
 import threading
 import time
 import unittest
@@ -28,13 +29,17 @@ class FakeDetector:
     found = [Detection(0, 0.9, 0.1, 0.2, 0.5, 0.6)]
     entered: threading.Event | None = None  # set when a frame has arrived
     release: threading.Event | None = None  # the frame is answered only then
+    loads = 0  # how often a model was loaded
+    asked: dict[int, int] | None = None  # the classes of the latest detect()
 
     def __init__(self, path, *, use_gpu, device_id):
+        type(self).loads += 1
         if self.failure is not None:
             raise self.failure
 
     def detect(self, image, confidence, classes):
         assert image.shape == (180, 320, 3)
+        type(self).asked = dict(classes)
         if self.entered is not None:
             self.entered.set()
             assert self.release.wait(20)
@@ -315,6 +320,90 @@ class RunTest(AutoLabelCase):
         self.assertEqual(self.statuses(), ["suggested", "pending", "suggested"])
 
 
+class DetectFrameTest(AutoLabelCase):
+    """One frame on request: the page puts what comes back in place of the frame's annotation."""
+
+    def detect(self, index: int = 10, **changes):
+        body = {"model_path": str(self.model), "confidence": 0.5, "class_map": {"pot": 0}}
+        return self.client.post(f"/api/videos/{self.key}/frames/{index}/detect", json=body | changes)
+
+    def test_returns_the_boxes_and_writes_nothing(self):
+        self.annotate(self.key, 10, [box(1)])
+        before = self.files()
+        response = self.detect()
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual((body["model_path"], body["device"]), (str(self.model), "CPU"))
+        self.assertEqual(body["boxes"], [{"class_id": 0, "x1": 0.1, "y1": 0.2, "x2": 0.5, "y2": 0.6, "confidence": 0.9}])
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.read(10)["status"], "done")
+        # Saved by the page as a suggestion, it replaces the person's boxes
+        version = self.read(10)["version"]
+        self.assertEqual(self.put(10, version, "suggested", body["boxes"]).status_code, 200)
+        self.assertEqual(self.files(), ["000010.auto"])
+        frame = self.read(10)
+        self.assertEqual(frame["status"], "suggested")
+        for name, value in body["boxes"][0].items():  # through the label file: 6 decimals
+            self.assertAlmostEqual(frame["boxes"][0][name], value, places=6)
+
+    def test_nothing_found(self):
+        self.detector.found = []
+        self.assertEqual(self.detect().json()["boxes"], [])
+
+    def test_classes_of_the_same_name_without_a_choice(self):
+        self.assertFails(self.detect(class_map={}), 422, "AUTO_LABEL_EMPTY")
+        self.add_classes(" Spoon ")
+        self.detector.found = [Detection(2, 0.8, 0.1, 0.1, 0.2, 0.2)]
+        self.assertEqual([found["class_id"] for found in self.detect(class_map={}).json()["boxes"]], [2])
+        self.assertEqual(self.detector.asked, {1: 2, 2: 2})
+        # What was chosen comes first, also for a class whose name the model has as well
+        self.detect(class_map={"pot": 0, "spoon": 1})
+        self.assertEqual(self.detector.asked, {0: 0, 1: 1, 2: 1})
+        # Choices for classes this model or this save directory does not have are left out
+        self.detect(class_map={"cup": 0, "pot": 7})
+        self.assertEqual(self.detector.asked, {1: 2, 2: 2})
+
+    def test_the_model_stays_loaded_until_its_file_changes(self):
+        for index in (0, 10, 20):
+            self.assertEqual(self.detect(index).status_code, 200)
+        self.assertEqual(self.detector.loads, 1)
+        self.model.write_bytes(b"exported anew")
+        self.assertEqual(self.detect().status_code, 200)
+        self.assertEqual(self.detector.loads, 2)
+
+    def test_bad_requests(self):
+        self.assertFails(self.detect(5), 404, "FRAME_NOT_FOUND")
+        self.assertFails(self.client.post("/api/videos/nope/frames/0/detect", json={
+            "model_path": str(self.model), "confidence": 0.5,
+        }), 404, "FRAME_NOT_FOUND")
+        self.assertFails(self.detect(model_path=str(self.temp / "nope.onnx")), 404, "MODEL_NOT_FOUND")
+        self.assertFails(self.detect(confidence=2), 422, "VALIDATION_ERROR")
+        self.detector.failure = errors.model_invalid("坏了")
+        self.assertFails(self.detect(), 422, "MODEL_INVALID")
+        self.assertEqual(self.files(), [])
+
+
+class LoadedModelTest(unittest.TestCase):
+    def test_let_go_after_a_while_unused(self):
+        from app.core.config.settings import AutoLabelSettings
+        from app.services.auto_label import LoadedModel
+
+        detector = type("Detector", (FakeDetector,), {})
+        with tempfile.TemporaryDirectory() as directory, patch("app.services.auto_label.OnnxDetector", detector):
+            path = Path(directory) / "m.onnx"
+            path.write_bytes(b"model")
+            model = LoadedModel(AutoLabelSettings(), keep_seconds=0.05)
+            self.addCleanup(model.close)
+            with model.use(path) as first:
+                pass
+            with model.use(path) as again:  # within the time: the same one
+                self.assertIs(again, first)
+            time.sleep(0.3)
+            with model.use(path) as later:
+                self.assertIsNot(later, first)
+            self.assertEqual(detector.loads, 2)
+
+
 @unittest.skipIf(save_colour_model is None, "needs onnx and onnxruntime")
 class RealModelTest(AutoLabelCase):
     def setUp(self):
@@ -348,6 +437,14 @@ class RealModelTest(AutoLabelCase):
         (found,) = self.read(20)["boxes"]
         self.assertEqual((found["class_id"], found["x1"], found["y1"], found["x2"], found["y2"]), (1, 0, 0, 1, 1))
         self.assertEqual(self.run_model(confidence=0.9, class_map={"red": 1})["labelled"], 0)
+
+    def test_one_frame(self):
+        url = f"/api/videos/{self.key}/frames/20/detect"
+        response = self.client.post(url, json={"model_path": str(self.model), "confidence": 0.2, "class_map": {"red": 1}})
+        self.assertEqual(response.status_code, 200, response.text)
+        (found,) = response.json()["boxes"]
+        self.assertEqual((found["class_id"], found["x1"], found["y1"], found["x2"], found["y2"]), (1, 0, 0, 1, 1))
+        self.assertGreater(found["confidence"], 0.2)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""The preview: a frame with the holes, the detections and the latest taps drawn on it.
+"""The preview: a frame with the holes, the boss places in use, the detections and the latest taps drawn on it.
 
 Labels are Chinese, which OpenCV cannot write: each one is drawn once with Pillow and kept as a small
 image, so a frame costs a few small copies instead of converting the whole picture back and forth.
@@ -18,7 +18,7 @@ from app.clients.detector import Detection
 from app.core.enums import ClassRole, HoleState
 from app.services.video_detect import class_color_bgr, class_text_color_bgr
 from app.services.whack.config import Holes
-from app.services.whack.tracker import BOSS_SLOT, KILL_ROLES, TARGET_ROLES, SlotView
+from app.services.whack.tracker import BOSS_SLOT, EFFECT_ROLES, TARGET_ROLES, SlotView
 
 _FONTS = (
     Path(r"C:\Windows\Fonts\msyh.ttc"),
@@ -30,6 +30,7 @@ STATE_COLORS: dict[HoleState, tuple[int, int, int]] = {  # BGR
     HoleState.EMPTY: (170, 170, 170),
     HoleState.CONFIRMED: (0, 215, 255),
     HoleState.HITTING: (0, 90, 255),
+    HoleState.BEATEN: (200, 60, 170),
     HoleState.ENDED: (255, 170, 0),
     HoleState.COOLDOWN: (110, 110, 110),
 }
@@ -99,14 +100,31 @@ def _paste(image: np.ndarray, label: np.ndarray, x: int, y: int) -> None:
     image[y:y + min(lh, height - y), x:x + min(lw, width - x)] = label[:min(lh, height - y), :min(lw, width - x)]
 
 
+def _ink(state: HoleState) -> tuple[int, int, int]:
+    return (0, 0, 0) if state in (HoleState.CONFIRMED, HoleState.EMPTY) else (255, 255, 255)
+
+
 def render(image: np.ndarray, *, detections: Sequence[Detection], names: Mapping[int, str],
            roles: Mapping[int, ClassRole], holes: Holes | None, slots: Sequence[SlotView],
-           taps: Sequence[tuple[float, float, float]], now: float) -> np.ndarray:
+           taps: Sequence[tuple[float, float, float]], now: float, reward_showing: bool = False) -> np.ndarray:
     """A copy of image (BGR) with everything drawn. taps: (x, y as fractions, when) of recent taps."""
     out = image.copy()
     height, width = out.shape[:2]
     if holes is not None and holes.aspect_matches(width, height):
         radius = max(4, int(holes.radius * height))
+        # A boss place in use: its holes joined, and what stands there
+        for view in slots:
+            members = [holes.points[hole] for hole in view.holes if 0 <= hole < len(holes.points)]
+            if view.slot >= 0 or not members or view.state is HoleState.EMPTY:
+                continue
+            color = STATE_COLORS[view.state]
+            corners = np.array([(int(p.x * width), int(p.y * height)) for p in members], np.int32)
+            cv2.polylines(out, [corners], True, color, 3, cv2.LINE_AA)
+            text = "大怪 " + "·".join(str(hole + 1) for hole in view.holes)
+            text += " 已打倒" if view.state is HoleState.BEATEN else (f" ×{view.clicks}" if view.clicks else "")
+            label = _LABELS.get(text, color, _ink(view.state))
+            cx, cy = int(corners[:, 0].mean()), int(corners[:, 1].mean())
+            _paste(out, label, cx - label.shape[1] // 2, cy - label.shape[0] // 2)
         for view in slots:
             if view.slot < 0 or view.slot >= len(holes.points):
                 continue
@@ -115,24 +133,26 @@ def render(image: np.ndarray, *, detections: Sequence[Detection], names: Mapping
             color = STATE_COLORS[view.state]
             cv2.circle(out, centre, radius, color, 1 if view.state is HoleState.EMPTY else 3, cv2.LINE_AA)
             text = f"{view.slot + 1}" + (f" ×{view.clicks}" if view.clicks else "")
-            label = _LABELS.get(text, color, (0, 0, 0) if view.state in (HoleState.CONFIRMED, HoleState.EMPTY) else (255, 255, 255))
+            label = _LABELS.get(text, color, _ink(view.state))
             _paste(out, label, centre[0] - label.shape[1] // 2, centre[1] + radius - label.shape[0] // 2)
     boss = next((view for view in slots if view.slot == BOSS_SLOT), None)
     for found in detections:
         role = roles.get(found.class_id, ClassRole.IGNORE)
         x1, y1 = int(found.x1 * width), int(found.y1 * height)
         x2, y2 = int(found.x2 * width), int(found.y2 * height)
-        if role in TARGET_ROLES or role in KILL_ROLES:
+        if role in TARGET_ROLES or role in EFFECT_ROLES:
             fill, ink = class_color_bgr(found.class_id), class_text_color_bgr(found.class_id)
             cv2.rectangle(out, (x1, y1), (x2, y2), fill, 2)
         else:  # not followed: thin and grey
             fill, ink = _GREY, (255, 255, 255)
             cv2.rectangle(out, (x1, y1), (x2, y2), fill, 1)
         name = names.get(found.class_id, str(found.class_id))
-        if role is ClassRole.BOSS and boss is not None and boss.clicks:
+        if role is ClassRole.BOSS and boss is not None and boss.clicks:  # no boss places: the one boss slot
             name = f"{name} ×{boss.clicks}"
         label = _LABELS.get(f"{name} {found.confidence:.2f}", fill, ink)
         _paste(out, label, x1, y1 - label.shape[0])
+    if reward_showing:
+        _paste(out, _LABELS.get("大怪奖励：屏幕点不了，暂停点击", (0, 0, 200), (255, 255, 255)), 8, 8)
     for x, y, at in taps:
         if now - at <= _TAP_SHOWN_S:
             cv2.drawMarker(out, (int(x * width), int(y * height)), (255, 255, 255), cv2.MARKER_CROSS, 26, 3)

@@ -29,7 +29,7 @@ def settled(session_id: int, class_name: str, taps: int, outcome: MoleOutcome = 
     return Settled(
         uid=uid, session_id=session_id, slot=3, class_id=0, class_name=class_name, vote_share=0.9,
         votes={class_name: 9, "鼹鼠": 1}, frames=10, outcome=outcome, reason=reason,
-        effect_class=("赚钱" if role is ClassRole.KILL_SELF else "被抢") if killed else None,
+        effect_class=("小怪打掉" if role is ClassRole.KILL_SELF else "小怪被抢") if killed else None,
         effect_role=role if killed else None, clicks=tuple(click(n) for n in range(1, taps + 1)),
         box=(0.1, 0.2, 0.3, 0.4), effect_box=(0.15, 0.25, 0.2, 0.3) if killed else None,
         t_appear=1.0, t_confirm=1.1, t_last_seen=3.0, t_vanish=3.05, t_effect=3.4 if killed else None,
@@ -97,7 +97,9 @@ class StoreCase(unittest.TestCase):
         self.assertEqual(self.store.stats(session_id=first)["total_samples"], 7)
         sessions = self.store.sessions()
         self.assertEqual([s["id"] for s in sessions], [second, first])
-        self.assertEqual((sessions[1]["moles"], sessions[1]["killed"], sessions[1]["clicks"]), (9, 7, 38))
+        first_row = sessions[1]
+        self.assertEqual((first_row["moles"], first_row["killed"], first_row["stolen"], first_row["escaped"],
+                          first_row["uncertain"], first_row["clicks"]), (9, 6, 1, 1, 1, 38))
         self.assertEqual(sessions[1]["duration_s"], 9.0)
 
     def test_events_taps_and_keyframes(self) -> None:
@@ -115,11 +117,18 @@ class StoreCase(unittest.TestCase):
         self.assertTrue(url.startswith(f"/api/whack/keyframes/{session}/"))
         name = url.rsplit("/", 1)[1]
         self.assertTrue(self.store.keyframe(session, name).is_file())
-        uncertain = self.store.events(outcome=MoleOutcome.UNCERTAIN)[0]
+        uncertain = self.store.events(result="uncertain")[0]
         self.assertIsNone(uncertain["keyframes"]["effect"])
         self.assertIsNotNone(uncertain["keyframes"]["last"])
-        no_frames = self.store.events(class_name="鼹鼠", outcome=MoleOutcome.KILLED)[0]
+        no_frames = self.store.events(class_name="鼹鼠", result="killed")[0]
         self.assertEqual(no_frames["keyframes"], {"appear": None, "last": None, "effect": None})
+
+    def test_events_by_result(self) -> None:
+        self.fill()
+        counts = {result: len(self.store.events(result=result)) for result in ("killed", "stolen", "escaped", "uncertain")}
+        self.assertEqual(counts, {"killed": 6, "stolen": 1, "escaped": 1, "uncertain": 1})
+        [stolen] = self.store.events(result="stolen")
+        self.assertEqual((stolen["class_name"], stolen["clicks"], stolen["effect_role"]), ("老鼠", 7, "kill_other"))
 
     def test_keyframe_names_are_checked(self) -> None:
         session = self.fill()

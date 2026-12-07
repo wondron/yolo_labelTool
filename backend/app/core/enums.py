@@ -73,23 +73,29 @@ class HoleState(StrEnum):
     EMPTY = "empty"  # 空：没有地鼠，或还没连续出现够久
     CONFIRMED = "confirmed"  # 确认出现：防抖通过，还没点过
     HITTING = "hitting"  # 打击中：已经点过
-    ENDED = "ended"  # 结束：地鼠不见了，正在等击杀特效判定结果
+    BEATEN = "beaten"  # 大怪已被打倒（出现了「X打掉」）：不再点，等奖励或被抢
+    ENDED = "ended"  # 结束：不见了，正在等判定结果（小怪等击杀特效，大怪等打掉、奖励或别的动物）
     COOLDOWN = "cooldown"  # 冷却：刚判定完，暂不认新地鼠，免得把消失动画当成新的一只
 
 
 class MoleOutcome(StrEnum):
-    KILLED = "killed"  # 打掉：消失前后在它的框里出现了击杀特效（赚钱或被抢）
-    ESCAPED = "escaped"  # 自己缩回去：观察完整，等满时间也没有击杀特效
+    """库里的结果；「打掉」和「被抢」都是 killed，靠 effect_role 区分（kill_self / kill_other）。"""
+
+    KILLED = "killed"  # 被打掉了：小怪出现「小怪打掉」或「小怪被抢」；大怪出现奖励（打掉），或被打倒后没等到奖励、白熊出现「白熊被抢」（被抢）
+    ESCAPED = "escaped"  # 超时：不见了或换成别的动物，也没有打掉的迹象
     UNCERTAIN = "uncertain"  # 判断不了，不计入统计；原因在 reason
 
 
 class ClassRole(StrEnum):
     """模型的每个类别在打地鼠里的作用。"""
 
-    MOLE = "mole"  # 洞里的地鼠，要点
-    BOSS = "boss"  # 不固定在洞里的大怪，要点；同一时间只认一只
+    MOLE = "mole"  # 洞里的小怪，要点
+    BOSS = "boss"  # 大怪：占三个洞，站在几个固定位置之一，要点
     SKIP = "skip"  # 占着洞但不能点
-    KILL_SELF = "kill_self"  # 击杀特效：自己打掉的（赚钱）
-    KILL_OTHER = "kill_other"  # 击杀特效：被别人抢了（被抢）
+    KILL_SELF = "kill_self"  # 小怪的击杀特效：自己打掉的（小怪打掉）
+    KILL_OTHER = "kill_other"  # 小怪的击杀特效：被别人抢了（小怪被抢）
+    BOSS_HIT = "boss_hit"  # 大怪被打倒（X打掉）：不再点，等奖励
+    BOSS_REWARD = "boss_reward"  # 大怪的奖励（X奖励）：自己打掉的；出现时屏幕点不了
+    BOSS_STOLEN = "boss_stolen"  # 大怪被抢（白熊被抢）：有这一类的大怪只凭它判被抢
     IGNORE = "ignore"  # 不参与
 

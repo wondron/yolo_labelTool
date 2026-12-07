@@ -1,59 +1,198 @@
-import { ChartColumn } from 'lucide-react'
+import type { CSSProperties } from 'react'
+import { ChartColumn, Gift } from 'lucide-react'
 import {
-  BOSS_SLOT, HOLE_STATE_LABELS, OUTCOME_LABELS, reasonLabel, slotLabel, type WhackHoleState, type WhackRecent,
+  HOLE_STATE_LABELS, RESULT_LABELS, reasonLabel, slotLabel, type WhackHoleState, type WhackRecent, type WhackRegion,
   type WhackSlot, type WhackStatus,
 } from '../../entities/whack'
+import { around, boardGeometry, type BoardGeometry } from './board'
 
-/** The colours the preview draws the hole circles in. */
+/** The colours the preview draws the holes and boss places in. */
 export const STATE_COLORS: Record<WhackHoleState, string> = {
   empty: '#aaaaaa',
   confirmed: '#ffd700',
   hitting: '#ff5a00',
+  beaten: '#aa3cc8',
   ended: '#00aaff',
   cooldown: '#6e6e6e',
 }
+
+/** Something stands in the slot, or is being decided. */
+const OCCUPIED: ReadonlySet<WhackHoleState> = new Set<WhackHoleState>(['confirmed', 'hitting', 'beaten', 'ended'])
+/** A cell's height, and from one row to the next, in pixels. */
+const CELL_PX = 58
+const ROW_PX = 68
+/** The board's SVG is this wide in its own units; it stretches across the board. */
+const SVG_WIDTH = 1000
 
 export function clockTime(at: string): string {
   const date = new Date(at)
   return Number.isNaN(date.getTime()) ? at : date.toLocaleTimeString('zh-CN', { hour12: false })
 }
 
-function SlotCard({ slot }: { slot: WhackSlot }) {
-  const present = slot.state === 'confirmed' || slot.state === 'hitting'
+/** The state's dot and name; a knocked-down boss also says what it waits for. */
+function StateTag({ state }: { state: WhackHoleState }) {
   return (
-    <li className={`wk-slot wk-slot-${slot.state}`}>
-      <div className="wk-slot-head">
-        <strong>{slotLabel(slot.slot)}</strong>
-        <span className="wk-slot-state">
-          <span className="wk-slot-dot" style={{ background: STATE_COLORS[slot.state] }} aria-hidden="true" />
-          {HOLE_STATE_LABELS[slot.state]}
-        </span>
+    <span className="wk-state">
+      <span className="wk-slot-dot" style={{ background: STATE_COLORS[state] }} aria-hidden="true" />
+      <span className="wk-state-label">{HOLE_STATE_LABELS[state]}{state === 'beaten' ? ' · 等奖励' : ''}</span>
+    </span>
+  )
+}
+
+/** Who stands there and how often it has been tapped. */
+function present(slot: WhackSlot): string {
+  const name = slot.className ?? '未知'
+  return slot.clicks > 0 ? `${name} · 已点 ${slot.clicks}` : name
+}
+
+/** Under the state: who stands there now, else how the last one ended. */
+function SlotDetail({ slot }: { slot: WhackSlot | undefined }) {
+  if (slot && OCCUPIED.has(slot.state)) return <p title={present(slot)}>{present(slot)}</p>
+  if (!slot?.lastResult) return <p className="wk-muted">—</p>
+  const name = slot.lastClassName ?? '未知'
+  const clicks = slot.lastClicks !== null ? ` · ${slot.lastClicks} 下` : ''
+  return (
+    <p className="wk-muted" title={`上一只：${name} ${RESULT_LABELS[slot.lastResult]}${clicks}`}>
+      上一只 {name} <span className={`wk-result-${slot.lastResult}`}>{RESULT_LABELS[slot.lastResult]}</span>{clicks}
+    </p>
+  )
+}
+
+function Cell({ hole, slot, coveredBy, regions, style }: {
+  hole: number
+  slot: WhackSlot | undefined
+  /** The boss standing over this hole: then only the hole's number shows. */
+  coveredBy?: WhackSlot
+  regions: readonly WhackRegion[]
+  style?: CSSProperties
+}) {
+  const state = slot?.state ?? 'empty'
+  return (
+    <li className={`wk-cell ${coveredBy ? 'wk-cell-covered' : `wk-tone-${state}`}`} style={style}
+      title={coveredBy ? `${hole + 1} 号洞在${slotLabel(coveredBy.slot, regions)}下面` : undefined}>
+      <div className="wk-cell-head">
+        <strong>{hole + 1}</strong>
+        {!coveredBy && <StateTag state={state} />}
       </div>
-      {present ? (
-        <p>{slot.className ?? '未知'}{slot.clicks > 0 ? ` · 已点 ${slot.clicks}` : ''}</p>
-      ) : slot.state === 'ended' ? (
-        <p>{slot.className ?? '未知'}{slot.clicks > 0 ? ` · 点了 ${slot.clicks}` : ''} · 等击杀特效</p>
-      ) : slot.lastOutcome ? (
-        <p className="wk-muted">上一只：{slot.lastClassName ?? '未知'} {OUTCOME_LABELS[slot.lastOutcome]}
-          {slot.lastClicks !== null ? ` · ${slot.lastClicks} 下` : ''}</p>
-      ) : (
-        <p className="wk-muted">—</p>
-      )}
+      {!coveredBy && <SlotDetail slot={slot} />}
     </li>
   )
 }
 
-function outcomeNote(entry: WhackRecent): string {
-  if (entry.outcome === 'uncertain') return reasonLabel(entry.reason)
-  if (entry.outcome === 'killed') return entry.effectClass ? `特效：${entry.effectClass}` : ''
-  return ''
+/** The holes as in the game (3-4-3 for the default ones); a boss standing in its place is drawn over its three holes. */
+function Board({ geometry, slots, regions }: {
+  geometry: BoardGeometry
+  slots: readonly WhackSlot[]
+  regions: readonly WhackRegion[]
+}) {
+  const count = geometry.cells.length
+  const bySlot = new Map(slots.map(slot => [slot.slot, slot]))
+  const bosses = slots.filter(slot => slot.slot < 0 && OCCUPIED.has(slot.state) && slot.holes.some(hole => hole < count))
+  const coveredBy = new Map<number, WhackSlot>()
+  for (const boss of bosses) for (const hole of boss.holes) coveredBy.set(hole, boss)
+  const height = (geometry.rows - 1) * ROW_PX + CELL_PX
+  const holesOf = (boss: WhackSlot) => boss.holes.filter(hole => hole < count).map(hole => geometry.cells[hole])
+
+  return (
+    <div className="wk-board" style={{ height }}>
+      <svg className="wk-board-hull" viewBox={`0 0 ${SVG_WIDTH} ${height}`} preserveAspectRatio="none" aria-hidden="true">
+        {bosses.map(boss => {
+          const corners = around(holesOf(boss).map(cell => ({ x: cell.x * SVG_WIDTH, y: cell.row * ROW_PX + CELL_PX / 2 })))
+          const color = STATE_COLORS[boss.state]
+          return (
+            <g key={boss.slot} opacity={0.24}>
+              <polygon points={corners.map(corner => `${corner.x},${corner.y}`).join(' ')} fill={color} stroke={color}
+                strokeWidth={CELL_PX} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+            </g>
+          )
+        })}
+      </svg>
+      <ol className="wk-board-holes" aria-label="各洞">
+        {geometry.cells.map((cell, hole) => (
+          <Cell key={hole} hole={hole} slot={bySlot.get(hole)} coveredBy={coveredBy.get(hole)} regions={regions}
+            style={{ left: `${cell.x * 100}%`, top: cell.row * ROW_PX, width: `${geometry.width * 100}%` }} />
+        ))}
+      </ol>
+      {bosses.map(boss => {
+        const cells = holesOf(boss)
+        const x = cells.reduce((sum, cell) => sum + cell.x, 0) / cells.length
+        const row = cells.reduce((sum, cell) => sum + cell.row, 0) / cells.length
+        return (
+          <div key={boss.slot} className={`wk-boss-tag wk-tone-${boss.state}`}
+            title={`${slotLabel(boss.slot, regions)}：${present(boss)}`}
+            style={{
+              left: `${x * 100}%`, top: row * ROW_PX + CELL_PX / 2, maxWidth: `${geometry.width * 150}%`,
+              borderColor: STATE_COLORS[boss.state],
+            }}>
+            <strong>{boss.className ?? '未知'}{boss.clicks > 0 ? ` ×${boss.clicks}` : ''}</strong>
+            <StateTag state={boss.state} />
+          </div>
+        )
+      })}
+    </div>
+  )
 }
 
-/** Each hole's state machine, and the moles decided last. */
+/** The whole board small, the holes of one place picked out. */
+function PlaceMap({ geometry, holes, color }: { geometry: BoardGeometry; holes: readonly number[]; color: string }) {
+  const rows = Math.max(geometry.rows - 1, 1)
+  return (
+    <svg className="wk-place-map" width={48} height={30} viewBox="0 0 48 30" aria-hidden="true">
+      {geometry.cells.map((cell, hole) => {
+        const mine = holes.includes(hole)
+        return <circle key={hole} cx={5 + cell.x * 38} cy={5 + (cell.row / rows) * 20} r={mine ? 3.8 : 2.6}
+          fill={mine ? color : '#d5dbe5'} />
+      })}
+    </svg>
+  )
+}
+
+/** One card per place a boss can stand, in the order of the places (left, middle, right for the default holes). */
+function BossPlaces({ places, geometry, regions }: {
+  places: readonly WhackSlot[]
+  geometry: BoardGeometry | null
+  regions: readonly WhackRegion[]
+}) {
+  return (
+    <ol className="wk-places">
+      {places.map(place => {
+        const occupied = OCCUPIED.has(place.state)
+        const blocker = occupied ? undefined : places.find(other => other.slot !== place.slot
+          && OCCUPIED.has(other.state) && other.holes.some(hole => place.holes.includes(hole)))
+        return (
+          <li key={place.slot} className={`wk-place wk-tone-${place.state}`}>
+            {geometry && place.holes.length > 0 && (
+              <PlaceMap geometry={geometry} holes={place.holes} color={occupied ? STATE_COLORS[place.state] : '#2c56a0'} />
+            )}
+            <div className="wk-place-body">
+              <div className="wk-cell-head">
+                <strong>{slotLabel(place.slot, regions)}</strong>
+                <StateTag state={place.state} />
+              </div>
+              {blocker
+                ? <p className="wk-muted">{slotLabel(blocker.slot, regions)} 占着共用的洞</p>
+                : <SlotDetail slot={place} />}
+            </div>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+function resultNote(entry: WhackRecent): string {
+  if (entry.result === 'uncertain') return reasonLabel(entry.reason)
+  return entry.effectClass ? `特效：${entry.effectClass}` : ''
+}
+
+/** Each hole's state machine laid out as the game shows the holes, the boss places, and what was decided last. */
 export function SlotsSection({ whack, onStats }: { whack: WhackStatus | null; onStats: () => void }) {
   const slots = whack?.slots ?? []
-  const holes = slots.filter(slot => slot.slot !== BOSS_SLOT)
-  const boss = slots.find(slot => slot.slot === BOSS_SLOT) ?? null
+  const regions = whack?.layout?.regions ?? []
+  const geometry = whack?.layout ? boardGeometry(whack.layout.points) : null
+  const holes = slots.filter(slot => slot.slot >= 0)
+  const places = slots.filter(slot => slot.slot < 0)
+  const fits = geometry !== null && holes.every(slot => slot.slot < geometry.cells.length)
   const recent = whack?.recent ?? []
   return (
     <section className="mg-panel">
@@ -62,18 +201,38 @@ export function SlotsSection({ whack, onStats }: { whack: WhackStatus | null; on
         <button type="button" className="mg-text-button" onClick={onStats}><ChartColumn size={14} />看统计</button>
       </div>
       <div className="wk-panel-body">
+        {whack?.rewardShowing && (
+          <p className="wk-reward" role="status">
+            <Gift size={15} aria-hidden="true" />大怪奖励出现中：屏幕点不了，暂停点击；这时还在场的小怪不计入统计。
+          </p>
+        )}
         {slots.length === 0 ? (
-          <p className="wk-muted">连接设备后显示每个洞的状态：空、确认出现、打击中、结束（等击杀特效）、冷却。</p>
+          <p className="wk-muted">
+            {'连接设备后按游戏里的排布显示每个洞（从上到下 3-4-3 个，从左往右、从上到下编号）：空、确认出现、打击中、等判定、冷却；'
+              + '大怪一只占三个洞，画在它占的洞上。'}
+          </p>
+        ) : fits ? (
+          <Board geometry={geometry} slots={slots} regions={regions} />
         ) : (
           <ol className="wk-slots">
-            {holes.map(slot => <SlotCard key={slot.slot} slot={slot} />)}
-            {boss && <SlotCard slot={boss} />}
+            {holes.map(slot => <Cell key={slot.slot} hole={slot.slot} slot={slot} regions={regions} />)}
           </ol>
         )}
 
-        <h3 className="wk-subhead">最近判定的地鼠</h3>
+        {places.length > 0 && (
+          <>
+            <h3 className="wk-subhead">大怪位置</h3>
+            <BossPlaces places={places} geometry={fits ? geometry : null} regions={regions} />
+            <p className="wk-hint">
+              {'大怪一只占三个洞，只站在这几个位置；共用洞的两个位置不会同时有大怪。被打倒（出现「X打掉」）后不再点它，'
+                + '等到「X奖励」算打掉，没等到或它的位置上出现别的动物算被抢。'}
+            </p>
+          </>
+        )}
+
+        <h3 className="wk-subhead">最近判定</h3>
         {recent.length === 0 ? (
-          <p className="wk-muted">每只地鼠判定后出现在这里：打掉、缩回去，或判断不了（不确定，不计入统计）。</p>
+          <p className="wk-muted">每只判定后出现在这里：打掉、被抢、超时，或判断不了（不确定，不计入统计）。</p>
         ) : (
           <div className="mg-table-scroll wk-recent">
             <table className="mg-table">
@@ -84,11 +243,11 @@ export function SlotsSection({ whack, onStats }: { whack: WhackStatus | null; on
                 {recent.map((entry, index) => (
                   <tr key={entry.id ?? `recent-${index}`}>
                     <td className="wk-nowrap">{clockTime(entry.at)}</td>
-                    <td className="wk-nowrap">{slotLabel(entry.slot)}</td>
+                    <td className="wk-nowrap">{slotLabel(entry.slot, regions)}</td>
                     <td>{entry.className ?? '未知'}</td>
-                    <td className={`wk-nowrap wk-outcome-${entry.outcome}`}>{OUTCOME_LABELS[entry.outcome]}</td>
+                    <td className={`wk-nowrap wk-result-${entry.result}`}>{RESULT_LABELS[entry.result]}</td>
                     <td className="mg-number">{entry.clicks}</td>
-                    <td className="wk-muted">{outcomeNote(entry)}</td>
+                    <td className="wk-muted wk-nowrap">{resultNote(entry)}</td>
                   </tr>
                 ))}
               </tbody>

@@ -1,5 +1,8 @@
 """whack.db: the sessions, every mole with its outcome (mole_events) and every tap on it (clicks).
 
+Killed by us (打掉) and stolen (被抢) are both outcome killed, told apart by effect_role (kill_self /
+kill_other); escaped is a time-out (超时). The reads below speak of the four results.
+
 One writer thread owns the writing connection: the loop hands records over through a queue and never
 waits for the disk. The keyframes (JPEG, next to the database) are written by the same thread. Readers
 (the stats endpoints) open connections of their own; WAL lets them read while it writes.
@@ -36,6 +39,13 @@ logger = logging.getLogger("whack.store")
 DB_NAME = "whack.db"
 KEYFRAME_DIR = "keyframes"
 KEYFRAME_NAME = re.compile(r"^\d{1,12}_(appear|last|effect)\.jpg$")
+# What the page calls a result → (outcome, effect_role) in mole_events
+RESULTS: dict[str, tuple[str, str | None]] = {
+    "killed": (MoleOutcome.KILLED.value, "kill_self"),
+    "stolen": (MoleOutcome.KILLED.value, "kill_other"),
+    "escaped": (MoleOutcome.ESCAPED.value, None),
+    "uncertain": (MoleOutcome.UNCERTAIN.value, None),
+}
 _BATCH = 200
 
 SCHEMA = """
@@ -56,7 +66,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS mole_events (
     id INTEGER PRIMARY KEY,
     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    slot INTEGER NOT NULL,               -- hole number from 0; -1: the boss
+    slot INTEGER NOT NULL,               -- hole number from 0; boss places -2, -3 …; -1: a boss, no places
     class_id INTEGER,
     class_name TEXT,                     -- the type: the class seen in most of its frames
     vote_share REAL NOT NULL CHECK (vote_share BETWEEN 0 AND 1),
@@ -64,8 +74,8 @@ CREATE TABLE IF NOT EXISTS mole_events (
     frames INTEGER NOT NULL CHECK (frames >= 0),
     outcome TEXT NOT NULL CHECK (outcome IN ('killed', 'escaped', 'uncertain')),
     reason TEXT,                         -- why uncertain
-    effect_class TEXT,                   -- the kill effect seen: 赚钱 / 被抢
-    effect_role TEXT CHECK (effect_role IN ('kill_self', 'kill_other')),
+    effect_class TEXT,                   -- the evidence: 小怪打掉 / 小怪被抢, X奖励 / 白熊被抢, X打掉
+    effect_role TEXT CHECK (effect_role IN ('kill_self', 'kill_other')),  -- by us / stolen
     clicks INTEGER NOT NULL CHECK (clicks >= 0),
     t_appear REAL NOT NULL,
     t_confirm REAL NOT NULL,
@@ -433,7 +443,10 @@ class WhackStore:
                 "SELECT s.id, s.started_at, s.ended_at, s.t_start, s.t_end, s.device, s.model, s.frame_width,"
                 " s.frame_height,"
                 " (SELECT COUNT(*) FROM mole_events m WHERE m.session_id = s.id) AS moles,"
-                " (SELECT COUNT(*) FROM mole_events m WHERE m.session_id = s.id AND m.outcome = 'killed') AS killed,"
+                " (SELECT COUNT(*) FROM mole_events m WHERE m.session_id = s.id AND m.outcome = 'killed'"
+                "  AND m.effect_role = 'kill_self') AS killed,"
+                " (SELECT COUNT(*) FROM mole_events m WHERE m.session_id = s.id AND m.outcome = 'killed'"
+                "  AND m.effect_role = 'kill_other') AS stolen,"
                 " (SELECT COUNT(*) FROM mole_events m WHERE m.session_id = s.id AND m.outcome = 'escaped') AS escaped,"
                 " (SELECT COUNT(*) FROM mole_events m WHERE m.session_id = s.id AND m.outcome = 'uncertain') AS uncertain,"
                 " (SELECT COUNT(*) FROM clicks c WHERE c.session_id = s.id) AS clicks"
@@ -447,19 +460,22 @@ class WhackStore:
                 "duration_s": round(row["t_end"] - row["t_start"], 1) if row["t_end"] is not None else None,
                 "device": row["device"], "model": row["model"], "frame_width": row["frame_width"],
                 "frame_height": row["frame_height"], "moles": row["moles"], "killed": row["killed"],
-                "escaped": row["escaped"], "uncertain": row["uncertain"], "clicks": row["clicks"],
+                "stolen": row["stolen"], "escaped": row["escaped"], "uncertain": row["uncertain"],
+                "clicks": row["clicks"],
             }
             for row in rows
         ]
 
     def events(self, *, session_id: int | None = None, class_name: str | None = None,
-               outcome: MoleOutcome | None = None, before_id: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
+               result: str | None = None, before_id: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        """result: killed (by us), stolen, escaped or uncertain."""
         connection = self._reader()
         if connection is None:
             return []
         conditions, params = [], []
-        for column, value in (("session_id", session_id), ("class_name", class_name),
-                              ("outcome", outcome.value if outcome else None)):
+        outcome, role = RESULTS[result] if result is not None else (None, None)
+        for column, value in (("session_id", session_id), ("class_name", class_name), ("outcome", outcome),
+                              ("effect_role", role)):
             if value is not None:
                 conditions.append(f"{column} = ?")
                 params.append(value)

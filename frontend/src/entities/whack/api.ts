@@ -4,7 +4,7 @@ import {
   toConfigPatch, toHolesBody, toWhackConfigState, toWhackDevices, toWhackEventDetail, toWhackEventsPage,
   toWhackHolesState, toWhackSessions, toWhackStats, toWhackStatus,
   type WhackConfig, type WhackConfigState, type WhackDevices, type WhackEffectFilter, type WhackEventDetail,
-  type WhackEventsPage, type WhackHoles, type WhackHolesState, type WhackOutcome, type WhackSessionRow,
+  type WhackEventsPage, type WhackHoles, type WhackHolesState, type WhackResult, type WhackSessionRow,
   type WhackStats, type WhackStatus,
 } from './model'
 
@@ -104,7 +104,8 @@ export async function getWhackSessions(signal?: AbortSignal, limit = 200): Promi
 export interface WhackEventsQuery {
   sessionId: number | null
   className?: string | null
-  outcome?: WhackOutcome | null
+  /** 打掉 / 被抢 / 超时 / 不确定 */
+  result?: WhackResult | null
   beforeId?: number | null
   limit?: number
 }
@@ -114,7 +115,7 @@ export async function getWhackEvents(params: WhackEventsQuery, signal?: AbortSig
   const query = new URLSearchParams({ limit: String(params.limit ?? 50) })
   if (params.sessionId !== null) query.set('session_id', String(params.sessionId))
   if (params.className) query.set('class_name', params.className)
-  if (params.outcome) query.set('outcome', params.outcome)
+  if (params.result) query.set('outcome', params.result)
   if (params.beforeId) query.set('before_id', String(params.beforeId))
   return checked(toWhackEventsPage(await requestJson(`/api/whack/events?${query}`, { signal, action })), action)
 }
