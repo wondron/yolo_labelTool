@@ -14,7 +14,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 
 from app.bootstrap.application import create_app
-from app.core.config.settings import LoggingSettings, Settings, StorageSettings, VideoSettings
+from app.core.config.settings import LoggingSettings, Settings, StorageSettings, VideoSettings, WhackSettings
 
 logging.disable(logging.ERROR)  # the failures tested here are logged on purpose
 
@@ -49,6 +49,7 @@ class AppCase(unittest.TestCase):
         return Settings(
             storage=StorageSettings(default_save_dir=self.save_dir, choice_file=self.temp / "output" / "save_dir.txt"),
             video=dataclasses.replace(self.video_settings),
+            whack=WhackSettings(data_dir=self.temp / "whack"),
             logging=LoggingSettings(log_dir=self.temp / "logs", save_to_file=False),
         )
 

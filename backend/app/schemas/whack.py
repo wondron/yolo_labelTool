@@ -1,0 +1,379 @@
+"""Wire shapes of /api/whack (whack-a-mole on an Android device)."""
+
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.services.whack.config import LIMITS
+
+ClassRoleWire = Literal["mole", "boss", "skip", "kill_self", "kill_other", "ignore"]
+OutcomeWire = Literal["killed", "escaped", "uncertain"]
+HoleStateWire = Literal["empty", "confirmed", "hitting", "ended", "cooldown"]
+KeyframeModeWire = Literal["all", "uncertain", "none"]
+EffectFilter = Literal["all", "kill_self", "kill_other"]
+
+
+def _limited(name: str, kind: type) -> Any:
+    low, high = LIMITS[name]
+    return Annotated[kind | None, Field(ge=low, le=high)]
+
+
+# -- config ---------------------------------------------------------------------------------------
+
+
+class WhackConfigItem(BaseModel):
+    confidence: float
+    effect_confidence: float
+    tap_interval_ms: int
+    hole_interval_ms: int
+    press_ms: int
+    max_clicks_per_mole: int
+    appear_frames: int
+    appear_ms: int
+    vanish_frames: int
+    vanish_ms: int
+    switch_frames: int
+    switch_ms: int
+    cooldown_ms: int
+    effect_wait_ms: int
+    effect_lead_ms: int
+    effect_margin: float
+    min_vote_share: float
+    max_frame_gap_ms: int
+    stale_frame_ms: int
+    scene_change_holes: int
+    scene_change_ms: int
+    keyframes: KeyframeModeWire
+    preview_fps: int
+    class_roles: dict[str, ClassRoleWire]
+
+
+class WhackConfigPatch(BaseModel):
+    """Only what changes; class_roles, when given, replaces the whole map (unlisted classes are moles)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confidence: _limited("confidence", float) = None
+    effect_confidence: _limited("effect_confidence", float) = None
+    tap_interval_ms: _limited("tap_interval_ms", int) = None
+    hole_interval_ms: _limited("hole_interval_ms", int) = None
+    press_ms: _limited("press_ms", int) = None
+    max_clicks_per_mole: _limited("max_clicks_per_mole", int) = None
+    appear_frames: _limited("appear_frames", int) = None
+    appear_ms: _limited("appear_ms", int) = None
+    vanish_frames: _limited("vanish_frames", int) = None
+    vanish_ms: _limited("vanish_ms", int) = None
+    switch_frames: _limited("switch_frames", int) = None
+    switch_ms: _limited("switch_ms", int) = None
+    cooldown_ms: _limited("cooldown_ms", int) = None
+    effect_wait_ms: _limited("effect_wait_ms", int) = None
+    effect_lead_ms: _limited("effect_lead_ms", int) = None
+    effect_margin: _limited("effect_margin", float) = None
+    min_vote_share: _limited("min_vote_share", float) = None
+    max_frame_gap_ms: _limited("max_frame_gap_ms", int) = None
+    stale_frame_ms: _limited("stale_frame_ms", int) = None
+    scene_change_holes: _limited("scene_change_holes", int) = None
+    scene_change_ms: _limited("scene_change_ms", int) = None
+    keyframes: KeyframeModeWire | None = None
+    preview_fps: _limited("preview_fps", int) = None
+    class_roles: dict[Annotated[str, Field(min_length=1, max_length=100)], ClassRoleWire] | None = None
+
+
+class WhackClassItem(BaseModel):
+    id: int
+    name: str
+    role: ClassRoleWire
+
+
+class WhackConfigResponse(BaseModel):
+    ok: bool = True
+    config: WhackConfigItem
+    defaults: WhackConfigItem
+    limits: dict[str, tuple[float, float]]
+    classes: list[WhackClassItem]  # the model's classes and what each one does
+
+
+# -- holes ----------------------------------------------------------------------------------------
+
+
+class HolePoint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+
+
+class WhackHolesItem(BaseModel):
+    """Where a mole of each hole stands (bottom middle of its box), as fractions of the frame."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    frame_width: int = Field(ge=16, le=20000, description="标定时的画面宽（像素）")
+    frame_height: int = Field(ge=16, le=20000)
+    radius: float = Field(gt=0, le=0.5, description="洞的半径，以画面高度为单位")
+    points: list[HolePoint] = Field(min_length=1, max_length=50, description="洞号即下标，从 0 起")
+
+
+class FrameSize(BaseModel):
+    width: int
+    height: int
+
+
+class WhackHolesResponse(BaseModel):
+    ok: bool = True
+    holes: WhackHolesItem
+    is_default: bool
+    frame: FrameSize | None  # the current frame, while connected
+    matches_frame: bool | None
+
+
+class WhackCalibrateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    seconds: float = Field(20.0, ge=5, le=120, description="收集多少秒的地鼠位置")
+
+
+# -- connection and status ------------------------------------------------------------------------
+
+
+class WhackConnectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    serial: str | None = Field(None, max_length=200, pattern=r"^[\w.:\-]+$", description="adb 序列号；只连了一台时可省略")
+    model_path: str | None = Field(None, max_length=500, description="ONNX 模型；省略时用默认模型")
+
+
+class WhackDeviceEntry(BaseModel):
+    serial: str
+    state: str
+    transport: Literal["usb", "tcp"]
+    model: str | None
+    product: str | None
+
+
+class ScrcpyServerItem(BaseModel):
+    version: str
+    source: str
+
+
+class WhackDevicesResponse(BaseModel):
+    ok: bool = True
+    adb: bool
+    adb_error: str | None
+    devices: list[WhackDeviceEntry]
+    connected_serial: str | None
+    scrcpy_server: ScrcpyServerItem | None
+    scrcpy_error: str | None
+
+
+class WhackDeviceInfo(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    serial: str | None = None
+    name: str | None = None
+    label: str | None = None
+    width: int | None = None
+    height: int | None = None
+    fps: float | None = None
+    frames: int | None = None
+    decode_errors: int | None = None
+    server_version: str | None = None
+    server_source: str | None = None
+
+
+class WhackModelInfo(BaseModel):
+    name: str
+    device: str
+    classes: int
+
+
+class WhackLoopInfo(BaseModel):
+    fps: float
+    detect_ms: float
+    frame_age_ms: float
+    frames: int
+    taps: int
+    tap_errors: int
+    pending: int
+    orphan_effects: int
+
+
+class WhackSessionItem(BaseModel):
+    id: int
+    started_at: str
+    ended_at: str | None
+    elapsed_s: float
+    taps: int
+    killed: int
+    escaped: int
+    uncertain: int
+
+
+class WhackSlotItem(BaseModel):
+    slot: int = Field(description="洞号从 0 起；-1 是大怪")
+    state: HoleStateWire
+    class_name: str | None
+    clicks: int
+    confidence: float | None
+    last_outcome: OutcomeWire | None
+    last_class_name: str | None
+    last_clicks: int | None
+
+
+class WhackRecentItem(BaseModel):
+    id: int | None
+    session_id: int
+    slot: int
+    class_name: str | None
+    outcome: OutcomeWire
+    reason: str | None
+    clicks: int
+    effect_class: str | None
+    at: str
+
+
+class WhackCalibrationItem(BaseModel):
+    status: Literal["running", "computing", "done", "failed"]
+    seconds: float
+    elapsed_s: float
+    frames: int
+    samples: int
+    holes: int | None
+    error: str | None
+
+
+class WhackStatusResponse(BaseModel):
+    """Also what /api/whack/ws pushes, a few times a second."""
+
+    ok: bool = True
+    state: Literal["idle", "connecting", "connected", "error"]
+    error: str | None
+    notice: str | None
+    device: WhackDeviceInfo | None
+    model: WhackModelInfo | None
+    loop: WhackLoopInfo | None
+    frame: FrameSize | None
+    holes_match: bool | None
+    session: WhackSessionItem | None
+    last_session: WhackSessionItem | None
+    slots: list[WhackSlotItem]
+    recent: list[WhackRecentItem]
+    calibration: WhackCalibrationItem | None
+    store_error: str | None
+
+
+# -- records --------------------------------------------------------------------------------------
+
+
+class HistogramBin(BaseModel):
+    clicks: int
+    count: int
+
+
+class WhackClassStats(BaseModel):
+    class_name: str
+    samples: int = Field(description="计入统计的样本数：打掉且没有 uncertain")
+    mode: int | None = Field(description="众数：最常见的打掉所需下数")
+    mode_share: float | None = Field(description="众数在样本里的占比")
+    share_of_samples: float | None = Field(description="这一类占全部样本的比例")
+    mean: float | None
+    median: float | None
+    min: int | None
+    max: int | None
+    histogram: list[HistogramBin]
+    killed: int
+    kill_self: int
+    kill_other: int
+    escaped: int
+    uncertain: int
+
+
+class WhackStatsResponse(BaseModel):
+    ok: bool = True
+    session_id: int | None
+    effect: EffectFilter
+    classes: list[WhackClassStats]
+    total_samples: int
+    total_moles: int
+    reasons: dict[str, int]
+
+
+class WhackSessionRow(BaseModel):
+    id: int
+    started_at: str
+    ended_at: str | None
+    duration_s: float | None
+    device: str | None
+    model: str | None
+    frame_width: int | None
+    frame_height: int | None
+    moles: int
+    killed: int
+    escaped: int
+    uncertain: int
+    clicks: int
+
+
+class WhackSessionsResponse(BaseModel):
+    ok: bool = True
+    sessions: list[WhackSessionRow]
+
+
+class WhackKeyframes(BaseModel):
+    appear: str | None
+    last: str | None
+    effect: str | None
+
+
+class WhackEventItem(BaseModel):
+    id: int
+    session_id: int
+    slot: int
+    class_name: str | None
+    vote_share: float
+    votes: dict[str, int]
+    frames: int
+    outcome: OutcomeWire
+    reason: str | None
+    effect_class: str | None
+    effect_role: Literal["kill_self", "kill_other"] | None
+    clicks: int
+    created_at: str
+    confirm_ms: float | None = Field(description="以下各时刻都是首次看到它之后的毫秒数")
+    first_click_ms: float | None
+    last_click_ms: float | None
+    last_seen_ms: float | None
+    vanish_ms: float | None
+    effect_ms: float | None
+    decided_ms: float | None
+    keyframes: WhackKeyframes
+
+
+class WhackTapItem(BaseModel):
+    n: int
+    x: float
+    y: float
+    frame_width: int
+    frame_height: int
+    frame_seq: int
+    t_frame: float
+    t_sent: float
+    t_down: float | None
+    t_up: float | None
+    ok: bool
+    error: str | None
+
+
+class WhackEventDetail(WhackEventItem):
+    taps: list[WhackTapItem]
+
+
+class WhackEventsResponse(BaseModel):
+    ok: bool = True
+    events: list[WhackEventItem]
+    next_before_id: int | None
+
+
+class WhackEventResponse(BaseModel):
+    ok: bool = True
+    event: WhackEventDetail

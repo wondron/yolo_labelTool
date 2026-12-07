@@ -28,3 +28,19 @@ AUTO_LABEL_CONFIG:
   use_gpu: true
   # 用第几块显卡，从 0 开始
   device_id: 0
+
+WHACK_CONFIG:
+  # 打地鼠页面：画面走 scrcpy 视频流，点击走 scrcpy 控制通道（不用 adb screencap / input tap）。
+  # 检测用上面 AUTO_LABEL_CONFIG 的默认模型和显卡设置。阈值、点击间隔、类别作用在页面上改。
+  # scrcpy-server 文件（scrcpy 3.x）。留空时自动找：PATH 里 scrcpy 同目录的 → pip 包 scrcpy-core 自带的
+  # 例：D:/tools/scrcpy-win64-v3.3.4/scrcpy-server
+  scrcpy_server: ""
+  # adb 可执行文件。留空时自动找：PATH → %LOCALAPPDATA%/Android/Sdk → ANDROID_HOME
+  adb: ""
+  # 画面长边上限（像素），0 为不缩放。模型输入是 640，1280 足够，解码也快
+  max_size: 1280
+  video_bit_rate: 8000000
+  # 设备录屏帧率上限，0 为不限
+  max_fps: 60
+  # 数据库 whack.db、关键帧截图、页面上改过的参数存在这里（相对 backend/）
+  data_dir: output/whack

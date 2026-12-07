@@ -252,6 +252,18 @@ export class FakeBackend {
       const waiting = [...this.frames.get(key)!.values()].filter(frame => frame.status === 'suggested')
       for (const frame of waiting) Object.assign(frame, path.endsWith('/confirm') ? { status: 'done', version: frame.version + 1 } : { status: 'pending', boxes: [] })
       await ok({ frames: waiting.length })
+    } else if (path === '/video-detect' && method === 'GET') {
+      // Also read on every page: the detect demo with nothing uploaded and nothing running
+      await ok({
+        defaults: { model_source: 'default', model_name: 'yolo26.onnx', confidence: 0.25, max_video_bytes: 2 ** 30, extensions: ['mp4', 'mov'] },
+        source: null, job: null,
+      })
+    } else if (path === '/whack/status') {
+      // Read on every page: the whack-a-mole loop as the backend answers it with no device connected
+      await ok({
+        state: 'idle', error: null, notice: null, device: null, model: null, loop: null, frame: null, holes_match: null,
+        session: null, last_session: null, slots: [], recent: [], calibration: null, store_error: null,
+      })
     } else if (path === '/dataset') {
       this.datasetRequest = request.postDataJSON() as BuildDatasetRequestWire
       await ok({

@@ -75,17 +75,18 @@ ERROR_CODES: dict[str, ErrorSpec] = {
     "VIDEO_DETECT_BUSY": ErrorSpec(409),
     "VIDEO_DETECT_SOURCE_NOT_FOUND": ErrorSpec(404),
     "VIDEO_DETECT_RESULT_NOT_FOUND": ErrorSpec(404),
-    # -- detect and tap (device screencap + adb input tap)
-    "DETECT_TAP_BUSY": ErrorSpec(409),
-    "DETECT_TAP_PREVIEW_NOT_FOUND": ErrorSpec(404),
+    # -- whack-a-mole on an Android device (scrcpy video + touch)
     "ADB_NOT_FOUND": ErrorSpec(503),
     "DEVICE_NOT_FOUND": ErrorSpec(404),
     "DEVICE_UNAUTHORIZED": ErrorSpec(403),
     "DEVICE_OFFLINE": ErrorSpec(409),
-    "TAP_INJECT_FAILED": ErrorSpec(502),
-    "SCREENCAP_FAILED": ErrorSpec(502),
-    "DISPLAY_ROTATION_UNAVAILABLE": ErrorSpec(502),
-    "COORD_SPACE_MISMATCH": ErrorSpec(502),
+    "SCRCPY_SERVER_NOT_FOUND": ErrorSpec(503),
+    "SCRCPY_FAILED": ErrorSpec(502),
+    "WHACK_BUSY": ErrorSpec(409),
+    "WHACK_NOT_CONNECTED": ErrorSpec(409),
+    "WHACK_HOLES_MISSING": ErrorSpec(422),
+    "WHACK_CALIBRATION_EMPTY": ErrorSpec(422),
+    "KEYFRAME_NOT_FOUND": ErrorSpec(404),
 }
 
 
@@ -304,15 +305,7 @@ def video_detect_result_not_found(detail: str) -> AppError:
     return AppError("VIDEO_DETECT_RESULT_NOT_FOUND", detail)
 
 
-# -- detect and tap --------------------------------------------------------------
-
-def detect_tap_busy(detail: str) -> AppError:
-    return AppError("DETECT_TAP_BUSY", detail)
-
-
-def detect_tap_preview_not_found(detail: str) -> AppError:
-    return AppError("DETECT_TAP_PREVIEW_NOT_FOUND", detail)
-
+# -- whack-a-mole ----------------------------------------------------------------
 
 def adb_not_found(detail: str) -> AppError:
     return AppError("ADB_NOT_FOUND", detail)
@@ -330,20 +323,32 @@ def device_offline(detail: str) -> AppError:
     return AppError("DEVICE_OFFLINE", detail)
 
 
-def tap_inject_failed(detail: str) -> AppError:
-    return AppError("TAP_INJECT_FAILED", detail)
+def scrcpy_server_not_found(detail: str) -> AppError:
+    return AppError("SCRCPY_SERVER_NOT_FOUND", detail)
 
 
-def screencap_failed(detail: str) -> AppError:
-    return AppError("SCREENCAP_FAILED", detail)
+def scrcpy_failed(detail: str) -> AppError:
+    return AppError("SCRCPY_FAILED", detail)
 
 
-def display_rotation_unavailable(detail: str) -> AppError:
-    return AppError("DISPLAY_ROTATION_UNAVAILABLE", detail)
+def whack_busy(detail: str) -> AppError:
+    return AppError("WHACK_BUSY", detail)
 
 
-def coord_space_mismatch(detail: str) -> AppError:
-    return AppError("COORD_SPACE_MISMATCH", detail)
+def whack_not_connected(detail: str) -> AppError:
+    return AppError("WHACK_NOT_CONNECTED", detail)
+
+
+def whack_holes_missing(detail: str) -> AppError:
+    return AppError("WHACK_HOLES_MISSING", detail)
+
+
+def whack_calibration_empty(detail: str) -> AppError:
+    return AppError("WHACK_CALIBRATION_EMPTY", detail)
+
+
+def keyframe_not_found(detail: str) -> AppError:
+    return AppError("KEYFRAME_NOT_FOUND", detail)
 
 # Codes for HTTPExceptions raised by the framework itself (404 route, 405 method, ...)
 _STATUS_CODES = {

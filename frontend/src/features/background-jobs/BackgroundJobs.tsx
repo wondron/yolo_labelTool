@@ -3,7 +3,7 @@ import { CheckCircle2, LoaderCircle, X, XCircle } from 'lucide-react'
 import { isLabelling, type AutoLabelJob } from '../../entities/auto-label'
 import { isTrainExportActive, secondsLeft, trainProgress, type TrainExportJob } from '../../entities/train-export'
 import { detectProgress, isPackaging, isVideoDetectActive, type VideoDetectJob } from '../../entities/video-detect'
-import { isDetectTapActive, tapProgress, type DetectTapJob } from '../../entities/detect-tap'
+import { isWhackTapping, type WhackStatus } from '../../entities/whack'
 import { formatRemaining } from '../../shared/lib'
 import { useWorkbench } from '../workbench'
 import './background-jobs.css'
@@ -78,38 +78,37 @@ function detectValue(job: VideoDetectJob): string {
   return `${job.currentFrame}/${job.totalFrames}`
 }
 
-/**
- * Long jobs on every page: training, export, auto labelling and detect-demo show their progress in the top bar,
- * and say so when they end while another page is shown. Their own page shows them in full instead.
- */
-function detectTapValue(job: DetectTapJob): string {
-  if (job.status === 'starting') return '启动中'
-  if (job.status === 'cancelling') return '停止中'
-  return `${job.tapsDone}/${job.maxTaps}`
+/** A session that ended on its own (the device went away), not because someone pressed stop. */
+function whackBroke(status: WhackStatus): boolean {
+  return status.state === 'error'
 }
 
-export function BackgroundJobs({ page, onDataset, onAutoLabel, onDetect, onDetectTap, onReview }: {
-  page: 'dataset' | 'auto' | 'detect' | 'detect-tap' | 'other'
+/**
+ * Long jobs on every page: training, export, auto labelling, detect-demo and whack-a-mole show their progress in
+ * the top bar, and say so when they end while another page is shown. Their own page shows them in full instead.
+ */
+export function BackgroundJobs({ page, onDataset, onAutoLabel, onDetect, onWhack, onReview }: {
+  page: 'dataset' | 'auto' | 'detect' | 'whack' | 'other'
   onDataset: () => void
   onAutoLabel: () => void
   onDetect: () => void
-  onDetectTap: () => void
+  onWhack: () => void
   /** Open the frames of this video that wait to be confirmed. */
   onReview: (videoKey: string) => void
 }) {
-  const { trainExport, autoLabel, videoDetect, detectTap, videos } = useWorkbench()
+  const { trainExport, autoLabel, videoDetect, whack, videos } = useWorkbench()
   const train = trainExport?.job ?? null
   const auto = autoLabel?.job ?? null
   const detect = videoDetect?.job ?? null
-  const tap = detectTap?.job ?? null
   const training = isTrainExportActive(train)
   const labelling = isLabelling(auto)
   const detecting = isVideoDetectActive(detect)
-  const tapping = isDetectTapActive(tap)
+  const tapping = isWhackTapping(whack)
+  const session = whack?.session ?? null
   const [trainNotice, dismissTrain] = useEndNotice(train, training, page === 'dataset', job => job.status !== 'cancelled')
   const [autoNotice, dismissAuto] = useEndNotice(auto, labelling, page === 'auto', job => job.status !== 'cancelled')
   const [detectNotice, dismissDetect] = useEndNotice(detect, detecting, page === 'detect', job => job.status !== 'cancelled')
-  const [tapNotice, dismissTap] = useEndNotice(tap, tapping, page === 'detect-tap', job => job.status !== 'cancelled')
+  const [whackNotice, dismissWhack] = useEndNotice(whack, tapping, page === 'whack', whackBroke)
 
   const left = train && training && train.kind === 'train' && trainExport
     ? secondsLeft(trainExport.epochSamples, train.totalEpochs, Date.now())
@@ -122,11 +121,11 @@ export function BackgroundJobs({ page, onDataset, onAutoLabel, onDetect, onDetec
   const tabTitle = trainText ? `${trainText.text} ${trainText.value}`
     : auto && labelling ? `自动标注 ${autoValue(auto)}`
       : detect && detecting ? `检测展示 ${detectValue(detect)}`
-        : tap && tapping ? `检测并点击 ${detectTapValue(tap)}`
+        : session && tapping ? `打地鼠 已点 ${session.taps}`
           : ended(trainNotice, trainNotice?.kind === 'export' ? '导出' : '训练')
             ?? ended(autoNotice, '自动标注')
             ?? ended(detectNotice, '检测展示')
-            ?? ended(tapNotice, '检测并点击')
+            ?? (whackNotice ? '打地鼠中断' : null)
   useEffect(() => {
     document.title = tabTitle ? `${tabTitle} · ${APP_TITLE}` : APP_TITLE
   }, [tabTitle])
@@ -170,15 +169,14 @@ export function BackgroundJobs({ page, onDataset, onAutoLabel, onDetect, onDetec
     pills.push(<Notice key="detect" ok={done} text={done ? '检测展示完成' : '检测展示出错'} action="查看"
       onOpen={() => { dismissDetect(); onDetect() }} onDismiss={dismissDetect} />)
   }
-  if (tap && tapping && page !== 'detect-tap') {
-    pills.push(<Pill key="detect-tap" label={`正在检测并点击，已点 ${tap.tapsDone} / ${tap.maxTaps}，查看`} onClick={onDetectTap}
-      progress={tapping ? tapProgress(tap) : null}>
-      <span className="job-pill-text">检测并点击</span><span className="job-pill-value">{detectTapValue(tap)}</span>
+  if (session && tapping && page !== 'whack') {
+    pills.push(<Pill key="whack" label={`正在打地鼠，已点 ${session.taps} 下，打掉 ${session.killed} 只，查看`} onClick={onWhack}
+      progress={null}>
+      <span className="job-pill-text">打地鼠</span><span className="job-pill-value">{session.killed} 只</span>
     </Pill>)
-  } else if (tapNotice) {
-    const done = tapNotice.status === 'finished'
-    pills.push(<Notice key="detect-tap" ok={done} text={done ? '检测并点击完成' : '检测并点击出错'} action="查看"
-      onOpen={() => { dismissTap(); onDetectTap() }} onDismiss={dismissTap} />)
+  } else if (whackNotice) {
+    pills.push(<Notice key="whack" ok={false} text="打地鼠中断" action="查看"
+      onOpen={() => { dismissWhack(); onWhack() }} onDismiss={dismissWhack} />)
   }
 
   if (pills.length === 0) return null

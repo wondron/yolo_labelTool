@@ -68,6 +68,23 @@ class AutoLabelSettings:
 
 
 @dataclass(frozen=True, slots=True)
+class WhackSettings:
+    """打地鼠：scrcpy 的启动参数和数据目录。阈值、间隔、类别作用在页面上改（存在 data_dir/config.json）。"""
+
+    # scrcpy-server 文件；None 时自动找（PATH 里 scrcpy 同目录的 → scrcpy-core 包自带的）
+    scrcpy_server: Path | None = None
+    # adb 可执行文件；None 时自动找（PATH → Android SDK → ANDROID_HOME）
+    adb: Path | None = None
+    # 画面长边上限（像素），0 为不缩放。检测模型输入 640，1280 足够，解码也快
+    max_size: int = 1280
+    video_bit_rate: int = 8_000_000
+    # 0 为不限
+    max_fps: int = 60
+    # 数据库 whack.db、关键帧截图、页面上改过的参数
+    data_dir: Path = OUTPUT_DIR / "whack"
+
+
+@dataclass(frozen=True, slots=True)
 class LoggingSettings:
     log_dir: Path = OUTPUT_DIR / "logs"
     save_to_file: bool = True
@@ -80,6 +97,7 @@ class Settings:
     storage: StorageSettings = field(default_factory=StorageSettings)
     video: VideoSettings = field(default_factory=VideoSettings)
     auto_label: AutoLabelSettings = field(default_factory=AutoLabelSettings)
+    whack: WhackSettings = field(default_factory=WhackSettings)
     logging: LoggingSettings = field(default_factory=LoggingSettings)
 
 
@@ -118,6 +136,13 @@ def _path(section: Mapping[str, Any], name: str, key: str, default: Path) -> Pat
     if not text:
         raise ValueError(f"{name}.{key} must not be empty")
     return (BACKEND_DIR / Path(text).expanduser()).resolve()
+
+
+def _optional_path(section: Mapping[str, Any], key: str) -> Path | None:
+    """Empty or missing: None. Relative paths start at backend/."""
+    raw = section.get(key)
+    text = "" if raw is None else str(raw).strip()
+    return (BACKEND_DIR / Path(text).expanduser()).resolve() if text else None
 
 
 def _boolean(section: Mapping[str, Any], name: str, key: str, default: bool) -> bool:
@@ -173,8 +198,22 @@ def _auto_label(config: Mapping[str, Any]) -> AutoLabelSettings:
     )
 
 
+def _whack(config: Mapping[str, Any]) -> WhackSettings:
+    name = "WHACK_CONFIG"
+    section = _section(config, name)
+    defaults = WhackSettings()
+    return WhackSettings(
+        scrcpy_server=_optional_path(section, "scrcpy_server"),
+        adb=_optional_path(section, "adb"),
+        max_size=_integer(section, name, "max_size", defaults.max_size, 0, 8192),
+        video_bit_rate=_integer(section, name, "video_bit_rate", defaults.video_bit_rate, 500_000, 100_000_000),
+        max_fps=_integer(section, name, "max_fps", defaults.max_fps, 0, 240),
+        data_dir=_path(section, name, "data_dir", defaults.data_dir),
+    )
+
+
 def load_settings(path: Path = DEFAULT_YAML_PATH) -> Settings:
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(config, Mapping):
         raise ValueError(f"{path} must contain a YAML mapping at the document root")
-    return Settings(storage=_storage(config), video=_video(config), auto_label=_auto_label(config))
+    return Settings(storage=_storage(config), video=_video(config), auto_label=_auto_label(config), whack=_whack(config))

@@ -1,0 +1,949 @@
+import type {
+  WhackCalibrationStatusWire, WhackCalibrationWire, WhackClassRoleWire, WhackClassStatsWire, WhackClassWire,
+  WhackConfigPatchWire, WhackConfigResponseWire, WhackConfigWire, WhackDeviceEntryWire, WhackDeviceInfoWire,
+  WhackDevicesResponseWire, WhackEffectFilterWire, WhackEngineStateWire, WhackEventDetailWire, WhackEventWire,
+  WhackEventsResponseWire, WhackFrameSizeWire, WhackHistogramBinWire, WhackHoleStateWire, WhackHolesResponseWire,
+  WhackHolesWire, WhackKeyframeModeWire, WhackKeyframesWire, WhackLoopInfoWire, WhackModelInfoWire,
+  WhackOutcomeWire, WhackRecentWire, WhackScrcpyServerWire, WhackSessionRowWire, WhackSessionsResponseWire,
+  WhackSessionWire, WhackSlotWire, WhackStatsResponseWire, WhackStatusWire, WhackTapWire,
+} from '../../shared/api'
+import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../shared/lib'
+
+export type WhackClassRole = WhackClassRoleWire
+export type WhackOutcome = WhackOutcomeWire
+export type WhackHoleState = WhackHoleStateWire
+export type WhackKeyframeMode = WhackKeyframeModeWire
+export type WhackEffectFilter = WhackEffectFilterWire
+export type WhackEngineState = WhackEngineStateWire
+export type WhackCalibrationStatus = WhackCalibrationStatusWire
+
+/** The slot of the big one that is not in a hole. */
+export const BOSS_SLOT = -1
+
+export const CLASS_ROLES: readonly WhackClassRole[] = ['mole', 'boss', 'skip', 'kill_self', 'kill_other', 'ignore']
+export const OUTCOMES: readonly WhackOutcome[] = ['killed', 'escaped', 'uncertain']
+export const HOLE_STATES: readonly WhackHoleState[] = ['empty', 'confirmed', 'hitting', 'ended', 'cooldown']
+export const KEYFRAME_MODES: readonly WhackKeyframeMode[] = ['all', 'uncertain', 'none']
+export const EFFECT_FILTERS: readonly WhackEffectFilter[] = ['all', 'kill_self', 'kill_other']
+const ENGINE_STATES: readonly WhackEngineState[] = ['idle', 'connecting', 'connected', 'error']
+const CALIBRATION_STATUSES: readonly WhackCalibrationStatus[] = ['running', 'computing', 'done', 'failed']
+const TRANSPORTS = ['usb', 'tcp'] as const
+const KILL_ROLES = ['kill_self', 'kill_other'] as const
+
+export const ROLE_LABELS: Record<WhackClassRole, string> = {
+  mole: '地鼠：要点',
+  boss: '大怪：要点',
+  skip: '不能点',
+  kill_self: '击杀特效：自己打掉',
+  kill_other: '击杀特效：被别人抢',
+  ignore: '不参与',
+}
+
+export const OUTCOME_LABELS: Record<WhackOutcome, string> = {
+  killed: '打掉',
+  escaped: '缩回去',
+  uncertain: '不确定',
+}
+
+export const HOLE_STATE_LABELS: Record<WhackHoleState, string> = {
+  empty: '空',
+  confirmed: '确认出现',
+  hitting: '打击中',
+  ended: '结束',
+  cooldown: '冷却',
+}
+
+export const EFFECT_FILTER_LABELS: Record<WhackEffectFilter, string> = {
+  all: '赚钱和被抢都算',
+  kill_self: '只算赚钱',
+  kill_other: '只算被抢',
+}
+
+export const KEYFRAME_MODE_LABELS: Record<WhackKeyframeMode, string> = {
+  all: '每只都存',
+  uncertain: '只存不确定的',
+  none: '不存',
+}
+
+/** Why a mole is uncertain (not counted). */
+export const REASON_LABELS: Record<string, string> = {
+  frame_gap: '画面中断',
+  scene_change: '多个洞同时清空（换场景）',
+  contested_effect: '击杀特效分不清是谁的',
+  type_unclear: '类型投票不明确',
+  no_clicks: '没点过却被打掉',
+  tap_failed: '有点击没发出去',
+  max_clicks: '点满上限还没打掉',
+  started_midway: '开始时已经在场',
+  stopped: '停止时还在场',
+}
+
+export function reasonLabel(reason: string | null): string {
+  if (!reason) return ''
+  return REASON_LABELS[reason] ?? reason
+}
+
+/** 「3 号洞」 for holes, 「大怪」 for the boss slot; holes are numbered from 1 on the page. */
+export function slotLabel(slot: number): string {
+  return slot === BOSS_SLOT ? '大怪' : `${slot + 1} 号洞`
+}
+
+// --- status ---
+
+export interface WhackFrameSize {
+  width: number
+  height: number
+}
+
+export interface WhackDeviceInfo {
+  serial: string | null
+  name: string | null
+  label: string | null
+  width: number | null
+  height: number | null
+  fps: number | null
+  frames: number | null
+  decodeErrors: number | null
+  serverVersion: string | null
+  serverSource: string | null
+}
+
+export interface WhackModelInfo {
+  name: string
+  device: string
+  classes: number
+}
+
+export interface WhackLoopInfo {
+  fps: number
+  detectMs: number
+  frameAgeMs: number
+  frames: number
+  taps: number
+  tapErrors: number
+  pending: number
+  orphanEffects: number
+}
+
+export interface WhackSession {
+  id: number
+  startedAt: string
+  endedAt: string | null
+  elapsedS: number
+  taps: number
+  killed: number
+  escaped: number
+  uncertain: number
+}
+
+export interface WhackSlot {
+  slot: number
+  state: WhackHoleState
+  className: string | null
+  clicks: number
+  confidence: number | null
+  lastOutcome: WhackOutcome | null
+  lastClassName: string | null
+  lastClicks: number | null
+}
+
+export interface WhackRecent {
+  id: number | null
+  sessionId: number
+  slot: number
+  className: string | null
+  outcome: WhackOutcome
+  reason: string | null
+  clicks: number
+  effectClass: string | null
+  at: string
+}
+
+export interface WhackCalibration {
+  status: WhackCalibrationStatus
+  seconds: number
+  elapsedS: number
+  frames: number
+  samples: number
+  holes: number | null
+  error: string | null
+}
+
+export interface WhackStatus {
+  state: WhackEngineState
+  error: string | null
+  notice: string | null
+  device: WhackDeviceInfo | null
+  model: WhackModelInfo | null
+  loop: WhackLoopInfo | null
+  frame: WhackFrameSize | null
+  holesMatch: boolean | null
+  session: WhackSession | null
+  lastSession: WhackSession | null
+  slots: readonly WhackSlot[]
+  recent: readonly WhackRecent[]
+  calibration: WhackCalibration | null
+  storeError: string | null
+}
+
+/** null or undefined → null; anything else must pass `read`, else the whole body is rejected. */
+function optional<T>(value: unknown, read: (value: unknown) => T | null): T | null | undefined {
+  if (value === null || value === undefined) return null
+  const mapped = read(value)
+  return mapped === null ? undefined : mapped
+}
+
+/** A list where every entry must map. */
+function listOf<T>(value: unknown, read: (value: unknown) => T | null): T[] | null {
+  if (!Array.isArray(value)) return null
+  const list: T[] = []
+  for (const entry of value) {
+    const mapped = read(entry)
+    if (mapped === null) return null
+    list.push(mapped)
+  }
+  return list
+}
+
+function asInteger(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) ? value : null
+}
+
+function toFrameSize(value: unknown): WhackFrameSize | null {
+  const body = untrusted<WhackFrameSizeWire>(value)
+  const width = asCount(body?.width)
+  const height = asCount(body?.height)
+  if (width === null || height === null || width === 0 || height === 0) return null
+  return { width, height }
+}
+
+function toDeviceInfo(value: unknown): WhackDeviceInfo | null {
+  const body = untrusted<WhackDeviceInfoWire>(value)
+  if (!body) return null
+  return {
+    serial: asText(body.serial),
+    name: asText(body.name),
+    label: asText(body.label),
+    width: asCount(body.width),
+    height: asCount(body.height),
+    fps: asFiniteNumber(body.fps),
+    frames: asCount(body.frames),
+    decodeErrors: asCount(body.decode_errors),
+    serverVersion: asText(body.server_version),
+    serverSource: asText(body.server_source),
+  }
+}
+
+function toModelInfo(value: unknown): WhackModelInfo | null {
+  const body = untrusted<WhackModelInfoWire>(value)
+  const name = asText(body?.name)
+  const device = asText(body?.device)
+  const classes = asCount(body?.classes)
+  if (!name || !device || classes === null) return null
+  return { name, device, classes }
+}
+
+function toLoopInfo(value: unknown): WhackLoopInfo | null {
+  const body = untrusted<WhackLoopInfoWire>(value)
+  const fps = asFiniteNumber(body?.fps)
+  const detectMs = asFiniteNumber(body?.detect_ms)
+  const frameAgeMs = asFiniteNumber(body?.frame_age_ms)
+  const frames = asCount(body?.frames)
+  const taps = asCount(body?.taps)
+  const tapErrors = asCount(body?.tap_errors)
+  const pending = asCount(body?.pending)
+  const orphanEffects = asCount(body?.orphan_effects)
+  if (
+    fps === null || detectMs === null || frameAgeMs === null || frames === null || taps === null
+    || tapErrors === null || pending === null || orphanEffects === null
+  ) {
+    return null
+  }
+  return { fps, detectMs, frameAgeMs, frames, taps, tapErrors, pending, orphanEffects }
+}
+
+function toSession(value: unknown): WhackSession | null {
+  const body = untrusted<WhackSessionWire>(value)
+  const id = asCount(body?.id)
+  const startedAt = asText(body?.started_at)
+  const elapsedS = asFiniteNumber(body?.elapsed_s)
+  const taps = asCount(body?.taps)
+  const killed = asCount(body?.killed)
+  const escaped = asCount(body?.escaped)
+  const uncertain = asCount(body?.uncertain)
+  if (
+    !body || id === null || !startedAt || elapsedS === null || taps === null || killed === null
+    || escaped === null || uncertain === null
+  ) {
+    return null
+  }
+  return { id, startedAt, endedAt: asText(body.ended_at), elapsedS, taps, killed, escaped, uncertain }
+}
+
+function toSlot(value: unknown): WhackSlot | null {
+  const body = untrusted<WhackSlotWire>(value)
+  const slot = asInteger(body?.slot)
+  const state = asOneOf(body?.state, HOLE_STATES)
+  const clicks = asCount(body?.clicks)
+  if (!body || slot === null || slot < BOSS_SLOT || !state || clicks === null) return null
+  const lastOutcome = optional(body.last_outcome, entry => asOneOf(entry, OUTCOMES))
+  if (lastOutcome === undefined) return null
+  return {
+    slot, state, clicks, lastOutcome,
+    className: asText(body.class_name),
+    confidence: asFiniteNumber(body.confidence),
+    lastClassName: asText(body.last_class_name),
+    lastClicks: asCount(body.last_clicks),
+  }
+}
+
+function toRecent(value: unknown): WhackRecent | null {
+  const body = untrusted<WhackRecentWire>(value)
+  const sessionId = asCount(body?.session_id)
+  const slot = asInteger(body?.slot)
+  const outcome = asOneOf(body?.outcome, OUTCOMES)
+  const clicks = asCount(body?.clicks)
+  const at = asText(body?.at)
+  if (!body || sessionId === null || slot === null || !outcome || clicks === null || !at) return null
+  return {
+    id: asCount(body.id), sessionId, slot, outcome, clicks, at,
+    className: asText(body.class_name),
+    reason: asText(body.reason),
+    effectClass: asText(body.effect_class),
+  }
+}
+
+function toCalibration(value: unknown): WhackCalibration | null {
+  const body = untrusted<WhackCalibrationWire>(value)
+  const status = asOneOf(body?.status, CALIBRATION_STATUSES)
+  const seconds = asFiniteNumber(body?.seconds)
+  const elapsedS = asFiniteNumber(body?.elapsed_s)
+  const frames = asCount(body?.frames)
+  const samples = asCount(body?.samples)
+  if (!body || !status || seconds === null || elapsedS === null || frames === null || samples === null) return null
+  return { status, seconds, elapsedS, frames, samples, holes: asCount(body.holes), error: asText(body.error) }
+}
+
+export function toWhackStatus(value: unknown): WhackStatus | null {
+  const body = untrusted<WhackStatusWire>(value)
+  const state = asOneOf(body?.state, ENGINE_STATES)
+  const slots = listOf(body?.slots, toSlot)
+  const recent = listOf(body?.recent, toRecent)
+  if (!body || !state || !slots || !recent) return null
+  const device = optional(body.device, toDeviceInfo)
+  const model = optional(body.model, toModelInfo)
+  const loop = optional(body.loop, toLoopInfo)
+  const frame = optional(body.frame, toFrameSize)
+  const session = optional(body.session, toSession)
+  const lastSession = optional(body.last_session, toSession)
+  const calibration = optional(body.calibration, toCalibration)
+  if (
+    device === undefined || model === undefined || loop === undefined || frame === undefined
+    || session === undefined || lastSession === undefined || calibration === undefined
+  ) {
+    return null
+  }
+  return {
+    state, device, model, loop, frame, session, lastSession, slots, recent, calibration,
+    error: asText(body.error),
+    notice: asText(body.notice),
+    holesMatch: typeof body.holes_match === 'boolean' ? body.holes_match : null,
+    storeError: asText(body.store_error),
+  }
+}
+
+/** Connected or connecting: the page and the background pill keep watching. */
+export function isWhackActive(status: WhackStatus | null | undefined): boolean {
+  return status?.state === 'connecting' || status?.state === 'connected' || Boolean(status?.session)
+}
+
+/** Tapping right now. */
+export function isWhackTapping(status: WhackStatus | null | undefined): boolean {
+  return status?.state === 'connected' && Boolean(status.session)
+}
+
+export function deviceLabel(device: WhackDeviceInfo | null): string {
+  if (!device) return '设备'
+  return device.label ?? device.name ?? device.serial ?? '设备'
+}
+
+/** What the page title line says about the connection. */
+export function statusTitle(status: WhackStatus): string {
+  if (status.state === 'connecting') return '正在连接设备…'
+  if (status.state === 'error') return '连接出错'
+  if (status.state === 'idle') return '没有连接设备'
+  if (status.calibration?.status === 'running') return '正在标定洞位…'
+  if (status.session) return '正在点击'
+  return '已连接，只检测不点击'
+}
+
+// --- devices ---
+
+export interface WhackDeviceEntry {
+  serial: string
+  state: string
+  transport: 'usb' | 'tcp'
+  model: string | null
+  product: string | null
+}
+
+export interface WhackDevices {
+  adb: boolean
+  adbError: string | null
+  devices: readonly WhackDeviceEntry[]
+  connectedSerial: string | null
+  scrcpyServer: { version: string; source: string } | null
+  scrcpyError: string | null
+}
+
+function toDeviceEntry(value: unknown): WhackDeviceEntry | null {
+  const body = untrusted<WhackDeviceEntryWire>(value)
+  const serial = asText(body?.serial)
+  const state = asText(body?.state)
+  const transport = asOneOf(body?.transport, TRANSPORTS)
+  if (!body || !serial || !state || !transport) return null
+  return { serial, state, transport, model: asText(body.model), product: asText(body.product) }
+}
+
+export function toWhackDevices(value: unknown): WhackDevices | null {
+  const body = untrusted<WhackDevicesResponseWire>(value)
+  const devices = listOf(body?.devices, toDeviceEntry)
+  if (!body || typeof body.adb !== 'boolean' || !devices) return null
+  const server = untrusted<WhackScrcpyServerWire>(body.scrcpy_server)
+  const version = asText(server?.version)
+  const source = asText(server?.source)
+  return {
+    adb: body.adb,
+    adbError: asText(body.adb_error),
+    devices,
+    connectedSerial: asText(body.connected_serial),
+    scrcpyServer: version && source ? { version, source } : null,
+    scrcpyError: asText(body.scrcpy_error),
+  }
+}
+
+/** Only a device in adb state 「device」 can be connected (not unauthorized / offline). */
+export function isDeviceUsable(device: WhackDeviceEntry): boolean {
+  return device.state === 'device'
+}
+
+export function deviceEntryLabel(device: WhackDeviceEntry): string {
+  const name = device.model ?? device.product
+  const transport = device.transport === 'usb' ? 'USB' : '网络'
+  return name ? `${name}（${device.serial}，${transport}）` : `${device.serial}（${transport}）`
+}
+
+export function deviceStateLabel(state: string): string {
+  if (state === 'device') return '可用'
+  if (state === 'unauthorized') return '未授权：请在设备上允许 USB 调试'
+  if (state === 'offline') return '离线'
+  return state
+}
+
+// --- config ---
+
+export interface WhackConfig {
+  confidence: number
+  effectConfidence: number
+  tapIntervalMs: number
+  holeIntervalMs: number
+  pressMs: number
+  maxClicksPerMole: number
+  appearFrames: number
+  appearMs: number
+  vanishFrames: number
+  vanishMs: number
+  switchFrames: number
+  switchMs: number
+  cooldownMs: number
+  effectWaitMs: number
+  effectLeadMs: number
+  effectMargin: number
+  minVoteShare: number
+  maxFrameGapMs: number
+  staleFrameMs: number
+  sceneChangeHoles: number
+  sceneChangeMs: number
+  keyframes: WhackKeyframeMode
+  previewFps: number
+  classRoles: Readonly<Record<string, WhackClassRole>>
+}
+
+/** The numeric tunables, by their name in the page model. */
+export type WhackNumberKey = Exclude<keyof WhackConfig, 'keyframes' | 'classRoles'>
+
+export interface WhackClass {
+  id: number
+  name: string
+  role: WhackClassRole
+}
+
+export interface WhackConfigState {
+  config: WhackConfig
+  defaults: WhackConfig
+  limits: Readonly<Partial<Record<WhackNumberKey, readonly [number, number]>>>
+  classes: readonly WhackClass[]
+}
+
+/** Page name → wire name of every numeric tunable. */
+export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>> = {
+  confidence: 'confidence',
+  effectConfidence: 'effect_confidence',
+  tapIntervalMs: 'tap_interval_ms',
+  holeIntervalMs: 'hole_interval_ms',
+  pressMs: 'press_ms',
+  maxClicksPerMole: 'max_clicks_per_mole',
+  appearFrames: 'appear_frames',
+  appearMs: 'appear_ms',
+  vanishFrames: 'vanish_frames',
+  vanishMs: 'vanish_ms',
+  switchFrames: 'switch_frames',
+  switchMs: 'switch_ms',
+  cooldownMs: 'cooldown_ms',
+  effectWaitMs: 'effect_wait_ms',
+  effectLeadMs: 'effect_lead_ms',
+  effectMargin: 'effect_margin',
+  minVoteShare: 'min_vote_share',
+  maxFrameGapMs: 'max_frame_gap_ms',
+  staleFrameMs: 'stale_frame_ms',
+  sceneChangeHoles: 'scene_change_holes',
+  sceneChangeMs: 'scene_change_ms',
+  previewFps: 'preview_fps',
+}
+
+/** Fractions (0..1, shown with two decimals); the rest are whole numbers. */
+export const FRACTION_KEYS: ReadonlySet<WhackNumberKey> = new Set<WhackNumberKey>([
+  'confidence', 'effectConfidence', 'effectMargin', 'minVoteShare',
+])
+
+function toClassRoles(value: unknown): Record<string, WhackClassRole> | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const roles: Record<string, WhackClassRole> = {}
+  for (const [name, role] of Object.entries(value)) {
+    const mapped = asOneOf(role, CLASS_ROLES)
+    if (!mapped || !name.trim()) return null
+    roles[name] = mapped
+  }
+  return roles
+}
+
+export function toWhackConfig(value: unknown): WhackConfig | null {
+  const body = untrusted<WhackConfigWire>(value)
+  const keyframes = asOneOf(body?.keyframes, KEYFRAME_MODES)
+  const classRoles = toClassRoles(body?.class_roles)
+  if (!body || !keyframes || !classRoles) return null
+  const numbers: Partial<Record<WhackNumberKey, number>> = {}
+  for (const [key, wireKey] of Object.entries(NUMBER_KEYS) as [WhackNumberKey, keyof WhackConfigWire][]) {
+    const number = asFiniteNumber(body[wireKey])
+    if (number === null) return null
+    numbers[key] = number
+  }
+  return { ...(numbers as Record<WhackNumberKey, number>), keyframes, classRoles }
+}
+
+function toLimits(value: unknown): WhackConfigState['limits'] | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const wire = value as Record<string, unknown>
+  const limits: Partial<Record<WhackNumberKey, readonly [number, number]>> = {}
+  for (const [key, wireKey] of Object.entries(NUMBER_KEYS) as [WhackNumberKey, string][]) {
+    const pair = wire[wireKey]
+    if (!Array.isArray(pair) || pair.length !== 2) continue
+    const low = asFiniteNumber(pair[0])
+    const high = asFiniteNumber(pair[1])
+    if (low !== null && high !== null && low <= high) limits[key] = [low, high]
+  }
+  return limits
+}
+
+function toClass(value: unknown): WhackClass | null {
+  const body = untrusted<WhackClassWire>(value)
+  const id = asCount(body?.id)
+  const name = asText(body?.name)
+  const role = asOneOf(body?.role, CLASS_ROLES)
+  if (id === null || !name || !role) return null
+  return { id, name, role }
+}
+
+export function toWhackConfigState(value: unknown): WhackConfigState | null {
+  const body = untrusted<WhackConfigResponseWire>(value)
+  const config = toWhackConfig(body?.config)
+  const defaults = toWhackConfig(body?.defaults)
+  const limits = toLimits(body?.limits)
+  const classes = listOf(body?.classes, toClass)
+  if (!config || !defaults || !limits || !classes) return null
+  return { config, defaults, limits, classes }
+}
+
+/** The wire body for PUT /api/whack/config: only the keys in `patch`. */
+export function toConfigPatch(patch: Partial<WhackConfig>): WhackConfigPatchWire {
+  const body: WhackConfigPatchWire = {}
+  for (const [key, wireKey] of Object.entries(NUMBER_KEYS) as [WhackNumberKey, keyof WhackConfigWire][]) {
+    const number = patch[key]
+    if (number !== undefined) (body as Record<string, unknown>)[wireKey] = number
+  }
+  if (patch.keyframes !== undefined) body.keyframes = patch.keyframes
+  if (patch.classRoles !== undefined) body.class_roles = { ...patch.classRoles }
+  return body
+}
+
+/** A whole or fractional number of the tunable, clamped to its limits; null when not a number. */
+export function clampTunable(key: WhackNumberKey, value: number, state: WhackConfigState): number | null {
+  if (!Number.isFinite(value)) return null
+  const limits = state.limits[key]
+  const rounded = FRACTION_KEYS.has(key) ? Math.round(value * 100) / 100 : Math.round(value)
+  if (!limits) return rounded
+  return Math.min(limits[1], Math.max(limits[0], rounded))
+}
+
+// --- holes ---
+
+export interface WhackHolePoint {
+  x: number
+  y: number
+}
+
+export interface WhackHoles {
+  frameWidth: number
+  frameHeight: number
+  /** In frame heights. */
+  radius: number
+  points: readonly WhackHolePoint[]
+}
+
+export interface WhackHolesState {
+  holes: WhackHoles
+  isDefault: boolean
+  frame: WhackFrameSize | null
+  matchesFrame: boolean | null
+}
+
+function toHolePoint(value: unknown): WhackHolePoint | null {
+  const body = untrusted<WhackHolesWire['points'][number]>(value)
+  const x = asFiniteNumber(body?.x)
+  const y = asFiniteNumber(body?.y)
+  if (x === null || y === null || x < 0 || x > 1 || y < 0 || y > 1) return null
+  return { x, y }
+}
+
+export function toWhackHoles(value: unknown): WhackHoles | null {
+  const body = untrusted<WhackHolesWire>(value)
+  const frameWidth = asCount(body?.frame_width)
+  const frameHeight = asCount(body?.frame_height)
+  const radius = asFiniteNumber(body?.radius)
+  const points = listOf(body?.points, toHolePoint)
+  if (!frameWidth || !frameHeight || radius === null || radius <= 0 || !points || points.length === 0) return null
+  return { frameWidth, frameHeight, radius, points }
+}
+
+export function toWhackHolesState(value: unknown): WhackHolesState | null {
+  const body = untrusted<WhackHolesResponseWire>(value)
+  const holes = toWhackHoles(body?.holes)
+  if (!body || !holes || typeof body.is_default !== 'boolean') return null
+  const frame = optional(body.frame, toFrameSize)
+  if (frame === undefined) return null
+  return {
+    holes, frame, isDefault: body.is_default,
+    matchesFrame: typeof body.matches_frame === 'boolean' ? body.matches_frame : null,
+  }
+}
+
+export function toHolesBody(holes: WhackHoles): WhackHolesWire {
+  const round = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 10000) / 10000
+  return {
+    frame_width: holes.frameWidth,
+    frame_height: holes.frameHeight,
+    radius: Math.round(holes.radius * 10000) / 10000,
+    points: holes.points.map(point => ({ x: round(point.x), y: round(point.y) })),
+  }
+}
+
+/** The hole positions moved onto another frame size: same fractions, the radius stays in frame heights. */
+export function holesForFrame(holes: WhackHoles, frame: WhackFrameSize): WhackHoles {
+  return { ...holes, frameWidth: frame.width, frameHeight: frame.height }
+}
+
+// --- records ---
+
+export interface WhackHistogramBin {
+  clicks: number
+  count: number
+}
+
+export interface WhackClassStats {
+  className: string
+  samples: number
+  mode: number | null
+  modeShare: number | null
+  shareOfSamples: number | null
+  mean: number | null
+  median: number | null
+  min: number | null
+  max: number | null
+  histogram: readonly WhackHistogramBin[]
+  killed: number
+  killSelf: number
+  killOther: number
+  escaped: number
+  uncertain: number
+}
+
+export interface WhackStats {
+  sessionId: number | null
+  effect: WhackEffectFilter
+  classes: readonly WhackClassStats[]
+  totalSamples: number
+  totalMoles: number
+  reasons: readonly { reason: string; count: number }[]
+}
+
+function toHistogramBin(value: unknown): WhackHistogramBin | null {
+  const body = untrusted<WhackHistogramBinWire>(value)
+  const clicks = asCount(body?.clicks)
+  const count = asCount(body?.count)
+  if (clicks === null || count === null) return null
+  return { clicks, count }
+}
+
+function toClassStats(value: unknown): WhackClassStats | null {
+  const body = untrusted<WhackClassStatsWire>(value)
+  const className = asText(body?.class_name)
+  const samples = asCount(body?.samples)
+  const histogram = listOf(body?.histogram, toHistogramBin)
+  const killed = asCount(body?.killed)
+  const killSelf = asCount(body?.kill_self)
+  const killOther = asCount(body?.kill_other)
+  const escaped = asCount(body?.escaped)
+  const uncertain = asCount(body?.uncertain)
+  if (
+    !body || !className || samples === null || !histogram || killed === null || killSelf === null
+    || killOther === null || escaped === null || uncertain === null
+  ) {
+    return null
+  }
+  return {
+    className, samples, histogram, killed, killSelf, killOther, escaped, uncertain,
+    mode: asCount(body.mode),
+    modeShare: asFiniteNumber(body.mode_share),
+    shareOfSamples: asFiniteNumber(body.share_of_samples),
+    mean: asFiniteNumber(body.mean),
+    median: asFiniteNumber(body.median),
+    min: asCount(body.min),
+    max: asCount(body.max),
+  }
+}
+
+export function toWhackStats(value: unknown): WhackStats | null {
+  const body = untrusted<WhackStatsResponseWire>(value)
+  const effect = asOneOf(body?.effect, EFFECT_FILTERS)
+  const classes = listOf(body?.classes, toClassStats)
+  const totalSamples = asCount(body?.total_samples)
+  const totalMoles = asCount(body?.total_moles)
+  if (!body || !effect || !classes || totalSamples === null || totalMoles === null) return null
+  const reasons: { reason: string; count: number }[] = []
+  if (body.reasons !== null && typeof body.reasons === 'object' && !Array.isArray(body.reasons)) {
+    for (const [reason, count] of Object.entries(body.reasons)) {
+      const n = asCount(count)
+      if (n !== null && n > 0) reasons.push({ reason, count: n })
+    }
+  }
+  reasons.sort((a, b) => b.count - a.count)
+  return { sessionId: asCount(body.session_id), effect, classes, totalSamples, totalMoles, reasons }
+}
+
+export interface WhackSessionRow {
+  id: number
+  startedAt: string
+  endedAt: string | null
+  durationS: number | null
+  device: string | null
+  model: string | null
+  frameWidth: number | null
+  frameHeight: number | null
+  moles: number
+  killed: number
+  escaped: number
+  uncertain: number
+  clicks: number
+}
+
+function toSessionRow(value: unknown): WhackSessionRow | null {
+  const body = untrusted<WhackSessionRowWire>(value)
+  const id = asCount(body?.id)
+  const startedAt = asText(body?.started_at)
+  const moles = asCount(body?.moles)
+  const killed = asCount(body?.killed)
+  const escaped = asCount(body?.escaped)
+  const uncertain = asCount(body?.uncertain)
+  const clicks = asCount(body?.clicks)
+  if (
+    !body || id === null || !startedAt || moles === null || killed === null || escaped === null
+    || uncertain === null || clicks === null
+  ) {
+    return null
+  }
+  return {
+    id, startedAt, moles, killed, escaped, uncertain, clicks,
+    endedAt: asText(body.ended_at),
+    durationS: asFiniteNumber(body.duration_s),
+    device: asText(body.device),
+    model: asText(body.model),
+    frameWidth: asCount(body.frame_width),
+    frameHeight: asCount(body.frame_height),
+  }
+}
+
+export function toWhackSessions(value: unknown): WhackSessionRow[] | null {
+  const body = untrusted<WhackSessionsResponseWire>(value)
+  return listOf(body?.sessions, toSessionRow)
+}
+
+export interface WhackKeyframes {
+  appear: string | null
+  last: string | null
+  effect: string | null
+}
+
+export interface WhackEvent {
+  id: number
+  sessionId: number
+  slot: number
+  className: string | null
+  voteShare: number
+  votes: readonly { name: string; frames: number }[]
+  frames: number
+  outcome: WhackOutcome
+  reason: string | null
+  effectClass: string | null
+  effectRole: 'kill_self' | 'kill_other' | null
+  clicks: number
+  createdAt: string
+  confirmMs: number | null
+  firstClickMs: number | null
+  lastClickMs: number | null
+  lastSeenMs: number | null
+  vanishMs: number | null
+  effectMs: number | null
+  decidedMs: number | null
+  keyframes: WhackKeyframes
+}
+
+export interface WhackTap {
+  n: number
+  x: number
+  y: number
+  frameWidth: number
+  frameHeight: number
+  frameSeq: number
+  tFrame: number
+  tSent: number
+  tDown: number | null
+  tUp: number | null
+  ok: boolean
+  error: string | null
+}
+
+export interface WhackEventDetail extends WhackEvent {
+  taps: readonly WhackTap[]
+}
+
+export interface WhackEventsPage {
+  events: readonly WhackEvent[]
+  nextBeforeId: number | null
+}
+
+/** Keyframe links come from our own API; anything else is dropped. */
+function toKeyframeUrl(value: unknown): string | null {
+  const url = asText(value)
+  return url && url.startsWith('/api/whack/keyframes/') ? url : null
+}
+
+function toKeyframes(value: unknown): WhackKeyframes {
+  const body = untrusted<WhackKeyframesWire>(value)
+  return { appear: toKeyframeUrl(body?.appear), last: toKeyframeUrl(body?.last), effect: toKeyframeUrl(body?.effect) }
+}
+
+function toVotes(value: unknown): { name: string; frames: number }[] {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return []
+  const votes: { name: string; frames: number }[] = []
+  for (const [name, frames] of Object.entries(value)) {
+    const n = asCount(frames)
+    if (n !== null && name.trim()) votes.push({ name, frames: n })
+  }
+  return votes.sort((a, b) => b.frames - a.frames)
+}
+
+export function toWhackEvent(value: unknown): WhackEvent | null {
+  const body = untrusted<WhackEventWire>(value)
+  const id = asCount(body?.id)
+  const sessionId = asCount(body?.session_id)
+  const slot = asInteger(body?.slot)
+  const voteShare = asFiniteNumber(body?.vote_share)
+  const frames = asCount(body?.frames)
+  const outcome = asOneOf(body?.outcome, OUTCOMES)
+  const clicks = asCount(body?.clicks)
+  const createdAt = asText(body?.created_at)
+  if (
+    !body || id === null || sessionId === null || slot === null || voteShare === null || frames === null
+    || !outcome || clicks === null || !createdAt
+  ) {
+    return null
+  }
+  return {
+    id, sessionId, slot, voteShare, frames, outcome, clicks, createdAt,
+    className: asText(body.class_name),
+    votes: toVotes(body.votes),
+    reason: asText(body.reason),
+    effectClass: asText(body.effect_class),
+    effectRole: asOneOf(body.effect_role, KILL_ROLES),
+    confirmMs: asFiniteNumber(body.confirm_ms),
+    firstClickMs: asFiniteNumber(body.first_click_ms),
+    lastClickMs: asFiniteNumber(body.last_click_ms),
+    lastSeenMs: asFiniteNumber(body.last_seen_ms),
+    vanishMs: asFiniteNumber(body.vanish_ms),
+    effectMs: asFiniteNumber(body.effect_ms),
+    decidedMs: asFiniteNumber(body.decided_ms),
+    keyframes: toKeyframes(body.keyframes),
+  }
+}
+
+function toTap(value: unknown): WhackTap | null {
+  const body = untrusted<WhackTapWire>(value)
+  const n = asCount(body?.n)
+  const x = asFiniteNumber(body?.x)
+  const y = asFiniteNumber(body?.y)
+  const frameWidth = asCount(body?.frame_width)
+  const frameHeight = asCount(body?.frame_height)
+  const frameSeq = asCount(body?.frame_seq)
+  const tFrame = asFiniteNumber(body?.t_frame)
+  const tSent = asFiniteNumber(body?.t_sent)
+  if (
+    !body || n === null || x === null || y === null || frameWidth === null || frameHeight === null
+    || frameSeq === null || tFrame === null || tSent === null || typeof body.ok !== 'boolean'
+  ) {
+    return null
+  }
+  return {
+    n, x, y, frameWidth, frameHeight, frameSeq, tFrame, tSent, ok: body.ok,
+    tDown: asFiniteNumber(body.t_down),
+    tUp: asFiniteNumber(body.t_up),
+    error: asText(body.error),
+  }
+}
+
+export function toWhackEventDetail(value: unknown): WhackEventDetail | null {
+  const event = toWhackEvent(value)
+  const taps = listOf(untrusted<WhackEventDetailWire>(value)?.taps, toTap)
+  if (!event || !taps) return null
+  return { ...event, taps }
+}
+
+export function toWhackEventsPage(value: unknown): WhackEventsPage | null {
+  const body = untrusted<WhackEventsResponseWire>(value)
+  const events = listOf(body?.events, toWhackEvent)
+  if (!body || !events) return null
+  return { events, nextBeforeId: asCount(body.next_before_id) }
+}
+
+export function percent(share: number | null, digits = 0): string {
+  return share === null ? '—' : `${(share * 100).toFixed(digits)}%`
+}

@@ -2,7 +2,7 @@ import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, 
 import { getAutoLabel, isLabelling, type AutoLabel } from '../../entities/auto-label'
 import { getTrainExport, isTrainExportActive, type TrainExportState } from '../../entities/train-export'
 import { getVideoDetect, isVideoDetectActive, type VideoDetectState } from '../../entities/video-detect'
-import { getDetectTap, isDetectTapActive, type DetectTapState } from '../../entities/detect-tap'
+import { getWhackStatus, isWhackActive, toWhackStatus, whackSocketUrl, type WhackStatus } from '../../entities/whack'
 import type { FrameStatus } from '../../entities/frame'
 import { listClasses, type LabelClass } from '../../entities/label-class'
 import { isExtracting, listVideos, withFrameMoved, type Video } from '../../entities/video'
@@ -25,8 +25,8 @@ export interface Workbench {
   trainExport: TrainExportState | null
   /** Video detect demo status (process-global; not tied to the save directory). Null until first read. */
   videoDetect: VideoDetectState | null
-  /** Detect-and-tap status (process-global; not tied to the save directory). Null until first read. */
-  detectTap: DetectTapState | null
+  /** Whack-a-mole loop on a device (process-global; not tied to the save directory). Null until first read. */
+  whack: WhackStatus | null
   /** True once all of the above was read for the current save directory. */
   loaded: boolean
   /** Why something could not be read. */
@@ -44,8 +44,9 @@ export interface Workbench {
   setTrainExport: (trainExport: TrainExportState | null | ((current: TrainExportState | null) => TrainExportState | null)) => void
   refreshVideoDetect: () => Promise<void>
   setVideoDetect: (videoDetect: VideoDetectState | null | ((current: VideoDetectState | null) => VideoDetectState | null)) => void
-  refreshDetectTap: () => Promise<void>
-  setDetectTap: (detectTap: DetectTapState | null | ((current: DetectTapState | null) => DetectTapState | null)) => void
+  refreshWhack: () => Promise<void>
+  /** What a whack command answered with. */
+  setWhack: (whack: WhackStatus) => void
   /** After the save directory was changed. */
   adoptWorkspace: (workspace: Workspace) => void
 }
@@ -60,6 +61,8 @@ export function useWorkbench(): Workbench {
 
 const RETRY_MS = 4000
 const POLL_MS = 1000
+/** Longest wait before the whack status socket is opened again. */
+const SOCKET_RETRY_MAX_MS = 10_000
 
 /** No answer from the backend itself (it always sends an error code). */
 function isUnreachable(error: unknown): boolean {
@@ -78,9 +81,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [videoDetect, setVideoDetect] = useState<VideoDetectState | null>(null)
   const videoDetectRef = useRef<VideoDetectState | null>(null)
   useEffect(() => { videoDetectRef.current = videoDetect }, [videoDetect])
-  const [detectTap, setDetectTap] = useState<DetectTapState | null>(null)
-  const detectTapRef = useRef<DetectTapState | null>(null)
-  useEffect(() => { detectTapRef.current = detectTap }, [detectTap])
+  const [whack, setWhack] = useState<WhackStatus | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
@@ -129,24 +130,20 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     const since = previous?.job ? previous.job.logLineCount : 0
     return getVideoDetect(since, previous)
   }, setVideoDetect), [refresh])
-  const refreshDetectTap = useCallback(() => refresh(async () => {
-    const previous = detectTapRef.current
-    const since = previous?.job ? previous.job.logLineCount : 0
-    return getDetectTap(since, previous)
-  }, setDetectTap), [refresh])
+  const refreshWhack = useCallback(() => refresh(() => getWhackStatus(), setWhack), [refresh])
   const countFrame = useCallback((videoKey: string, from: FrameStatus, to: FrameStatus) => {
     if (from !== to) setVideos(current => current.map(video => video.key === videoKey ? withFrameMoved(video, from, to) : video))
   }, [])
 
-  // Process-global detect demo / detect-tap: readable without a save directory
+  // Process-global detect demo / whack-a-mole: readable without a save directory
   useEffect(() => {
     if (connection !== 'online') return
     const controller = new AbortController()
     getVideoDetect(0, null, controller.signal)
       .then(setVideoDetect)
       .catch(error => { if (!isAbort(error)) fail(error) })
-    getDetectTap(0, null, controller.signal)
-      .then(setDetectTap)
+    getWhackStatus(controller.signal)
+      .then(setWhack)
       .catch(error => { if (!isAbort(error)) fail(error) })
     return () => controller.abort()
   }, [connection, attempt, fail])
@@ -176,9 +173,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const labelling = isLabelling(autoLabel?.job)
   const training = isTrainExportActive(trainExport?.job)
   const detecting = isVideoDetectActive(videoDetect?.job)
-  const tapping = isDetectTapActive(detectTap?.job)
   useEffect(() => {
-    if (!(extracting || labelling || training || detecting || tapping) || connection !== 'online') return
+    if (!(extracting || labelling || training || detecting) || connection !== 'online') return
     let timer = 0
     let stopped = false
     const poll = async () => {
@@ -186,14 +182,60 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       if (labelling) await refreshAutoLabel()
       if (training) await refreshTrainExport()
       if (detecting) await refreshVideoDetect()
-      if (tapping) await refreshDetectTap()
       // Training changes no frame: reading every video each second would only cost disk reads
       if (extracting || labelling) await refreshVideos()
       if (!stopped) timer = window.setTimeout(poll, POLL_MS)
     }
     timer = window.setTimeout(poll, POLL_MS)
     return () => { stopped = true; window.clearTimeout(timer) }
-  }, [extracting, labelling, training, detecting, tapping, connection, refreshVideos, refreshAutoLabel, refreshTrainExport, refreshVideoDetect, refreshDetectTap])
+  }, [extracting, labelling, training, detecting, connection, refreshVideos, refreshAutoLabel, refreshTrainExport, refreshVideoDetect])
+
+  // While a device is connected the backend pushes its status a few times a second. Without the socket
+  // (a proxy that does not pass WebSockets on, the backend restarting) it is read once a second instead.
+  const whackActive = isWhackActive(whack)
+  useEffect(() => {
+    if (!whackActive || connection !== 'online') return
+    let stopped = false
+    let socket: WebSocket | null = null
+    let pollTimer = 0
+    let reopenTimer = 0
+    let failures = 0
+    const poll = () => {
+      void refreshWhack().finally(() => {
+        if (!stopped && socket === null) pollTimer = window.setTimeout(poll, POLL_MS)
+      })
+    }
+    const open = () => {
+      if (stopped) return
+      window.clearTimeout(pollTimer)
+      const current = new WebSocket(whackSocketUrl())
+      socket = current
+      current.onopen = () => { failures = 0 }
+      current.onmessage = event => {
+        let body: unknown = null
+        try { body = JSON.parse(String(event.data)) } catch { return }
+        const next = toWhackStatus(body)
+        if (next && !stopped) setWhack(next)
+      }
+      current.onclose = () => {
+        if (socket !== current) return
+        socket = null
+        if (stopped) return
+        failures += 1
+        poll()
+        reopenTimer = window.setTimeout(open, Math.min(POLL_MS * 2 ** failures, SOCKET_RETRY_MAX_MS))
+      }
+    }
+    open()
+    return () => {
+      stopped = true
+      window.clearTimeout(pollTimer)
+      window.clearTimeout(reopenTimer)
+      const current = socket
+      socket = null
+      current?.close()
+    }
+  }, [whackActive, connection, refreshWhack])
 
   const adoptWorkspace = useCallback((next: Workspace) => {
     generation.current++
@@ -207,9 +249,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo<Workbench>(() => ({
-    connection, workspace, videos, classes, autoLabel, trainExport, videoDetect, detectTap, loaded, problem,
+    connection, workspace, videos, classes, autoLabel, trainExport, videoDetect, whack, loaded, problem,
     reconnect, refreshVideos, countFrame, refreshAutoLabel, refreshTrainExport, setClasses, setAutoLabel, setTrainExport,
-    refreshVideoDetect, setVideoDetect, refreshDetectTap, setDetectTap, adoptWorkspace,
-  }), [connection, workspace, videos, classes, autoLabel, trainExport, videoDetect, detectTap, loaded, problem, reconnect, refreshVideos, countFrame, refreshAutoLabel, refreshTrainExport, refreshVideoDetect, refreshDetectTap, adoptWorkspace])
+    refreshVideoDetect, setVideoDetect, refreshWhack, setWhack, adoptWorkspace,
+  }), [connection, workspace, videos, classes, autoLabel, trainExport, videoDetect, whack, loaded, problem, reconnect, refreshVideos, countFrame, refreshAutoLabel, refreshTrainExport, refreshVideoDetect, refreshWhack, adoptWorkspace])
   return <WorkbenchContext value={value}>{children}</WorkbenchContext>
 }

@@ -58,16 +58,38 @@ class VideoDetectStatus(StrEnum):
     FAILED = "failed"
 
 
-class DetectTapStatus(StrEnum):
-    STARTING = "starting"
-    RUNNING = "running"
-    CANCELLING = "cancelling"
-    FINISHED = "finished"
-    CANCELLED = "cancelled"
-    FAILED = "failed"
+class WhackState(StrEnum):
+    """打地鼠页面与设备的连接。"""
+
+    IDLE = "idle"  # 没有连接
+    CONNECTING = "connecting"  # 正在启动 scrcpy、加载模型
+    CONNECTED = "connected"  # 画面在走、在检测；点不点由 session 决定
+    ERROR = "error"  # 连接失败或中途断开，原因在 error
 
 
-class DetectTapMode(StrEnum):
-    RESCAN = "rescan"
-    SAME_FRAME = "same_frame"
+class HoleState(StrEnum):
+    """一个洞（或大怪位）的状态机。"""
+
+    EMPTY = "empty"  # 空：没有地鼠，或还没连续出现够久
+    CONFIRMED = "confirmed"  # 确认出现：防抖通过，还没点过
+    HITTING = "hitting"  # 打击中：已经点过
+    ENDED = "ended"  # 结束：地鼠不见了，正在等击杀特效判定结果
+    COOLDOWN = "cooldown"  # 冷却：刚判定完，暂不认新地鼠，免得把消失动画当成新的一只
+
+
+class MoleOutcome(StrEnum):
+    KILLED = "killed"  # 打掉：消失前后在它的框里出现了击杀特效（赚钱或被抢）
+    ESCAPED = "escaped"  # 自己缩回去：观察完整，等满时间也没有击杀特效
+    UNCERTAIN = "uncertain"  # 判断不了，不计入统计；原因在 reason
+
+
+class ClassRole(StrEnum):
+    """模型的每个类别在打地鼠里的作用。"""
+
+    MOLE = "mole"  # 洞里的地鼠，要点
+    BOSS = "boss"  # 不固定在洞里的大怪，要点；同一时间只认一只
+    SKIP = "skip"  # 占着洞但不能点
+    KILL_SELF = "kill_self"  # 击杀特效：自己打掉的（赚钱）
+    KILL_OTHER = "kill_other"  # 击杀特效：被别人抢了（被抢）
+    IGNORE = "ignore"  # 不参与
 

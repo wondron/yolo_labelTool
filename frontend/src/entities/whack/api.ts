@@ -1,0 +1,143 @@
+import { apiUrl, checked, requestJson } from '../../shared/api'
+import type { WhackConnectRequestWire } from '../../shared/api'
+import {
+  toConfigPatch, toHolesBody, toWhackConfigState, toWhackDevices, toWhackEventDetail, toWhackEventsPage,
+  toWhackHolesState, toWhackSessions, toWhackStats, toWhackStatus,
+  type WhackConfig, type WhackConfigState, type WhackDevices, type WhackEffectFilter, type WhackEventDetail,
+  type WhackEventsPage, type WhackHoles, type WhackHolesState, type WhackOutcome, type WhackSessionRow,
+  type WhackStats, type WhackStatus,
+} from './model'
+
+async function status(path: string, action: string, method: 'GET' | 'POST' = 'POST', json?: unknown,
+  signal?: AbortSignal): Promise<WhackStatus> {
+  return checked(toWhackStatus(await requestJson(path, { method, json, signal, action })), action)
+}
+
+export function getWhackStatus(signal?: AbortSignal): Promise<WhackStatus> {
+  return status('/api/whack/status', '读取打地鼠状态', 'GET', undefined, signal)
+}
+
+export async function getWhackDevices(signal?: AbortSignal): Promise<WhackDevices> {
+  const action = '读取设备列表'
+  return checked(toWhackDevices(await requestJson('/api/whack/devices', { signal, action })), action)
+}
+
+/** Starts scrcpy and loads the model; takes a few seconds. `serial` null: the only device attached. */
+export function connectWhack(serial: string | null, modelPath?: string | null): Promise<WhackStatus> {
+  const body: WhackConnectRequestWire = { serial }
+  if (modelPath) body.model_path = modelPath
+  return status('/api/whack/connect', '连接设备', 'POST', body)
+}
+
+export function disconnectWhack(): Promise<WhackStatus> {
+  return status('/api/whack/disconnect', '断开设备')
+}
+
+export function startWhack(): Promise<WhackStatus> {
+  return status('/api/whack/start', '开始点击')
+}
+
+export function stopWhack(): Promise<WhackStatus> {
+  return status('/api/whack/stop', '停止点击')
+}
+
+/** Lifts the finger at once, ends the session and lets go of the device. */
+export function estopWhack(): Promise<WhackStatus> {
+  return status('/api/whack/estop', '急停')
+}
+
+export async function getWhackConfig(signal?: AbortSignal): Promise<WhackConfigState> {
+  const action = '读取打地鼠参数'
+  return checked(toWhackConfigState(await requestJson('/api/whack/config', { signal, action })), action)
+}
+
+export async function putWhackConfig(patch: Partial<WhackConfig>): Promise<WhackConfigState> {
+  const action = '保存打地鼠参数'
+  return checked(toWhackConfigState(await requestJson('/api/whack/config', {
+    method: 'PUT', json: toConfigPatch(patch), action,
+  })), action)
+}
+
+export async function resetWhackConfig(): Promise<WhackConfigState> {
+  const action = '恢复默认参数'
+  return checked(toWhackConfigState(await requestJson('/api/whack/config', { method: 'DELETE', action })), action)
+}
+
+export async function getWhackHoles(signal?: AbortSignal): Promise<WhackHolesState> {
+  const action = '读取洞位'
+  return checked(toWhackHolesState(await requestJson('/api/whack/holes', { signal, action })), action)
+}
+
+export async function putWhackHoles(holes: WhackHoles): Promise<WhackHolesState> {
+  const action = '保存洞位'
+  return checked(toWhackHolesState(await requestJson('/api/whack/holes', {
+    method: 'PUT', json: toHolesBody(holes), action,
+  })), action)
+}
+
+export async function resetWhackHoles(): Promise<WhackHolesState> {
+  const action = '恢复默认洞位'
+  return checked(toWhackHolesState(await requestJson('/api/whack/holes', { method: 'DELETE', action })), action)
+}
+
+/** Collects where moles show up for `seconds`, then clusters them into holes; progress is in the status. */
+export function calibrateWhackHoles(seconds: number): Promise<WhackStatus> {
+  return status('/api/whack/holes/auto', '自动标定洞位', 'POST', { seconds })
+}
+
+export async function getWhackStats(
+  { sessionId, effect }: { sessionId: number | null; effect: WhackEffectFilter },
+  signal?: AbortSignal,
+): Promise<WhackStats> {
+  const action = '读取统计'
+  const query = new URLSearchParams({ effect })
+  if (sessionId !== null) query.set('session_id', String(sessionId))
+  return checked(toWhackStats(await requestJson(`/api/whack/stats?${query}`, { signal, action })), action)
+}
+
+export async function getWhackSessions(signal?: AbortSignal, limit = 200): Promise<WhackSessionRow[]> {
+  const action = '读取点击记录'
+  const query = new URLSearchParams({ limit: String(limit) })
+  return checked(toWhackSessions(await requestJson(`/api/whack/sessions?${query}`, { signal, action })), action)
+}
+
+export interface WhackEventsQuery {
+  sessionId: number | null
+  className?: string | null
+  outcome?: WhackOutcome | null
+  beforeId?: number | null
+  limit?: number
+}
+
+export async function getWhackEvents(params: WhackEventsQuery, signal?: AbortSignal): Promise<WhackEventsPage> {
+  const action = '读取地鼠记录'
+  const query = new URLSearchParams({ limit: String(params.limit ?? 50) })
+  if (params.sessionId !== null) query.set('session_id', String(params.sessionId))
+  if (params.className) query.set('class_name', params.className)
+  if (params.outcome) query.set('outcome', params.outcome)
+  if (params.beforeId) query.set('before_id', String(params.beforeId))
+  return checked(toWhackEventsPage(await requestJson(`/api/whack/events?${query}`, { signal, action })), action)
+}
+
+export async function getWhackEvent(id: number, signal?: AbortSignal): Promise<WhackEventDetail> {
+  const action = '读取这只地鼠的记录'
+  const body = await requestJson(`/api/whack/events/${id}`, { signal, action }) as { event?: unknown } | null
+  return checked(toWhackEventDetail(body?.event), action)
+}
+
+/** The live MJPEG preview; `token` changes per connection so the browser never shows a stale stream. */
+export function whackPreviewUrl(token: string | number): string {
+  return apiUrl('/api/whack/preview.mjpg', new URLSearchParams({ t: String(token) }))
+}
+
+/** Keyframe links come from the API as paths. */
+export function whackKeyframeUrl(path: string): string {
+  return apiUrl(path)
+}
+
+/** ws:// or wss:// for the status socket, relative to the page when the API is same-origin. */
+export function whackSocketUrl(): string {
+  const url = new URL(apiUrl('/api/whack/ws'), window.location.href)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  return url.toString()
+}

@@ -5,6 +5,10 @@ opencv-python-headless>=4.10,<5   # 视频解码（自带 FFmpeg）、抽帧、�
 numpy>=1.26,<3
 pyyaml>=6.0
 onnxruntime-gpu>=1.19,<2          # 自动标注。没有 NVIDIA 显卡的机器可以换成 onnxruntime
+av>=14,<17                        # 打地鼠：解码 scrcpy 的 H.264 画面（PyAV 自带 FFmpeg）
+pillow>=10                        # 打地鼠预览和检测展示里的中文标签
+# 打地鼠还需要本机有 adb 和 scrcpy 3.x 的 scrcpy-server 文件（装 scrcpy 即可，见 README）；
+# 也可以 pip install scrcpy-core，只用它自带的 scrcpy-server.jar
 
 # 只有跑测试才需要
 httpx2>=2.14,<3

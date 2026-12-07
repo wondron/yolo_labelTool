@@ -30,7 +30,8 @@ def create_lifespan(settings: Settings):
             await run_in_threadpool(runtime.worker.stop)
             await run_in_threadpool(runtime.auto_label_worker.stop)
             await run_in_threadpool(runtime.video_detect.stop)
-            await run_in_threadpool(runtime.detect_tap.stop)
+            # Lifts the finger, records what is open, lets go of the device, writes the rest
+            await run_in_threadpool(runtime.whack.close)
             logger.info("stopped")
 
     return lifespan

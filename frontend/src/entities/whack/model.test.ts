@@ -1,0 +1,169 @@
+import { describe, expect, it } from 'vitest'
+import type { WhackConfigWire, WhackStatusWire } from '../../shared/api'
+import {
+  clampTunable, holesForFrame, isWhackActive, isWhackTapping, reasonLabel, slotLabel, statusTitle, toConfigPatch,
+  toHolesBody, toWhackConfigState, toWhackEventDetail, toWhackHolesState, toWhackStats, toWhackStatus,
+} from './model'
+
+const SESSION = {
+  id: 3, started_at: '2026-12-06T10:00:00+08:00', ended_at: null, elapsed_s: 12.5,
+  taps: 40, killed: 9, escaped: 2, uncertain: 1,
+}
+
+function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
+  return {
+    ok: true,
+    state: 'connected',
+    error: null,
+    notice: null,
+    device: { serial: 'R58M', name: 'SM-G973F', label: 'SM G973F (R58M)', width: 1280, height: 592, fps: 59.8,
+      frames: 1200, decode_errors: 0, server_version: '3.3.4', server_source: 'config' },
+    model: { name: 'yolo26.onnx', device: 'CUDA', classes: 17 },
+    loop: { fps: 31.2, detect_ms: 18.4, frame_age_ms: 22, frames: 900, taps: 40, tap_errors: 0, pending: 1, orphan_effects: 0 },
+    frame: { width: 1280, height: 592 },
+    holes_match: true,
+    session: SESSION,
+    last_session: null,
+    slots: [
+      { slot: 0, state: 'hitting', class_name: '老鼠', clicks: 2, confidence: 0.91, last_outcome: null,
+        last_class_name: null, last_clicks: null },
+      { slot: -1, state: 'empty', class_name: null, clicks: 0, confidence: null, last_outcome: 'killed',
+        last_class_name: '白熊', last_clicks: 30 },
+    ],
+    recent: [{ id: 7, session_id: 3, slot: 4, class_name: '鼹鼠', outcome: 'uncertain', reason: 'frame_gap',
+      clicks: 3, effect_class: null, at: '2026-12-06T10:00:11+08:00' }],
+    calibration: null,
+    store_error: null,
+    ...patch,
+  }
+}
+
+const CONFIG: WhackConfigWire = {
+  confidence: 0.35, effect_confidence: 0.3, tap_interval_ms: 150, hole_interval_ms: 350, press_ms: 40,
+  max_clicks_per_mole: 80, appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
+  switch_ms: 800, cooldown_ms: 300, effect_wait_ms: 1500, effect_lead_ms: 600, effect_margin: 0.25,
+  min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4, scene_change_ms: 400,
+  keyframes: 'all', preview_fps: 12, class_roles: { 赚钱: 'kill_self', 被抢: 'kill_other', 龙: 'skip' },
+}
+
+describe('whack status', () => {
+  it('maps the pushed status', () => {
+    const mapped = toWhackStatus(status())!
+    expect(mapped.session?.killed).toBe(9)
+    expect(mapped.loop?.detectMs).toBe(18.4)
+    expect(mapped.slots.map(slot => slotLabel(slot.slot))).toEqual(['1 号洞', '大怪'])
+    expect(mapped.slots[1].lastOutcome).toBe('killed')
+    expect(mapped.recent[0].reason).toBe('frame_gap')
+    expect(isWhackTapping(mapped)).toBe(true)
+    expect(statusTitle(mapped)).toBe('正在点击')
+  })
+
+  it('knows when nothing is going on', () => {
+    const idle = toWhackStatus(status({
+      state: 'idle', device: null, model: null, loop: null, frame: null, holes_match: null, session: null, slots: [],
+    }))!
+    expect(isWhackActive(idle)).toBe(false)
+    expect(isWhackTapping(idle)).toBe(false)
+    const watching = toWhackStatus(status({ session: null }))!
+    expect(isWhackActive(watching)).toBe(true)
+    expect(statusTitle(watching)).toBe('已连接，只检测不点击')
+  })
+
+  it('rejects a body that is not the contract', () => {
+    expect(toWhackStatus({ ...status(), state: 'running' })).toBeNull()
+    expect(toWhackStatus({ ...status(), slots: [{ slot: -2, state: 'empty', clicks: 0 }] })).toBeNull()
+    expect(toWhackStatus({ ...status(), session: { id: 1 } })).toBeNull()
+  })
+
+  it('says why a mole is uncertain', () => {
+    expect(reasonLabel('scene_change')).toContain('换场景')
+    expect(reasonLabel('something_new')).toBe('something_new')
+    expect(reasonLabel(null)).toBe('')
+  })
+})
+
+describe('whack config', () => {
+  const state = toWhackConfigState({
+    ok: true, config: { ...CONFIG, tap_interval_ms: 200 }, defaults: CONFIG,
+    limits: { tap_interval_ms: [30, 5000], confidence: [0.01, 0.99] },
+    classes: [{ id: 0, name: '老鼠', role: 'mole' }, { id: 15, name: '赚钱', role: 'kill_self' }],
+  })!
+
+  it('maps the tunables, their defaults and limits', () => {
+    expect(state.config.tapIntervalMs).toBe(200)
+    expect(state.defaults.tapIntervalMs).toBe(150)
+    expect(state.limits.tapIntervalMs).toEqual([30, 5000])
+    expect(state.config.classRoles['龙']).toBe('skip')
+    expect(state.classes[1].role).toBe('kill_self')
+  })
+
+  it('sends only what changed, in wire names', () => {
+    expect(toConfigPatch({ tapIntervalMs: 120, classRoles: { 龙: 'mole' } })).toEqual({
+      tap_interval_ms: 120, class_roles: { 龙: 'mole' },
+    })
+  })
+
+  it('keeps a typed value inside its limits', () => {
+    expect(clampTunable('tapIntervalMs', 10, state)).toBe(30)
+    expect(clampTunable('confidence', 0.456, state)).toBe(0.46)
+    expect(clampTunable('tapIntervalMs', Number.NaN, state)).toBeNull()
+  })
+
+  it('rejects an unknown role', () => {
+    expect(toWhackConfigState({
+      ok: true, config: { ...CONFIG, class_roles: { 龙: 'dragon' } }, defaults: CONFIG, limits: {}, classes: [],
+    })).toBeNull()
+  })
+})
+
+describe('whack holes', () => {
+  it('round-trips the hole positions', () => {
+    const state = toWhackHolesState({
+      ok: true, is_default: false, frame: { width: 2560, height: 1184 }, matches_frame: true,
+      holes: { frame_width: 1280, frame_height: 592, radius: 0.09, points: [{ x: 0.32031, y: 0.36991 }] },
+    })!
+    const moved = holesForFrame(state.holes, state.frame!)
+    expect(toHolesBody(moved)).toEqual({
+      frame_width: 2560, frame_height: 1184, radius: 0.09, points: [{ x: 0.3203, y: 0.3699 }],
+    })
+  })
+
+  it('refuses points off the frame', () => {
+    expect(toWhackHolesState({
+      ok: true, is_default: false, frame: null, matches_frame: null,
+      holes: { frame_width: 1280, frame_height: 592, radius: 0.09, points: [{ x: 1.2, y: 0.5 }] },
+    })).toBeNull()
+  })
+})
+
+describe('whack records', () => {
+  it('maps the statistics per type', () => {
+    const stats = toWhackStats({
+      ok: true, session_id: null, effect: 'all', total_samples: 7, total_moles: 9,
+      reasons: { frame_gap: 1, stopped: 3 },
+      classes: [{
+        class_name: '老鼠', samples: 6, mode: 3, mode_share: 0.5, share_of_samples: 0.8571, mean: 3.667, median: 3,
+        min: 2, max: 7, histogram: [{ clicks: 2, count: 1 }, { clicks: 3, count: 3 }, { clicks: 4, count: 1 }, { clicks: 7, count: 1 }],
+        killed: 6, kill_self: 5, kill_other: 1, escaped: 0, uncertain: 0,
+      }],
+    })!
+    expect(stats.classes[0].mode).toBe(3)
+    expect(stats.classes[0].modeShare).toBe(0.5)
+    expect(stats.reasons).toEqual([{ reason: 'stopped', count: 3 }, { reason: 'frame_gap', count: 1 }])
+  })
+
+  it('keeps keyframe links on our own API only', () => {
+    const event = toWhackEventDetail({
+      id: 12, session_id: 3, slot: 2, class_name: '老鼠', vote_share: 0.9, votes: { 鼹鼠: 1, 老鼠: 9 }, frames: 10,
+      outcome: 'killed', reason: null, effect_class: '赚钱', effect_role: 'kill_self', clicks: 3,
+      created_at: '2026-12-06T10:00:11+08:00', confirm_ms: 120, first_click_ms: 150, last_click_ms: 900,
+      last_seen_ms: 1000, vanish_ms: 1050, effect_ms: 1300, decided_ms: 1400,
+      keyframes: { appear: '/api/whack/keyframes/3/12_appear.jpg', last: 'https://example.com/x.jpg', effect: null },
+      taps: [{ n: 1, x: 410, y: 220, frame_width: 1280, frame_height: 592, frame_seq: 88, t_frame: 1.0, t_sent: 1.02,
+        t_down: 1.021, t_up: 1.061, ok: true, error: null }],
+    })!
+    expect(event.keyframes).toEqual({ appear: '/api/whack/keyframes/3/12_appear.jpg', last: null, effect: null })
+    expect(event.votes[0]).toEqual({ name: '老鼠', frames: 9 })
+    expect(event.taps[0].tDown).toBe(1.021)
+  })
+})

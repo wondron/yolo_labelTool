@@ -1,0 +1,525 @@
+"""whack.db: the sessions, every mole with its outcome (mole_events) and every tap on it (clicks).
+
+One writer thread owns the writing connection: the loop hands records over through a queue and never
+waits for the disk. The keyframes (JPEG, next to the database) are written by the same thread. Readers
+(the stats endpoints) open connections of their own; WAL lets them read while it writes.
+
+Every t_* is time.perf_counter() seconds of the backend process that recorded it: comparable within a
+session (sessions.t_start is on the same clock), not across restarts. started_at says when, for people.
+Ids are handed out here, before the rows are written, so a keyframe can carry its mole's id.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import queue
+import re
+import sqlite3
+import statistics
+import threading
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+
+from app.core import errors
+from app.core.enums import MoleOutcome
+from app.services.whack.tracker import Box, Click, Settled
+
+logger = logging.getLogger("whack.store")
+
+DB_NAME = "whack.db"
+KEYFRAME_DIR = "keyframes"
+KEYFRAME_NAME = re.compile(r"^\d{1,12}_(appear|last|effect)\.jpg$")
+_BATCH = 200
+
+SCHEMA = """
+PRAGMA journal_mode = WAL;
+CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY,
+    started_at TEXT NOT NULL,            -- local time, ISO 8601
+    ended_at TEXT,
+    t_start REAL NOT NULL,               -- perf_counter at the start: the clock of every t_* of the session
+    t_end REAL,
+    device TEXT,
+    model TEXT,
+    frame_width INTEGER,
+    frame_height INTEGER,
+    config TEXT NOT NULL,                -- JSON: the tunables in force when it started
+    holes TEXT NOT NULL                  -- JSON: the hole positions in force when it started
+);
+CREATE TABLE IF NOT EXISTS mole_events (
+    id INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    slot INTEGER NOT NULL,               -- hole number from 0; -1: the boss
+    class_id INTEGER,
+    class_name TEXT,                     -- the type: the class seen in most of its frames
+    vote_share REAL NOT NULL CHECK (vote_share BETWEEN 0 AND 1),
+    votes TEXT NOT NULL,                 -- JSON: class name -> frames
+    frames INTEGER NOT NULL CHECK (frames >= 0),
+    outcome TEXT NOT NULL CHECK (outcome IN ('killed', 'escaped', 'uncertain')),
+    reason TEXT,                         -- why uncertain
+    effect_class TEXT,                   -- the kill effect seen: 赚钱 / 被抢
+    effect_role TEXT CHECK (effect_role IN ('kill_self', 'kill_other')),
+    clicks INTEGER NOT NULL CHECK (clicks >= 0),
+    t_appear REAL NOT NULL,
+    t_confirm REAL NOT NULL,
+    t_first_click REAL,
+    t_last_click REAL,
+    t_last_seen REAL NOT NULL,
+    t_vanish REAL,
+    t_effect REAL,
+    t_decided REAL NOT NULL,
+    x1 REAL, y1 REAL, x2 REAL, y2 REAL,  -- its last box, fractions of the frame
+    keyframe_appear TEXT,                -- paths relative to the data directory
+    keyframe_last TEXT,
+    keyframe_effect TEXT,
+    created_at TEXT NOT NULL,
+    CHECK ((outcome = 'uncertain') = (reason IS NOT NULL)),
+    CHECK (outcome != 'killed' OR effect_role IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS mole_events_by_session ON mole_events (session_id, outcome, class_name);
+CREATE INDEX IF NOT EXISTS mole_events_by_outcome ON mole_events (outcome, class_name, clicks);
+CREATE TABLE IF NOT EXISTS clicks (
+    id INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    mole_id INTEGER NOT NULL REFERENCES mole_events(id) ON DELETE CASCADE,
+    n INTEGER NOT NULL CHECK (n >= 1),   -- 1, 2, 3 …: the how-manieth tap on this mole
+    slot INTEGER NOT NULL,
+    x REAL NOT NULL,                     -- pixels of the frame aimed at
+    y REAL NOT NULL,
+    frame_width INTEGER NOT NULL,
+    frame_height INTEGER NOT NULL,
+    frame_seq INTEGER NOT NULL,
+    t_frame REAL NOT NULL,               -- when that frame arrived
+    t_sent REAL NOT NULL,
+    t_down REAL,
+    t_up REAL,
+    ok INTEGER NOT NULL CHECK (ok IN (0, 1)),
+    error TEXT,
+    UNIQUE (mole_id, n)
+);
+CREATE INDEX IF NOT EXISTS clicks_by_session ON clicks (session_id);
+"""
+
+
+def _now() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+@dataclass(frozen=True, slots=True)
+class SessionInfo:
+    device: str | None
+    model: str | None
+    frame_width: int | None
+    frame_height: int | None
+    config: dict[str, Any]
+    holes: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _Session:
+    session_id: int
+    info: SessionInfo
+    t_start: float
+    started_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class _End:
+    session_id: int
+    t_end: float
+    ended_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Mole:
+    mole_id: int
+    settled: Settled
+    keyframes: bool
+    created_at: str
+
+
+_STOP = object()
+
+
+def _draw(image: np.ndarray, box: Box | None, color: tuple[int, int, int], clicks: Iterable[Click] = ()) -> np.ndarray:
+    out = image.copy()
+    height, width = out.shape[:2]
+    if box is not None:
+        x1, y1, x2, y2 = box
+        cv2.rectangle(out, (int(x1 * width), int(y1 * height)), (int(x2 * width), int(y2 * height)), color, 2)
+    for click in clicks:
+        x, y = int(click.x * width / max(click.width, 1)), int(click.y * height / max(click.height, 1))
+        cv2.drawMarker(out, (x, y), (255, 255, 255), cv2.MARKER_TILTED_CROSS, 14, 2)
+    return out
+
+
+class WhackStore:
+    def __init__(self, directory: Path, *, jpeg_quality: int = 80) -> None:
+        self.directory = directory
+        self.path = directory / DB_NAME
+        self._jpeg_quality = jpeg_quality
+        self._queue: queue.Queue[Any] = queue.Queue()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._next_session = 0
+        self._next_mole = 0
+        self.error: str | None = None  # the last write that failed, for the page
+        self.written = 0
+
+    # -- writing ------------------------------------------------------------------------------
+
+    def _open_locked(self) -> None:
+        if self._thread is not None:
+            return
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True)
+            connection = sqlite3.connect(self.path)
+            try:
+                connection.executescript(SCHEMA)
+                self._next_session = connection.execute("SELECT COALESCE(MAX(id), 0) FROM sessions").fetchone()[0]
+                self._next_mole = connection.execute("SELECT COALESCE(MAX(id), 0) FROM mole_events").fetchone()[0]
+            finally:
+                connection.close()
+        except OSError as exc:
+            raise errors.storage_error(exc) from exc
+        except sqlite3.Error as exc:
+            logger.exception("cannot open %s", self.path)
+            raise errors.internal_error(f"cannot open {self.path}: {exc}") from exc
+        self._thread = threading.Thread(target=self._run, name="whack-store", daemon=True)
+        self._thread.start()
+
+    def begin_session(self, info: SessionInfo, t_start: float) -> int:
+        with self._lock:
+            self._open_locked()
+            self._next_session += 1
+            session_id = self._next_session
+        self._queue.put(_Session(session_id, info, t_start, _now()))
+        return session_id
+
+    def end_session(self, session_id: int, t_end: float) -> None:
+        self._queue.put(_End(session_id, t_end, _now()))
+
+    def record(self, settled: Settled, *, keyframes: bool) -> int:
+        with self._lock:
+            self._open_locked()
+            self._next_mole += 1
+            mole_id = self._next_mole
+        self._queue.put(_Mole(mole_id, settled, keyframes, _now()))
+        return mole_id
+
+    def flush(self, timeout: float = 10.0) -> bool:
+        """Wait until everything handed over so far is written."""
+        if self._thread is None:
+            return True
+        done = threading.Event()
+        self._queue.put(done)
+        return done.wait(timeout)
+
+    def close(self) -> None:
+        thread = self._thread
+        if thread is None:
+            return
+        self._queue.put(_STOP)
+        thread.join(15.0)
+        with self._lock:
+            self._thread = None
+
+    def _run(self) -> None:
+        connection = sqlite3.connect(self.path)
+        connection.execute("PRAGMA foreign_keys = ON")
+        connection.execute("PRAGMA synchronous = NORMAL")
+        try:
+            stop = False
+            while not stop:
+                batch = [self._queue.get()]
+                while len(batch) < _BATCH:
+                    try:
+                        batch.append(self._queue.get_nowait())
+                    except queue.Empty:
+                        break
+                waiting: list[threading.Event] = []
+                for item in batch:
+                    if item is _STOP:
+                        stop = True
+                    elif isinstance(item, threading.Event):
+                        waiting.append(item)
+                    else:
+                        self._write(connection, item)
+                try:
+                    connection.commit()
+                except sqlite3.Error as exc:
+                    self._failed(f"提交数据库失败：{exc}")
+                for event in waiting:
+                    event.set()
+        finally:
+            connection.close()
+
+    def _failed(self, message: str) -> None:
+        logger.error("%s (%s)", message, self.path)
+        self.error = message
+
+    def _write(self, connection: sqlite3.Connection, item: Any) -> None:
+        try:
+            if isinstance(item, _Session):
+                info = item.info
+                connection.execute(
+                    "INSERT INTO sessions (id, started_at, t_start, device, model, frame_width, frame_height, config, holes)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (item.session_id, item.started_at, item.t_start, info.device, info.model, info.frame_width,
+                     info.frame_height, json.dumps(info.config, ensure_ascii=False),
+                     json.dumps(info.holes, ensure_ascii=False)),
+                )
+            elif isinstance(item, _End):
+                connection.execute("UPDATE sessions SET ended_at = ?, t_end = ? WHERE id = ?",
+                                   (item.ended_at, item.t_end, item.session_id))
+            elif isinstance(item, _Mole):
+                self._write_mole(connection, item)
+        except (sqlite3.Error, OSError) as exc:
+            self._failed(f"写入打地鼠记录失败：{exc}")
+
+    def _keyframes(self, item: _Mole) -> dict[str, str | None]:
+        settled = item.settled
+        paths: dict[str, str | None] = {"appear": None, "last": None, "effect": None}
+        if not item.keyframes:
+            return paths
+        folder = self.directory / KEYFRAME_DIR / str(settled.session_id)
+        images = {
+            "appear": (settled.image_appear, None, ()),
+            "last": (settled.image_last, settled.box, settled.clicks),
+            "effect": (settled.image_effect, settled.effect_box, ()),
+        }
+        for kind, (image, box, clicks) in images.items():
+            if image is None:
+                continue
+            drawn = _draw(image, box if kind != "appear" else None, (0, 0, 255) if kind == "last" else (0, 200, 0), clicks)
+            ok, data = cv2.imencode(".jpg", drawn, [cv2.IMWRITE_JPEG_QUALITY, self._jpeg_quality])
+            if not ok:
+                continue
+            folder.mkdir(parents=True, exist_ok=True)
+            name = f"{item.mole_id}_{kind}.jpg"
+            (folder / name).write_bytes(data.tobytes())
+            paths[kind] = f"{KEYFRAME_DIR}/{settled.session_id}/{name}"
+        return paths
+
+    def _write_mole(self, connection: sqlite3.Connection, item: _Mole) -> None:
+        settled = item.settled
+        keyframes = self._keyframes(item)
+        downs =[click.t_down for click in settled.clicks if click.t_down is not None]
+        connection.execute("SAVEPOINT mole")
+        try:
+            connection.execute(
+                "INSERT INTO mole_events (id, session_id, slot, class_id, class_name, vote_share, votes, frames,"
+                " outcome, reason, effect_class, effect_role, clicks, t_appear, t_confirm, t_first_click,"
+                " t_last_click, t_last_seen, t_vanish, t_effect, t_decided, x1, y1, x2, y2,"
+                " keyframe_appear, keyframe_last, keyframe_effect, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (item.mole_id, settled.session_id, settled.slot, settled.class_id, settled.class_name,
+                 round(settled.vote_share, 4), json.dumps(settled.votes, ensure_ascii=False), settled.frames,
+                 settled.outcome.value, settled.reason, settled.effect_class,
+                 settled.effect_role.value if settled.effect_role else None, len(settled.clicks),
+                 settled.t_appear, settled.t_confirm, min(downs) if downs else None, max(downs) if downs else None,
+                 settled.t_last_seen, settled.t_vanish, settled.t_effect, settled.t_decided, *settled.box,
+                 keyframes["appear"], keyframes["last"], keyframes["effect"], item.created_at),
+            )
+            connection.executemany(
+                "INSERT INTO clicks (session_id, mole_id, n, slot, x, y, frame_width, frame_height, frame_seq,"
+                " t_frame, t_sent, t_down, t_up, ok, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (settled.session_id, item.mole_id, number, click.slot, click.x, click.y, click.width,
+                     click.height, click.frame_seq, click.t_frame, click.t_sent, click.t_down, click.t_up,
+                     0 if click.ok is False else 1, click.error)
+                    for number, click in enumerate(settled.clicks, start=1)
+                ],
+            )
+            connection.execute("RELEASE mole")
+        except sqlite3.Error:
+            connection.execute("ROLLBACK TO mole")
+            connection.execute("RELEASE mole")
+            raise
+        self.written += 1
+
+    # -- reading ------------------------------------------------------------------------------
+
+    def _reader(self) -> sqlite3.Connection | None:
+        if not self.path.is_file():
+            return None
+        connection = sqlite3.connect(self.path, timeout=5.0)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def stats(self, *, session_id: int | None = None, effect_role: str | None = None) -> dict[str, Any]:
+        """Per type: how many taps knocked it out (the mode, its share, the sample size and the whole
+        distribution), plus how many escaped or stayed uncertain. Uncertain moles are never in a sample."""
+        connection = self._reader()
+        if connection is None:
+            return {"classes": [], "total_samples": 0, "total_moles": 0, "reasons": {}}
+        where, params = "1 = 1", []
+        if session_id is not None:
+            where, params = "session_id = ?", [session_id]
+        try:
+            killed = connection.execute(
+                f"SELECT class_name, effect_role, clicks, COUNT(*) AS n FROM mole_events"
+                f" WHERE {where} AND outcome = 'killed' GROUP BY class_name, effect_role, clicks", params,
+            ).fetchall()
+            outcomes = connection.execute(
+                f"SELECT class_name, outcome, COUNT(*) AS n FROM mole_events WHERE {where}"
+                f" GROUP BY class_name, outcome", params,
+            ).fetchall()
+            reasons = connection.execute(
+                f"SELECT reason, COUNT(*) AS n FROM mole_events WHERE {where} AND outcome = 'uncertain'"
+                f" GROUP BY reason", params,
+            ).fetchall()
+        finally:
+            connection.close()
+        classes: dict[str, dict[str, Any]] = {}
+
+        def entry(name: str | None) -> dict[str, Any]:
+            key = name or "?"
+            return classes.setdefault(key, {
+                "class_name": key, "histogram": {}, "killed": 0, "escaped": 0, "uncertain": 0,
+                "kill_self": 0, "kill_other": 0,
+            })
+
+        for row in outcomes:
+            entry(row["class_name"])[row["outcome"]] = row["n"]
+        for row in killed:
+            item = entry(row["class_name"])
+            item[row["effect_role"]] = item.get(row["effect_role"], 0) + row["n"]
+            if effect_role is not None and row["effect_role"] != effect_role:
+                continue
+            item["histogram"][row["clicks"]] = item["histogram"].get(row["clicks"], 0) + row["n"]
+        total = sum(sum(item["histogram"].values()) for item in classes.values())
+        out = []
+        for item in classes.values():
+            histogram: dict[int, int] = item["histogram"]
+            samples = sum(histogram.values())
+            values = [clicks for clicks, count in histogram.items() for _ in range(count)]
+            mode = min(histogram, key=lambda clicks: (-histogram[clicks], clicks)) if histogram else None
+            out.append({
+                "class_name": item["class_name"],
+                "samples": samples,
+                "mode": mode,
+                "mode_share": round(histogram[mode] / samples, 4) if mode is not None else None,
+                "share_of_samples": round(samples / total, 4) if total else None,
+                "mean": round(statistics.fmean(values), 3) if values else None,
+                "median": statistics.median(values) if values else None,
+                "min": min(values) if values else None,
+                "max": max(values) if values else None,
+                "histogram": [{"clicks": clicks, "count": histogram[clicks]} for clicks in sorted(histogram)],
+                "killed": item["killed"], "kill_self": item["kill_self"], "kill_other": item["kill_other"],
+                "escaped": item["escaped"], "uncertain": item["uncertain"],
+            })
+        out.sort(key=lambda item: (-item["samples"], item["class_name"]))
+        return {
+            "classes": out,
+            "total_samples": total,
+            "total_moles": sum(item["killed"] + item["escaped"] + item["uncertain"] for item in out),
+            "reasons": {row["reason"]: row["n"] for row in reasons},
+        }
+
+    def sessions(self, limit: int = 100) -> list[dict[str, Any]]:
+        connection = self._reader()
+        if connection is None:
+            return []
+        try:
+            rows = connection.execute(
+                "SELECT s.id, s.started_at, s.ended_at, s.t_start, s.t_end, s.device, s.model, s.frame_width,"
+                " s.frame_height,"
+                " (SELECT COUNT(*) FROM mole_events m WHERE m.session_id = s.id) AS moles,"
+                " (SELECT COUNT(*) FROM mole_events m WHERE m.session_id = s.id AND m.outcome = 'killed') AS killed,"
+                " (SELECT COUNT(*) FROM mole_events m WHERE m.session_id = s.id AND m.outcome = 'escaped') AS escaped,"
+                " (SELECT COUNT(*) FROM mole_events m WHERE m.session_id = s.id AND m.outcome = 'uncertain') AS uncertain,"
+                " (SELECT COUNT(*) FROM clicks c WHERE c.session_id = s.id) AS clicks"
+                " FROM sessions s ORDER BY s.id DESC LIMIT ?", (limit,),
+            ).fetchall()
+        finally:
+            connection.close()
+        return [
+            {
+                "id": row["id"], "started_at": row["started_at"], "ended_at": row["ended_at"],
+                "duration_s": round(row["t_end"] - row["t_start"], 1) if row["t_end"] is not None else None,
+                "device": row["device"], "model": row["model"], "frame_width": row["frame_width"],
+                "frame_height": row["frame_height"], "moles": row["moles"], "killed": row["killed"],
+                "escaped": row["escaped"], "uncertain": row["uncertain"], "clicks": row["clicks"],
+            }
+            for row in rows
+        ]
+
+    def events(self, *, session_id: int | None = None, class_name: str | None = None,
+               outcome: MoleOutcome | None = None, before_id: int | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        connection = self._reader()
+        if connection is None:
+            return []
+        conditions, params = [], []
+        for column, value in (("session_id", session_id), ("class_name", class_name),
+                              ("outcome", outcome.value if outcome else None)):
+            if value is not None:
+                conditions.append(f"{column} = ?")
+                params.append(value)
+        if before_id is not None:
+            conditions.append("id < ?")
+            params.append(before_id)
+        where = " AND ".join(conditions) or "1 = 1"
+        try:
+            rows = connection.execute(
+                f"SELECT * FROM mole_events WHERE {where} ORDER BY id DESC LIMIT ?", (*params, limit),
+            ).fetchall()
+        finally:
+            connection.close()
+        return [self._event(row) for row in rows]
+
+    def event(self, mole_id: int) -> dict[str, Any] | None:
+        """One mole with its taps."""
+        connection = self._reader()
+        if connection is None:
+            return None
+        try:
+            row = connection.execute("SELECT * FROM mole_events WHERE id = ?", (mole_id,)).fetchone()
+            taps = connection.execute("SELECT * FROM clicks WHERE mole_id = ? ORDER BY n", (mole_id,)).fetchall()
+        finally:
+            connection.close()
+        if row is None:
+            return None
+        event = self._event(row)
+        event["taps"] = [
+            {key: tap[key] for key in ("n", "x", "y", "frame_width", "frame_height", "frame_seq", "t_frame",
+                                       "t_sent", "t_down", "t_up", "error")} | {"ok": bool(tap["ok"])}
+            for tap in taps
+        ]
+        return event
+
+    @staticmethod
+    def _event(row: sqlite3.Row) -> dict[str, Any]:
+        def url(path: str | None) -> str | None:
+            return f"/api/whack/{path}" if path else None
+
+        def since(value: float | None) -> float | None:
+            return None if value is None else round((value - row["t_appear"]) * 1000)
+
+        return {
+            "id": row["id"], "session_id": row["session_id"], "slot": row["slot"], "class_name": row["class_name"],
+            "vote_share": row["vote_share"], "votes": json.loads(row["votes"]), "frames": row["frames"],
+            "outcome": row["outcome"], "reason": row["reason"], "effect_class": row["effect_class"],
+            "effect_role": row["effect_role"], "clicks": row["clicks"], "created_at": row["created_at"],
+            # milliseconds after it was first seen
+            "confirm_ms": since(row["t_confirm"]), "first_click_ms": since(row["t_first_click"]),
+            "last_click_ms": since(row["t_last_click"]), "last_seen_ms": since(row["t_last_seen"]),
+            "vanish_ms": since(row["t_vanish"]), "effect_ms": since(row["t_effect"]),
+            "decided_ms": since(row["t_decided"]),
+            "keyframes": {kind: url(row[f"keyframe_{kind}"]) for kind in ("appear", "last", "effect")},
+        }
+
+    def keyframe(self, session_id: int, name: str) -> Path:
+        if not KEYFRAME_NAME.match(name):
+            raise errors.keyframe_not_found("没有这张关键帧")
+        path = self.directory / KEYFRAME_DIR / str(session_id) / name
+        if not path.is_file():
+            raise errors.keyframe_not_found("没有这张关键帧（可能已被删除，或这只地鼠没有保存关键帧）")
+        return path

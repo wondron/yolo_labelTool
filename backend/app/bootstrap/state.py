@@ -17,7 +17,7 @@ from app.services.extract_frames import ExtractFramesUseCase
 from app.services.import_video import ImportVideoUseCase
 from app.services.train_export import TrainExportEngine, build_engine
 from app.services.video_detect import VideoDetectEngine, build_engine as build_video_detect_engine
-from app.services.detect_tap import DetectTapEngine, build_engine as build_detect_tap_engine
+from app.services.whack.engine import WhackEngine, build_engine as build_whack_engine
 from app.workers.auto_label import AutoLabelWorker
 from app.workers.extraction import ExtractionWorker
 
@@ -39,7 +39,7 @@ class ApplicationState:
     auto_label_worker: AutoLabelWorker
     train_export: TrainExportEngine
     video_detect: VideoDetectEngine
-    detect_tap: DetectTapEngine
+    whack: WhackEngine
 
 
 def build_state(settings: Settings) -> ApplicationState:
@@ -62,10 +62,9 @@ def build_state(settings: Settings) -> ApplicationState:
         get_train_export_busy=train_export.is_busy,
     )
     workspaces = WorkspaceManager(settings.storage.default_save_dir, settings.storage.choice_file)
-    detect_tap = build_detect_tap_engine(
+    whack = build_whack_engine(
+        settings=settings.whack,
         auto_label=settings.auto_label,
-        workspaces=workspaces,
-        classes=classes,
         get_auto_label_status=get_auto_label_status,
         get_train_export_busy=train_export.is_busy,
         get_video_detect_busy=video_detect.is_busy,
@@ -84,7 +83,7 @@ def build_state(settings: Settings) -> ApplicationState:
         auto_label_worker=auto_label_worker,
         train_export=train_export,
         video_detect=video_detect,
-        detect_tap=detect_tap,
+        whack=whack,
     )
 
 

@@ -89,9 +89,41 @@ yolo export model=best.pt format=onnx
 
 有 NVIDIA 显卡就用显卡，用不了时自动改用 CPU，页面会提示。
 
+## 打地鼠
+
+用训练好的模型玩 USB 连着的安卓手机或平板上的打地鼠：后端取画面、检测、判断每个洞、点击，并记下每只地鼠打了几下才打掉；页面只负责选设备、开始/停止/急停、看带框的实时画面和统计。
+
+**准备**
+
+1. 本机要有 adb（Android platform-tools）和 scrcpy 3.x 的 `scrcpy-server` 文件。装了 scrcpy 并加进 PATH 就都有了；否则在 `config.yaml` 的 `WHACK_CONFIG` 里写 `adb` 和 `scrcpy_server` 的路径。也可以 `pip install scrcpy-core`，只用它自带的 `scrcpy-server.jar`。
+2. 手机打开「开发者选项 → USB 调试」，连上电脑后在手机上允许调试。
+3. 模型用自动标注的默认模型（`backend/config/model/yolo26.onnx`），连接时也可以换一个。
+
+画面走 scrcpy 的视频流（PyAV 解码，只留最新一帧），点击走 scrcpy 的控制通道，不用 `adb screencap` / `input tap`，所以快且不卡画面。
+
+**使用**
+
+1. 「打地鼠」页：选设备，点「连接」。连上后只检测、不点击，画面上画出洞位、检测框和点击位置。
+2. 看洞位对不对。默认是 10 个洞（3-4-3）。画面比例和标定时不同、或位置不准时：游戏进行中点「自动标定」（收集一段时间地鼠站的位置再聚类），或点「编辑洞位」拖动圆圈后保存。圆心是地鼠框的底边中点。
+3. 右侧「参数」里看类别的作用：「赚钱」「被抢」是击杀特效，「龙」等不能点的设为「不能点」，大怪设为「大怪」，没列出的类别当地鼠。点击间隔、防抖、等特效的时间等都在这里改，保存后立即生效。
+4. 「开始点击」。多个洞同时有地鼠时轮流点；同一个洞两次点击之间至少隔「同一个洞两次点击的最短间隔」。「停止」做完正在进行的一下再停；「急停」（点击中也可以按 Esc）立即抬起手指、停止并断开设备。
+5. 「打地鼠统计」页：每类地鼠打掉要几下的众数、众数占比、样本数，以及平均、中位数、分布；可以只看某一次，也可以只看「赚钱」或「被抢」。点一行看分布和每一只的记录（类型投票、时间线、每一下、关键帧）。
+
+**怎么判断**
+
+- 每个洞一个状态机：空 → 确认出现（连续几帧都看到，防抖）→ 打击中 → 结束（连续几帧看不到，防抖；等击杀特效）→ 冷却。
+- **打掉**：地鼠消失前后，在它最后的框里出现了击杀特效（赚钱或被抢）。**缩回去**：等满时间也没有特效。洞里直接换成了另一种动物（超时换动物）时，前一只到此结束，同样按有没有特效判定，之后的点击算新的那只。
+- 类型按它出现期间所有帧投票；票数占比不够的记为不确定。
+- 判断不了的记为**不确定**，不计入统计，原因也记下来：画面中断、多个洞同时清空（换场景）、特效分不清是哪只的、类型投票不明确、没点过却被打掉、有点击没发出去、点满上限、开始时已经在场、停止时还在场。
+- 「被抢」的那只里也有别人的点击，下数可能偏少；只想看自己打掉要几下，统计页选「只算赚钱」。
+
+**记录**在 `backend/output/whack/`（`WHACK_CONFIG.data_dir`）：`whack.db`（SQLite，由单独的线程写入：`sessions` 每次开始到停止、`mole_events` 每只地鼠、`clicks` 每一下；时间是 `time.perf_counter` 的秒数）、`keyframes/<第几次>/` 关键帧截图、页面上改过的 `config.json` 和 `holes.json`。
+
+**接口**：REST 在 `/api/whack/*`（连接、开始/停止/急停、参数、洞位和自动标定、统计和记录），状态用 WebSocket `/api/whack/ws` 推送（每秒几次），实时画面是 MJPEG `/api/whack/preview.mjpg`（帧率按参数「预览帧率」，10–15 合适）。详见 `/docs`。
+
 ## 配置
 
-`backend/config/param/config.yaml`：默认保存位置、允许的视频格式、单个视频大小和帧数上限、默认抽帧间隔、JPEG 质量；自动标注的默认模型、默认置信度、是否用显卡。改完重启后端。页面上选过的保存位置记在 `backend/output/save_dir.txt`，优先于配置；删掉它就恢复默认。
+`backend/config/param/config.yaml`：默认保存位置、允许的视频格式、单个视频大小和帧数上限、默认抽帧间隔、JPEG 质量；自动标注的默认模型、默认置信度、是否用显卡；打地鼠的 adb 和 scrcpy-server 位置、画面尺寸和码率、数据目录（`WHACK_CONFIG`）。改完重启后端。页面上选过的保存位置记在 `backend/output/save_dir.txt`，优先于配置；删掉它就恢复默认。
 
 ## 已知限制
 
@@ -100,6 +132,7 @@ yolo export model=best.pt format=onnx
 - 变帧率视频按真实时间抽帧，但帧列表里显示的时间按「帧号 ÷ 标称帧率」估算，会有偏差。
 - 浏览器播不了的编码（如部分 HEVC、mp4v）在导入列表里没有预览，不影响上传和抽帧。
 - 后端只能开一个进程（抽帧线程、自动标注线程和文件锁都在进程内）。
+- 打地鼠同一时间只连一台设备；只认 scrcpy 3.x 的 scrcpy-server。判断打掉只看击杀特效，不看分数变化（模型里没有分数这一类）。
 
 ## 测试
 
@@ -116,18 +149,23 @@ backend/
   main.py                      入口
   config/param/config.yaml     配置
   app/
-    api/v1/                    接口：workspace videos frames classes auto_label dataset
+    api/v1/                    接口：workspace videos frames classes auto_label dataset train_export video_detect whack
     bootstrap/                 组装应用、启动和退出
     clients/video_reader.py    解码和抽帧（OpenCV）
     clients/detector.py        运行 YOLO26 模型（ONNX Runtime）
+    clients/controller.py      打地鼠对设备的要求：取最新一帧（grab）和点击（tap）
+    clients/scrcpy_client.py   按 scrcpy 3.x 协议实现的 Controller：视频流 + 控制通道
+    clients/adb.py             找 adb、列设备、推送 scrcpy-server、打开设备上的 socket（不占本机端口）
     core/                      设置、错误码、统一错误格式、追踪号、日志
     repositories/              读写保存目录里的文件
-    services/                  导入视频、抽帧、浏览、自动标注、生成数据集
+    services/                  导入视频、抽帧、浏览、自动标注、生成数据集、检测展示
+    services/whack/            打地鼠：engine（循环和线程）tracker（每洞状态机）scheduler（轮流点）
+                               calibrate（自动标定洞位）store（SQLite 写线程和统计）render（预览画面）config
     workers/                   后台线程：extraction（抽帧） auto_label（自动标注）
   tests/
 frontend/src/
   App.tsx                      外壳：侧栏、顶栏、页面切换
-  entities/                    每种数据的模型和接口：workspace video frame label-class auto-label dataset train-export
-  features/                    页面功能：annotate video-import video-library class-config auto-label dataset-build background-jobs（顶栏里的训练、导出、自动标注进度） save-location
+  entities/                    每种数据的模型和接口：workspace video frame label-class auto-label dataset train-export video-detect whack
+  features/                    页面功能：annotate video-import video-library class-config auto-label dataset-build video-detect whack（打地鼠） whack-stats（打地鼠统计） background-jobs（顶栏里的训练、导出、自动标注、打地鼠进度） save-location
   shared/                      接口客户端、解析、通用组件
 ```

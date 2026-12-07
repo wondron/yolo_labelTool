@@ -1,0 +1,310 @@
+"""打地鼠: /api/whack. The loop runs in the backend; the page only shows it and steers it.
+
+REST for commands, configuration, hole calibration and records; a WebSocket that pushes the status a few
+times a second; an MJPEG stream of the frames with the holes and detections drawn on.
+"""
+
+import asyncio
+import dataclasses
+import json
+import logging
+
+from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from starlette.concurrency import run_in_threadpool
+
+from app.api.deps import StateDep
+from app.bootstrap.state import ApplicationState
+from app.core import errors
+from app.core.enums import ClassRole, MoleOutcome
+from app.schemas.common import error_statuses
+from app.schemas.whack import (
+    EffectFilter,
+    FrameSize,
+    WhackCalibrateRequest,
+    WhackClassItem,
+    WhackConfigItem,
+    WhackConfigPatch,
+    WhackConfigResponse,
+    WhackConnectRequest,
+    WhackDevicesResponse,
+    WhackEventResponse,
+    WhackEventsResponse,
+    WhackHolesItem,
+    WhackHolesResponse,
+    WhackSessionsResponse,
+    WhackStatsResponse,
+    WhackStatusResponse,
+)
+from app.services.whack.config import DEFAULT_HOLES, LIMITS, Hole, Holes, WhackConfig
+
+logger = logging.getLogger("whack.api")
+router = APIRouter(tags=["whack"])
+
+_STATUS_PUSH_S = 0.25
+_BOUNDARY = "frame"
+
+
+def _status(state: ApplicationState) -> WhackStatusResponse:
+    return WhackStatusResponse.model_validate(state.whack.snapshot())
+
+
+# -- device and session ---------------------------------------------------------------------------
+
+
+@router.get("/api/whack/devices", response_model=WhackDevicesResponse, summary="List adb devices")
+def get_devices(state: StateDep) -> WhackDevicesResponse:
+    return WhackDevicesResponse.model_validate(state.whack.devices())
+
+
+@router.get("/api/whack/status", response_model=WhackStatusResponse, summary="Read the loop's status",
+            description="与 WebSocket /api/whack/ws 推送的内容相同。")
+def get_status(state: StateDep) -> WhackStatusResponse:
+    return _status(state)
+
+
+@router.post("/api/whack/connect", response_model=WhackStatusResponse, summary="Connect a device",
+             description="启动 scrcpy（画面 + 触控）并加载模型，连上后开始检测但不点击；通常要几秒。",
+             responses=error_statuses(403, 404, 409, 502, 503))
+def post_connect(state: StateDep, body: WhackConnectRequest) -> WhackStatusResponse:
+    state.whack.connect(serial=body.serial, model_path=body.model_path)
+    return _status(state)
+
+
+@router.post("/api/whack/disconnect", response_model=WhackStatusResponse, summary="Let go of the device")
+def post_disconnect(state: StateDep) -> WhackStatusResponse:
+    state.whack.disconnect()
+    return _status(state)
+
+
+@router.post("/api/whack/start", response_model=WhackStatusResponse, summary="Start tapping (a session)",
+             responses=error_statuses(409, 422))
+def post_start(state: StateDep) -> WhackStatusResponse:
+    state.whack.start()
+    return _status(state)
+
+
+@router.post("/api/whack/stop", response_model=WhackStatusResponse, summary="Stop tapping",
+             description="正在进行的一次点击做完后停止；还在场的地鼠记为 uncertain（stopped）。")
+def post_stop(state: StateDep) -> WhackStatusResponse:
+    state.whack.stop()
+    return _status(state)
+
+
+@router.post("/api/whack/estop", response_model=WhackStatusResponse, summary="Emergency stop",
+             description="立即抬起手指、结束点击，并断开设备。")
+def post_estop(state: StateDep) -> WhackStatusResponse:
+    state.whack.estop()
+    return _status(state)
+
+
+# -- configuration --------------------------------------------------------------------------------
+
+
+def _config_response(state: ApplicationState) -> WhackConfigResponse:
+    engine = state.whack
+    config = engine.config
+    return WhackConfigResponse(
+        config=WhackConfigItem.model_validate(config.to_json()),
+        defaults=WhackConfigItem.model_validate(WhackConfig().to_json()),
+        limits={name: (float(low), float(high)) for name, (low, high) in LIMITS.items()},
+        classes=[WhackClassItem(id=class_id, name=name, role=config.role(name).value)
+                 for class_id, name in sorted(engine.class_names().items())],
+    )
+
+
+@router.get("/api/whack/config", response_model=WhackConfigResponse, summary="Read the tunables")
+def get_config(state: StateDep) -> WhackConfigResponse:
+    return _config_response(state)
+
+
+@router.put("/api/whack/config", response_model=WhackConfigResponse, summary="Change some tunables",
+            description="只传要改的项；立即生效（点击中也可以改），并存到数据目录的 config.json。")
+def put_config(state: StateDep, body: WhackConfigPatch) -> WhackConfigResponse:
+    changes = body.model_dump(exclude_none=True)
+    if "class_roles" in changes:
+        changes["class_roles"] = {name: ClassRole(role) for name, role in changes["class_roles"].items()}
+    current = state.whack.config
+    for name, value in changes.items():
+        if isinstance(getattr(current, name), float) and not isinstance(value, float):
+            changes[name] = float(value)
+    state.whack.set_config(dataclasses.replace(current, **changes))
+    return _config_response(state)
+
+
+@router.delete("/api/whack/config", response_model=WhackConfigResponse, summary="Back to the default tunables")
+def delete_config(state: StateDep) -> WhackConfigResponse:
+    state.whack.set_config(WhackConfig())
+    return _config_response(state)
+
+
+# -- holes ----------------------------------------------------------------------------------------
+
+
+def _holes_response(state: ApplicationState) -> WhackHolesResponse:
+    engine = state.whack
+    holes = engine.holes
+    size = engine.frame_size()
+    return WhackHolesResponse(
+        holes=WhackHolesItem.model_validate(holes.to_json()),
+        is_default=holes == DEFAULT_HOLES,
+        frame=FrameSize(width=size[0], height=size[1]) if size else None,
+        matches_frame=holes.aspect_matches(*size) if size else None,
+    )
+
+
+@router.get("/api/whack/holes", response_model=WhackHolesResponse, summary="Read the hole positions")
+def get_holes(state: StateDep) -> WhackHolesResponse:
+    return _holes_response(state)
+
+
+@router.put("/api/whack/holes", response_model=WhackHolesResponse, summary="Set the hole positions",
+            description="洞号即 points 的下标。点击进行中不能改。", responses=error_statuses(409))
+def put_holes(state: StateDep, body: WhackHolesItem) -> WhackHolesResponse:
+    state.whack.set_holes(Holes(frame_width=body.frame_width, frame_height=body.frame_height, radius=body.radius,
+                                points=tuple(Hole(point.x, point.y) for point in body.points)))
+    return _holes_response(state)
+
+
+@router.delete("/api/whack/holes", response_model=WhackHolesResponse, summary="Back to the default holes",
+               responses=error_statuses(409))
+def delete_holes(state: StateDep) -> WhackHolesResponse:
+    state.whack.reset_holes()
+    return _holes_response(state)
+
+
+@router.post("/api/whack/holes/auto", response_model=WhackStatusResponse, status_code=202,
+             summary="Calibrate the holes from where moles show up",
+             description="在游戏进行中收集 seconds 秒地鼠的位置，然后聚类成洞；进度和结果在状态的 calibration 里。",
+             responses=error_statuses(409))
+def post_holes_auto(state: StateDep, body: WhackCalibrateRequest) -> WhackStatusResponse:
+    state.whack.start_calibration(body.seconds)
+    return _status(state)
+
+
+# -- records --------------------------------------------------------------------------------------
+
+
+@router.get("/api/whack/stats", response_model=WhackStatsResponse, summary="How many taps each type takes",
+            description="只统计打掉（killed）的地鼠；uncertain 不计入。effect 只看某一种击杀特效。")
+def get_stats(
+    state: StateDep,
+    session_id: int | None = Query(None, ge=1, description="只看这一次；省略时是全部"),
+    effect: EffectFilter = Query("all", description="all：赚钱和被抢都算；kill_self：只算赚钱；kill_other：只算被抢"),
+) -> WhackStatsResponse:
+    stats = state.whack.store.stats(session_id=session_id, effect_role=None if effect == "all" else effect)
+    order = {name: index for index, name in sorted(state.whack.class_names().items())}
+    stats["classes"].sort(key=lambda item: (item["samples"] == 0, order.get(item["class_name"], 1_000_000)))
+    return WhackStatsResponse(session_id=session_id, effect=effect, **stats)
+
+
+@router.get("/api/whack/sessions", response_model=WhackSessionsResponse, summary="List the sessions")
+def get_sessions(state: StateDep, limit: int = Query(100, ge=1, le=1000)) -> WhackSessionsResponse:
+    return WhackSessionsResponse.model_validate({"sessions": state.whack.store.sessions(limit)})
+
+
+@router.get("/api/whack/events", response_model=WhackEventsResponse, summary="List the moles, newest first")
+def get_events(
+    state: StateDep,
+    session_id: int | None = Query(None, ge=1),
+    class_name: str | None = Query(None, max_length=100),
+    outcome: MoleOutcome | None = Query(None),
+    before_id: int | None = Query(None, ge=1, description="翻页：只要 id 小于它的"),
+    limit: int = Query(100, ge=1, le=500),
+) -> WhackEventsResponse:
+    events = state.whack.store.events(session_id=session_id, class_name=class_name, outcome=outcome,
+                                      before_id=before_id, limit=limit)
+    return WhackEventsResponse.model_validate({
+        "events": events, "next_before_id": events[-1]["id"] if len(events) == limit else None,
+    })
+
+
+@router.get("/api/whack/events/{mole_id}", response_model=WhackEventResponse, summary="One mole with its taps",
+            responses=error_statuses(404))
+def get_event(state: StateDep, mole_id: int) -> WhackEventResponse:
+    event = state.whack.store.event(mole_id)
+    if event is None:
+        raise errors.AppError("NOT_FOUND", "没有这只地鼠的记录")
+    return WhackEventResponse.model_validate({"event": event})
+
+
+@router.get("/api/whack/keyframes/{session_id}/{name}", summary="A keyframe (JPEG)", response_class=FileResponse,
+            responses=error_statuses(404))
+def get_keyframe(state: StateDep, session_id: int, name: str) -> FileResponse:
+    return FileResponse(state.whack.store.keyframe(session_id, name), media_type="image/jpeg")
+
+
+# -- preview --------------------------------------------------------------------------------------
+
+
+@router.get("/api/whack/preview.jpg", summary="The newest preview frame (JPEG)", responses=error_statuses(409),
+            response_class=Response)
+async def get_preview_jpeg(state: StateDep) -> Response:
+    engine = state.whack
+    if not engine.connected:
+        raise errors.whack_not_connected("没有连接设备")
+    engine.preview.poke()
+    seq, jpeg = engine.preview.latest()
+    if jpeg is None:
+        seq, jpeg = await run_in_threadpool(engine.preview.wait, seq, 2.0)
+    if jpeg is None:
+        raise errors.whack_not_connected("还没有画面")
+    return Response(jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/whack/preview.mjpg", summary="Live preview (MJPEG)", response_class=StreamingResponse,
+            description="multipart/x-mixed-replace，可直接放进 <img src>。帧率按配置 preview_fps（10–15 合适）。",
+            responses=error_statuses(409))
+async def get_preview_stream(
+    state: StateDep,
+    limit: int | None = Query(None, ge=1, le=1_000_000, description="发这么多帧后结束（调试用）"),
+) -> StreamingResponse:
+    engine = state.whack
+    if not engine.connected:
+        raise errors.whack_not_connected("没有连接设备")
+
+    async def parts():
+        engine.preview.attach()
+        try:
+            sent, last = 0, -1
+            while engine.connected:
+                seq, jpeg = engine.preview.latest()
+                if jpeg is not None and seq != last:
+                    last = seq
+                    yield (f"--{_BOUNDARY}\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpeg)}\r\n\r\n"
+                           .encode("ascii") + jpeg + b"\r\n")
+                    sent += 1
+                    if limit is not None and sent >= limit:
+                        return
+                await asyncio.sleep(1.0 / max(engine.config.preview_fps, 1) / 2)
+        finally:
+            engine.preview.detach()
+
+    return StreamingResponse(parts(), media_type=f"multipart/x-mixed-replace; boundary={_BOUNDARY}",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@router.websocket("/api/whack/ws")
+async def whack_status_socket(websocket: WebSocket) -> None:
+    """The status as JSON (same as GET /api/whack/status), on connecting and whenever it changed."""
+    state = getattr(websocket.app.state, "runtime", None)
+    if not isinstance(state, ApplicationState):
+        await websocket.close(code=1011)
+        return
+    await websocket.accept()
+    last = None
+    try:
+        while True:
+            text = json.dumps(_status(state).model_dump(mode="json"), ensure_ascii=False)
+            if text != last:
+                await websocket.send_text(text)
+                last = text
+            # Waiting on the client instead of sleeping: a closed page ends this at once
+            try:
+                message = await asyncio.wait_for(websocket.receive(), _STATUS_PUSH_S)
+            except asyncio.TimeoutError:
+                continue
+            if message["type"] == "websocket.disconnect":
+                return
+    except (WebSocketDisconnect, RuntimeError):
+        return

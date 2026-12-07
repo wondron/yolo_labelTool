@@ -1,0 +1,259 @@
+"""/api/whack end to end: the real engine plays a game in memory (tests.whack_support.FakeGame) that reacts
+to its taps, through the same HTTP, WebSocket and MJPEG the page uses."""
+
+from __future__ import annotations
+
+import dataclasses
+import time
+from unittest import mock
+
+from app.core.config.settings import AutoLabelSettings, Settings
+from app.core import errors
+from app.services.whack.config import DEFAULT_HOLES
+from tests.support import AppCase
+from tests.whack_support import BEAR, DOG, FAST_CONFIG, MOLE, MOUSE, FakeGame, GameDetector, Spawn
+
+
+class WhackCase(AppCase):
+    def settings(self) -> Settings:
+        model = self.temp / "model.onnx"  # never loaded: the game plays the model
+        model.write_bytes(b"onnx")
+        return dataclasses.replace(super().settings(), auto_label=AutoLabelSettings(model_path=model, use_gpu=False))
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.engine = self.client.app.state.runtime.whack
+
+    def connect(self, game: FakeGame) -> dict:
+        def open_device(serial):
+            game.open()
+            return game, "fake phone"
+
+        self.engine.open_device = open_device
+        self.engine.load_detector = lambda path: GameDetector(game)
+        self.addCleanup(game.close)
+        response = self.client.post("/api/whack/connect", json={})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["state"], "connected")
+        return self.wait_for(lambda status: status["frame"] is not None)
+
+    def status(self) -> dict:
+        response = self.client.get("/api/whack/status")
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def wait_for(self, check, timeout: float = 10.0) -> dict:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            status = self.status()
+            if check(status):
+                return status
+            time.sleep(0.05)
+        self.fail(f"not reached in {timeout}s: {self.status()}")
+
+    def fast(self) -> None:
+        response = self.client.put("/api/whack/config", json=FAST_CONFIG)
+        self.assertEqual(response.status_code, 200, response.text)
+
+
+class SessionCase(WhackCase):
+    def test_a_game_counted(self) -> None:
+        game = FakeGame(script=sorted([
+            Spawn(0.2, 0, MOUSE, 3),
+            Spawn(0.3, 9, DOG, 999, lifetime=1.2),  # never knocked out: it goes back by itself
+            Spawn(0.4, 4, MOLE, 2),
+            Spawn(1.6, 7, MOUSE, 3),
+            Spawn(2.0, -1, BEAR, 4),  # a boss, not in a hole
+        ], key=lambda spawn: spawn.at))
+        self.fast()
+        self.connect(game)
+        started = self.client.post("/api/whack/start")
+        self.assertEqual(started.status_code, 200, started.text)
+        session = started.json()["session"]["id"]
+        self.wait_for(lambda status: game.over and status["loop"]["pending"] == 0
+                      and all(slot["state"] in ("empty", "cooldown") for slot in status["slots"]), timeout=15)
+        stopped = self.client.post("/api/whack/stop").json()
+        self.assertIsNone(stopped["session"])
+        self.assertEqual(stopped["last_session"]["id"], session)
+        self.assertTrue(self.engine.store.flush())
+
+        self.assertEqual(sorted((k.class_id, k.taps) for k in game.kills),
+                         [(MOUSE, 3), (MOUSE, 3), (MOLE, 2), (BEAR, 4)])
+        stats = self.client.get("/api/whack/stats", params={"session_id": session}).json()
+        by_name = {item["class_name"]: item for item in stats["classes"]}
+        self.assertEqual((by_name["老鼠"]["mode"], by_name["老鼠"]["samples"], by_name["老鼠"]["mode_share"]), (3, 2, 1.0))
+        self.assertEqual((by_name["鼹鼠"]["mode"], by_name["鼹鼠"]["samples"]), (2, 1))
+        self.assertEqual((by_name["白熊"]["mode"], by_name["白熊"]["samples"]), (4, 1))
+        self.assertEqual((by_name["小狗"]["samples"], by_name["小狗"]["escaped"]), (0, 1))
+        self.assertEqual(stats["total_samples"], 4)
+        self.assertEqual(stats["reasons"], {})
+
+        events = self.client.get("/api/whack/events", params={"session_id": session}).json()["events"]
+        self.assertEqual(sum(event["clicks"] for event in events), len(game.taps))  # every tap on record
+        boss = next(event for event in events if event["class_name"] == "白熊")
+        self.assertEqual((boss["slot"], boss["outcome"], boss["effect_class"]), (-1, "killed", "赚钱"))
+        detail = self.client.get(f"/api/whack/events/{boss['id']}").json()["event"]
+        self.assertEqual([tap["n"] for tap in detail["taps"]], [1, 2, 3, 4])
+        self.assertTrue(all(tap["ok"] and tap["t_down"] < tap["t_up"] for tap in detail["taps"]))
+        keyframe = self.client.get(detail["keyframes"]["effect"])
+        self.assertEqual(keyframe.status_code, 200)
+        self.assertEqual(keyframe.headers["content-type"], "image/jpeg")
+        self.assertEqual(keyframe.content[:2], b"\xff\xd8")
+
+        [row] = self.client.get("/api/whack/sessions").json()["sessions"]
+        self.assertEqual((row["id"], row["killed"], row["escaped"], row["clicks"]), (session, 4, 1, len(game.taps)))
+        self.assertIsNotNone(row["ended_at"])
+
+    def test_only_one_kind_of_effect(self) -> None:
+        response = self.client.get("/api/whack/stats", params={"effect": "kill_other"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["effect"], "kill_other")
+        self.assertFails(self.client.get("/api/whack/stats", params={"effect": "mine"}), 422, "VALIDATION_ERROR")
+
+    def test_emergency_stop(self) -> None:
+        game = FakeGame(script=[Spawn(0.1, 0, MOUSE, 999)])
+        self.fast()
+        self.connect(game)
+        self.client.post("/api/whack/start")
+        self.wait_for(lambda status: status["session"]["taps"] >= 2)
+        status = self.client.post("/api/whack/estop").json()
+        self.assertEqual(status["state"], "idle")
+        self.assertIn("急停", status["notice"])
+        self.assertIsNone(status["session"])
+        self.assertFalse(game.alive)
+        taps = len(game.taps)
+        time.sleep(0.3)
+        self.assertEqual(len(game.taps), taps)
+        self.engine.store.flush()
+        [event] = self.client.get("/api/whack/events").json()["events"]
+        self.assertEqual((event["outcome"], event["reason"]), ("uncertain", "stopped"))
+
+    def test_a_lost_device(self) -> None:
+        game = FakeGame(script=[])
+        self.connect(game)
+        game.close()
+        status = self.wait_for(lambda status: status["state"] == "error")
+        self.assertTrue(status["error"])
+        self.assertFails(self.client.post("/api/whack/start"), 409, "WHACK_NOT_CONNECTED")
+        self.assertEqual(self.client.post("/api/whack/disconnect").json()["state"], "idle")
+
+
+class ControlCase(WhackCase):
+    def test_idle(self) -> None:
+        status = self.status()
+        self.assertEqual((status["state"], status["slots"], status["session"]), ("idle", [], None))
+        self.assertFails(self.client.post("/api/whack/start"), 409, "WHACK_NOT_CONNECTED")
+        self.assertFails(self.client.get("/api/whack/preview.jpg"), 409, "WHACK_NOT_CONNECTED")
+        self.assertFails(self.client.post("/api/whack/holes/auto", json={"seconds": 10}), 409, "WHACK_NOT_CONNECTED")
+        self.assertEqual(self.client.post("/api/whack/stop").json()["state"], "idle")
+
+    def test_devices_without_adb(self) -> None:
+        with mock.patch("app.clients.adb.find_adb", return_value=None), \
+                mock.patch("app.clients.scrcpy_client.find_server_jar",
+                           side_effect=errors.scrcpy_server_not_found("没有")):
+            body = self.client.get("/api/whack/devices").json()
+        self.assertEqual((body["adb"], body["devices"], body["scrcpy_server"]), (False, [], None))
+        self.assertTrue(body["adb_error"])
+        self.assertEqual(body["scrcpy_error"], "没有")
+
+    def test_connecting_twice(self) -> None:
+        self.connect(FakeGame(script=[]))
+        self.assertFails(self.client.post("/api/whack/connect", json={}), 409, "WHACK_BUSY")
+
+    def test_without_a_model(self) -> None:
+        (self.temp / "model.onnx").unlink()
+        self.assertFails(self.client.post("/api/whack/connect", json={}), 404, "MODEL_NOT_FOUND")
+        self.assertEqual(self.status()["state"], "error")
+
+    def test_holes_of_another_screen(self) -> None:
+        self.connect(FakeGame(script=[], size=(320, 320)))
+        self.assertFails(self.client.post("/api/whack/start"), 422, "WHACK_HOLES_MISSING")
+        holes = self.client.get("/api/whack/holes").json()
+        self.assertEqual((holes["matches_frame"], holes["frame"]), (False, {"width": 320, "height": 320}))
+
+    def test_preview(self) -> None:
+        self.connect(FakeGame(script=[Spawn(0.0, 0, MOUSE, 999)]))
+        image = self.client.get("/api/whack/preview.jpg")
+        self.assertEqual(image.status_code, 200, image.text)
+        self.assertEqual(image.content[:2], b"\xff\xd8")
+        stream = self.client.get("/api/whack/preview.mjpg", params={"limit": 2})
+        self.assertEqual(stream.status_code, 200)
+        self.assertTrue(stream.headers["content-type"].startswith("multipart/x-mixed-replace; boundary=frame"))
+        self.assertEqual(stream.content.count(b"--frame\r\nContent-Type: image/jpeg"), 2)
+        self.assertEqual(stream.content.count(b"\xff\xd8"), 2)
+
+    def test_status_pushed(self) -> None:
+        self.connect(FakeGame(script=[Spawn(0.0, 2, MOUSE, 999)]))
+        with self.client.websocket_connect("/api/whack/ws") as socket:
+            first = socket.receive_json()
+            self.assertEqual(first["state"], "connected")
+            self.assertEqual(len(first["slots"]), len(DEFAULT_HOLES.points) + 1)
+            second = socket.receive_json()  # sent again once something changed
+            self.assertEqual(second["state"], "connected")
+
+    def test_calibration(self) -> None:
+        script = [Spawn(0.05 * index, hole, MOUSE, 999, lifetime=1.0) for index, hole in enumerate(range(10))]
+        self.connect(FakeGame(script=script))
+        self.engine.start_calibration(0.8)
+        self.assertFails(self.client.post("/api/whack/start"), 409, "WHACK_BUSY")
+        status = self.wait_for(lambda status: status["calibration"]["status"] in ("done", "failed"))
+        self.assertEqual((status["calibration"]["status"], status["calibration"]["holes"]), ("done", 10))
+        holes = self.client.get("/api/whack/holes").json()
+        self.assertEqual((holes["holes"]["frame_width"], holes["holes"]["frame_height"]), (320, 148))
+        for found, expected in zip(holes["holes"]["points"], DEFAULT_HOLES.points):
+            self.assertAlmostEqual(found["x"], expected.x, delta=0.01)
+            self.assertAlmostEqual(found["y"], expected.y, delta=0.01)
+
+
+class SettingsCase(WhackCase):
+    def test_config(self) -> None:
+        body = self.client.get("/api/whack/config").json()
+        self.assertEqual(body["config"], body["defaults"])
+        self.assertEqual(body["limits"]["confidence"], [0.01, 0.99])
+        changed = self.client.put("/api/whack/config", json={"tap_interval_ms": 200, "confidence": 0.5,
+                                                              "class_roles": {"老鼠": "skip"}}).json()
+        self.assertEqual((changed["config"]["tap_interval_ms"], changed["config"]["confidence"]), (200, 0.5))
+        self.assertEqual(changed["config"]["class_roles"], {"老鼠": "skip"})
+        self.assertFails(self.client.put("/api/whack/config", json={"confidence": 2}), 422, "VALIDATION_ERROR")
+        self.assertFails(self.client.put("/api/whack/config", json={"speed": 2}), 422, "VALIDATION_ERROR")
+        self.assertFails(self.client.put("/api/whack/config", json={"class_roles": {"老鼠": "eat"}}), 422,
+                         "VALIDATION_ERROR")
+        # kept across restarts of the backend
+        self.client.__exit__(None, None, None)
+        self.client = self.start()
+        self.assertEqual(self.client.get("/api/whack/config").json()["config"]["tap_interval_ms"], 200)
+        reset = self.client.delete("/api/whack/config").json()
+        self.assertEqual(reset["config"], reset["defaults"])
+
+    def test_classes_with_their_roles(self) -> None:
+        self.connect(FakeGame(script=[]))
+        classes = {item["name"]: item["role"] for item in self.client.get("/api/whack/config").json()["classes"]}
+        self.assertEqual(classes, {"老鼠": "mole", "鼹鼠": "mole", "小狗": "mole", "白熊": "boss", "龙": "skip",
+                                   "赚钱": "kill_self", "被抢": "kill_other"})
+
+    def test_holes(self) -> None:
+        holes = self.client.get("/api/whack/holes").json()
+        self.assertTrue(holes["is_default"])
+        self.assertEqual(len(holes["holes"]["points"]), 10)
+        mine = {"frame_width": 1600, "frame_height": 720, "radius": 0.08,
+                "points": [{"x": 0.3, "y": 0.4}, {"x": 0.6, "y": 0.4}]}
+        changed = self.client.put("/api/whack/holes", json=mine).json()
+        self.assertFalse(changed["is_default"])
+        self.assertEqual(changed["holes"], mine)
+        self.assertFails(self.client.put("/api/whack/holes", json={**mine, "points": []}), 422, "VALIDATION_ERROR")
+        self.assertFails(self.client.put("/api/whack/holes", json={**mine, "points": [{"x": 2, "y": 0}]}), 422,
+                         "VALIDATION_ERROR")
+        self.assertTrue(self.client.delete("/api/whack/holes").json()["is_default"])
+
+    def test_holes_cannot_change_while_tapping(self) -> None:
+        self.connect(FakeGame(script=[]))
+        self.assertEqual(self.client.post("/api/whack/start").status_code, 200)
+        self.assertFails(self.client.delete("/api/whack/holes"), 409, "WHACK_BUSY")
+        self.assertFails(self.client.post("/api/whack/start"), 409, "WHACK_BUSY")
+
+    def test_missing_records(self) -> None:
+        self.assertFails(self.client.get("/api/whack/events/12"), 404, "NOT_FOUND")
+        self.assertFails(self.client.get("/api/whack/keyframes/1/1_last.jpg"), 404, "KEYFRAME_NOT_FOUND")
+        self.assertEqual(self.client.get("/api/whack/keyframes/1/..%2Fwhack.db").status_code, 404)
+        self.assertFails(self.client.get("/api/whack/keyframes/1/whack.db"), 404, "KEYFRAME_NOT_FOUND")
+        self.assertEqual(self.client.get("/api/whack/sessions").json()["sessions"], [])

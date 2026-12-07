@@ -349,144 +349,329 @@ export type VideoDetectStartRequestWire = {
   model_path?: string | null
 }
 
-// --- Detect and tap (`/api/detect-tap*`) ---
+// --- Whack-a-mole (`/api/whack*`) ---
 
-export type DetectTapJobStatusWire =
-  | 'starting'
-  | 'running'
-  | 'cancelling'
-  | 'finished'
-  | 'cancelled'
-  | 'failed'
+/** What a detected class does: a mole to tap, a big one, not to tap, a kill effect (mine / someone else's), nothing. */
+export type WhackClassRoleWire = 'mole' | 'boss' | 'skip' | 'kill_self' | 'kill_other' | 'ignore'
+export type WhackOutcomeWire = 'killed' | 'escaped' | 'uncertain'
+export type WhackHoleStateWire = 'empty' | 'confirmed' | 'hitting' | 'ended' | 'cooldown'
+export type WhackKeyframeModeWire = 'all' | 'uncertain' | 'none'
+export type WhackEffectFilterWire = 'all' | 'kill_self' | 'kill_other'
+export type WhackEngineStateWire = 'idle' | 'connecting' | 'connected' | 'error'
+export type WhackCalibrationStatusWire = 'running' | 'computing' | 'done' | 'failed'
 
-export type DetectTapModeWire = 'rescan' | 'same_frame'
-
-export type DetectTapDefaultsWire = {
-  model_source: 'default'
-  model_name: string
-  model_path: string
+export type WhackConfigWire = {
   confidence: number
+  effect_confidence: number
   tap_interval_ms: number
-  max_taps: number
-  mode: 'rescan'
-  confidence_min: number
-  confidence_max: number
-  tap_interval_ms_min: number
-  tap_interval_ms_max: number
-  max_taps_min: number
-  max_taps_max: number
+  hole_interval_ms: number
+  press_ms: number
+  max_clicks_per_mole: number
+  appear_frames: number
+  appear_ms: number
+  vanish_frames: number
+  vanish_ms: number
+  switch_frames: number
+  switch_ms: number
+  cooldown_ms: number
+  effect_wait_ms: number
+  effect_lead_ms: number
+  effect_margin: number
+  min_vote_share: number
+  max_frame_gap_ms: number
+  stale_frame_ms: number
+  scene_change_holes: number
+  scene_change_ms: number
+  keyframes: WhackKeyframeModeWire
+  preview_fps: number
+  class_roles: Record<string, WhackClassRoleWire>
 }
 
-export type DetectTapDeviceWire = {
-  adb_available: boolean
-  connected: boolean
-  serial: string | null
-  transport: 'usb' | 'tcp' | 'none'
+/** PUT /api/whack/config: only what changes; class_roles replaces the whole map. */
+export type WhackConfigPatchWire = Partial<WhackConfigWire>
+
+export type WhackClassWire = {
+  id: number
+  name: string
+  role: WhackClassRoleWire
+}
+
+export type WhackConfigResponseWire = {
+  ok: true
+  config: WhackConfigWire
+  defaults: WhackConfigWire
+  /** [min, max] of each numeric tunable. */
+  limits: Record<string, [number, number]>
+  classes: WhackClassWire[]
+}
+
+/** Where a mole of the hole stands (bottom middle of its box), as fractions of the frame. */
+export type WhackHolePointWire = {
+  x: number
+  y: number
+}
+
+export type WhackHolesWire = {
+  frame_width: number
+  frame_height: number
+  /** In frame heights. */
+  radius: number
+  /** The hole number is the index. */
+  points: WhackHolePointWire[]
+}
+
+export type WhackFrameSizeWire = {
+  width: number
+  height: number
+}
+
+export type WhackHolesResponseWire = {
+  ok: true
+  holes: WhackHolesWire
+  is_default: boolean
+  frame: WhackFrameSizeWire | null
+  matches_frame: boolean | null
+}
+
+export type WhackCalibrateRequestWire = {
+  seconds?: number
+}
+
+export type WhackConnectRequestWire = {
+  serial?: string | null
+  model_path?: string | null
+}
+
+export type WhackDeviceEntryWire = {
+  serial: string
   state: string
-  product: string | null
+  transport: 'usb' | 'tcp'
   model: string | null
-  wm_size_width: number | null
-  wm_size_height: number | null
-  wm_density: number | null
-  capture_width: number | null
-  capture_height: number | null
+  product: string | null
 }
 
-export type DetectTapDetectionWire = {
-  class_id: number
-  class_name: string
-  confidence: number
-  x1: number
-  y1: number
-  x2: number
-  y2: number
-  center_x: number
-  center_y: number
-  tap_x: number
-  tap_y: number
-  selected: boolean
+export type WhackScrcpyServerWire = {
+  version: string
+  source: string
 }
 
-export type DetectTapPreviewWire = {
-  id: string
-  created_at: string
-  image_url: string
-  media_type: string
-  capture_width: number
-  capture_height: number
-  wm_size_width: number
-  wm_size_height: number
-  scale_x: number
-  scale_y: number
-  model_source: 'default' | 'custom'
-  model_name: string
-  confidence: number
-  detections: DetectTapDetectionWire[]
+export type WhackDevicesResponseWire = {
+  ok: true
+  adb: boolean
+  adb_error: string | null
+  devices: WhackDeviceEntryWire[]
+  connected_serial: string | null
+  scrcpy_server: WhackScrcpyServerWire | null
+  scrcpy_error: string | null
 }
 
-export type DetectTapLastTapWire = {
-  class_id: number
-  class_name: string
-  tap_x: number
-  tap_y: number
-  confidence: number
+export type WhackDeviceInfoWire = {
+  serial?: string | null
+  name?: string | null
+  label?: string | null
+  width?: number | null
+  height?: number | null
+  fps?: number | null
+  frames?: number | null
+  decode_errors?: number | null
+  server_version?: string | null
+  server_source?: string | null
 }
 
-export type DetectTapJobWire = {
-  id: string
-  status: DetectTapJobStatusWire
-  mode: DetectTapModeWire
-  class_ids: number[]
-  class_names: string[]
-  confidence: number
-  tap_interval_ms: number
-  max_taps: number
-  taps_done: number
-  current_step: string
-  last_tap: DetectTapLastTapWire | null
-  model_source: 'default' | 'custom'
-  model_name: string
-  preview_id: string | null
-  device_serial: string | null
+export type WhackModelInfoWire = {
+  name: string
+  device: string
+  classes: number
+}
+
+export type WhackLoopInfoWire = {
+  fps: number
+  detect_ms: number
+  frame_age_ms: number
+  frames: number
+  taps: number
+  tap_errors: number
+  pending: number
+  orphan_effects: number
+}
+
+export type WhackSessionWire = {
+  id: number
+  started_at: string
+  ended_at: string | null
+  elapsed_s: number
+  taps: number
+  killed: number
+  escaped: number
+  uncertain: number
+}
+
+export type WhackSlotWire = {
+  /** Hole number from 0; -1 is the big one. */
+  slot: number
+  state: WhackHoleStateWire
+  class_name: string | null
+  clicks: number
+  confidence: number | null
+  last_outcome: WhackOutcomeWire | null
+  last_class_name: string | null
+  last_clicks: number | null
+}
+
+export type WhackRecentWire = {
+  id: number | null
+  session_id: number
+  slot: number
+  class_name: string | null
+  outcome: WhackOutcomeWire
+  reason: string | null
+  clicks: number
+  effect_class: string | null
+  at: string
+}
+
+export type WhackCalibrationWire = {
+  status: WhackCalibrationStatusWire
+  seconds: number
+  elapsed_s: number
+  frames: number
+  samples: number
+  holes: number | null
   error: string | null
-  log_tail: string[]
-  log_line_count: number
-  log_truncated: boolean
-  started_at: string | null
-  finished_at: string | null
 }
 
-export type DetectTapStatusWire = {
+/** GET /api/whack/status, and what /api/whack/ws pushes. */
+export type WhackStatusWire = {
   ok: true
-  defaults: DetectTapDefaultsWire
-  device: DetectTapDeviceWire
-  preview: DetectTapPreviewWire | null
-  job: DetectTapJobWire | null
+  state: WhackEngineStateWire
+  error: string | null
+  notice: string | null
+  device: WhackDeviceInfoWire | null
+  model: WhackModelInfoWire | null
+  loop: WhackLoopInfoWire | null
+  frame: WhackFrameSizeWire | null
+  holes_match: boolean | null
+  session: WhackSessionWire | null
+  last_session: WhackSessionWire | null
+  slots: WhackSlotWire[]
+  recent: WhackRecentWire[]
+  calibration: WhackCalibrationWire | null
+  store_error: string | null
 }
 
-export type DetectTapPreviewResponseWire = {
+export type WhackHistogramBinWire = {
+  clicks: number
+  count: number
+}
+
+export type WhackClassStatsWire = {
+  class_name: string
+  /** Killed and not uncertain: what the numbers below are about. */
+  samples: number
+  mode: number | null
+  mode_share: number | null
+  share_of_samples: number | null
+  mean: number | null
+  median: number | null
+  min: number | null
+  max: number | null
+  histogram: WhackHistogramBinWire[]
+  killed: number
+  kill_self: number
+  kill_other: number
+  escaped: number
+  uncertain: number
+}
+
+export type WhackStatsResponseWire = {
   ok: true
-  preview: DetectTapPreviewWire
-  device: DetectTapDeviceWire
+  session_id: number | null
+  effect: WhackEffectFilterWire
+  classes: WhackClassStatsWire[]
+  total_samples: number
+  total_moles: number
+  /** Why moles were uncertain: reason → count. */
+  reasons: Record<string, number>
 }
 
-export type DetectTapJobResponseWire = {
+export type WhackSessionRowWire = {
+  id: number
+  started_at: string
+  ended_at: string | null
+  duration_s: number | null
+  device: string | null
+  model: string | null
+  frame_width: number | null
+  frame_height: number | null
+  moles: number
+  killed: number
+  escaped: number
+  uncertain: number
+  clicks: number
+}
+
+export type WhackSessionsResponseWire = {
   ok: true
-  job: DetectTapJobWire | null
+  sessions: WhackSessionRowWire[]
 }
 
-export type DetectTapPreviewRequestWire = {
-  confidence?: number | null
-  model_path?: string | null
-  class_ids?: number[] | null
+export type WhackKeyframesWire = {
+  appear: string | null
+  last: string | null
+  effect: string | null
 }
 
-export type DetectTapRunRequestWire = {
-  class_ids: number[]
-  confidence?: number | null
-  model_path?: string | null
-  tap_interval_ms?: number | null
-  max_taps?: number | null
-  mode?: DetectTapModeWire | null
-  preview_id?: string | null
+export type WhackEventWire = {
+  id: number
+  session_id: number
+  slot: number
+  class_name: string | null
+  vote_share: number
+  votes: Record<string, number>
+  frames: number
+  outcome: WhackOutcomeWire
+  reason: string | null
+  effect_class: string | null
+  effect_role: 'kill_self' | 'kill_other' | null
+  clicks: number
+  created_at: string
+  /** Milliseconds after the mole was first seen. */
+  confirm_ms: number | null
+  first_click_ms: number | null
+  last_click_ms: number | null
+  last_seen_ms: number | null
+  vanish_ms: number | null
+  effect_ms: number | null
+  decided_ms: number | null
+  keyframes: WhackKeyframesWire
+}
+
+export type WhackTapWire = {
+  n: number
+  x: number
+  y: number
+  frame_width: number
+  frame_height: number
+  frame_seq: number
+  t_frame: number
+  t_sent: number
+  t_down: number | null
+  t_up: number | null
+  ok: boolean
+  error: string | null
+}
+
+export type WhackEventDetailWire = WhackEventWire & {
+  taps: WhackTapWire[]
+}
+
+export type WhackEventsResponseWire = {
+  ok: true
+  events: WhackEventWire[]
+  next_before_id: number | null
+}
+
+export type WhackEventResponseWire = {
+  ok: true
+  event: WhackEventDetailWire
 }
