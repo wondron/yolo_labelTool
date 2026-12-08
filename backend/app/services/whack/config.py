@@ -9,11 +9,13 @@ import json
 import logging
 import math
 import os
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Literal
 
 from app.core.enums import ClassRole
+from app.services.whack.flows import Flow, flows_from_json, flows_to_json
 
 logger = logging.getLogger("whack")
 
@@ -38,7 +40,17 @@ DEFAULT_ROLES: dict[str, ClassRole] = {
     **{boss + BOSS_SUFFIXES[ClassRole.BOSS_HIT]: ClassRole.BOSS_HIT for boss in BOSSES},
     **{boss + BOSS_SUFFIXES[ClassRole.BOSS_REWARD]: ClassRole.BOSS_REWARD for boss in BOSSES},
     "白熊被抢": ClassRole.BOSS_STOLEN,  # only the white bear shows who stole it
+    "钥匙奖励": ClassRole.BONUS,  # comes at random: no taps until it is gone
 }
+
+# How long an animal of each type stays up when nobody knocks it out, first seen → gone, by name. Measured on
+# the recorded games: the escapes of a type all last this long, give or take 0.3 s. 0 or unlisted: not known.
+DEFAULT_LIFETIMES_MS: dict[str, int] = {
+    "老鼠": 10600, "鼹鼠": 10600, "小狗": 15600, "野猪": 15600, "猫头鹰": 18600, "狼人": 18600,
+    "白头鹰": 20600, "牛战士": 25600,
+    "白熊": 51300, "龙龟": 51000, "狮子": 51400, "牛魔王": 51300, "火焰鸟": 51600, "腾蛇": 52500,
+}
+MAX_LIFETIME_MS = 600_000
 
 # (lowest, highest) of every number; the API and the JSON file are checked against the same table
 LIMITS: dict[str, tuple[float, float]] = {
@@ -59,6 +71,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "effect_lead_ms": (0, 5000),
     "effect_margin": (0.0, 2.0),
     "reward_wait_ms": (500, 30000),
+    "life_tolerance_ms": (100, 10000),
     "min_vote_share": (0.0, 1.0),
     "max_frame_gap_ms": (50, 10000),
     "stale_frame_ms": (30, 5000),
@@ -97,6 +110,10 @@ class WhackConfig:
     # A boss knocked down whose reward has not come this long after the last sign of it (itself, or its
     # 「X打掉」 floating away) was stolen; one gone without being knocked down timed out after as long
     reward_wait_ms: int = 3000
+    # Every animal stays up the same time as the others of its type (class_life_ms, by name; 0: not known)
+    # unless it is knocked out. Gone no earlier than life_tolerance_ms before that and no kill effect: timed
+    # out. Gone well before without one: knocked out unseen, not counted
+    life_tolerance_ms: int = 1000
     min_vote_share: float = 0.5  # the voted type must have at least this share of the frames
     max_frame_gap_ms: int = 500  # frames further apart than this: what happened in between is unknown
     stale_frame_ms: int = 300  # no taps on a frame older than this
@@ -110,9 +127,14 @@ class WhackConfig:
     clip_seconds: int = 10
     clip_fps: int = 10
     class_roles: dict[str, ClassRole] = field(default_factory=lambda: dict(DEFAULT_ROLES))
+    class_life_ms: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_LIFETIMES_MS))
 
     def role(self, name: str | None) -> ClassRole:
         return self.class_roles.get(name or "", ClassRole.MOLE)
+
+    def life_ms(self, name: str | None) -> int:
+        """How long an animal of this type stays up; 0: not known."""
+        return self.class_life_ms.get(name or "", 0)
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -130,6 +152,16 @@ def with_default_roles(roles: dict[str, ClassRole]) -> dict[str, ClassRole]:
     """The roles given, and the default role of every class they do not name (a class the model gained
     after the roles were saved)."""
     return {**DEFAULT_ROLES, **roles}
+
+
+def with_default_lifetimes(lifetimes: dict[str, int]) -> dict[str, int]:
+    """The lifetimes given (0 among them: not known), and the default one of every type they do not name."""
+    return {**DEFAULT_LIFETIMES_MS, **lifetimes}
+
+
+def lifetime_ok(value: Any) -> bool:
+    return (not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+            and 0 <= value <= MAX_LIFETIME_MS)
 
 
 def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
@@ -151,6 +183,15 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
                     except ValueError:
                         logger.warning("ignoring unknown role %r of class %r", role, name)
                 changes["class_roles"] = with_default_roles(roles)
+        elif item.name == "class_life_ms":
+            if isinstance(value, dict):
+                lifetimes = {}
+                for name, life in value.items():
+                    if lifetime_ok(life):
+                        lifetimes[str(name)] = int(life)
+                    else:
+                        logger.warning("ignoring lifetime %r of class %r", life, name)
+                changes["class_life_ms"] = with_default_lifetimes(lifetimes)
         elif item.name == "keyframes":
             if value in ("all", "uncertain", "none"):
                 changes["keyframes"] = value
@@ -251,7 +292,8 @@ DEFAULT_HOLES = Holes(frame_width=1280, frame_height=592, radius=0.09, points=DE
 
 
 class ConfigFiles:
-    """config.json and holes.json in the data directory; written whole, then renamed (never half-written)."""
+    """config.json, holes.json and flows.json in the data directory; written whole, then renamed (never
+    half-written)."""
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
@@ -285,3 +327,9 @@ class ConfigFiles:
 
     def save_holes(self, holes: Holes) -> None:
         self._write("holes.json", holes.to_json())
+
+    def load_flows(self) -> list[Flow]:
+        return flows_from_json(self._read("flows.json"))
+
+    def save_flows(self, flows: Sequence[Flow]) -> None:
+        self._write("flows.json", flows_to_json(flows))

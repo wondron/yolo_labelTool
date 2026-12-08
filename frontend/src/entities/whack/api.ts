@@ -1,4 +1,5 @@
 import { apiUrl, checked, requestJson } from '../../shared/api'
+import { toFlowsBody, toOperateBody, toWhackFlows, type WhackFlow, type WhackFlowStep } from './flows'
 import type { WhackConnectRequestWire } from '../../shared/api'
 import {
   toConfigPatch, toHolesBody, toWhackConfigState, toWhackDevices, toWhackEventDetail, toWhackEventsPage,
@@ -156,6 +157,33 @@ export async function getWhackEvent(id: number, signal?: AbortSignal): Promise<W
   const action = '读取这只地鼠的记录'
   const body = await requestJson(`/api/whack/events/${id}`, { signal, action }) as { event?: unknown } | null
   return checked(toWhackEventDetail(body?.event), action)
+}
+
+export async function getWhackFlows(signal?: AbortSignal): Promise<WhackFlow[]> {
+  const action = '读取自动流程'
+  return checked(toWhackFlows(await requestJson('/api/whack/flows', { signal, action })), action)
+}
+
+/** The whole list, in the order of priority; it applies at once, also while tapping. */
+export async function putWhackFlows(flows: readonly WhackFlow[]): Promise<WhackFlow[]> {
+  const action = '保存自动流程'
+  return checked(toWhackFlows(await requestJson('/api/whack/flows', {
+    method: 'PUT', json: toFlowsBody(flows), action,
+  })), action)
+}
+
+/** Runs a flow once now, whatever its trigger; it starts after the tap under way. */
+export function runWhackFlow(id: string): Promise<WhackStatus> {
+  return status(`/api/whack/flows/${encodeURIComponent(id)}/run`, '执行流程')
+}
+
+export function cancelWhackFlow(): Promise<WhackStatus> {
+  return status('/api/whack/flows/cancel', '停止流程')
+}
+
+/** One tap, swipe or back key on the device now (recording a flow); returns once it is done. */
+export function operateWhack(step: WhackFlowStep): Promise<WhackStatus> {
+  return status('/api/whack/operate', '操作设备', 'POST', toOperateBody(step))
 }
 
 /** The live MJPEG preview; `token` changes per connection so the browser never shows a stale stream. */

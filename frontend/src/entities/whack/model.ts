@@ -11,6 +11,7 @@ import type {
   WhackTrendCellWire, WhackTrendResponseWire, WhackTrendSeriesWire,
 } from '../../shared/api'
 import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../shared/lib'
+import { toFlowLog, toFlowRun, type WhackFlowLog, type WhackFlowRun } from './flows'
 
 export type WhackClassRole = WhackClassRoleWire
 export type WhackOutcome = WhackOutcomeWire
@@ -44,7 +45,7 @@ export const DEFAULT_REGIONS: readonly WhackRegion[] = [
 ]
 
 export const CLASS_ROLES: readonly WhackClassRole[] = [
-  'mole', 'boss', 'skip', 'kill_self', 'kill_other', 'boss_hit', 'boss_reward', 'boss_stolen', 'ignore',
+  'mole', 'boss', 'skip', 'kill_self', 'kill_other', 'boss_hit', 'boss_reward', 'boss_stolen', 'bonus', 'ignore',
 ]
 export const OUTCOMES: readonly WhackOutcome[] = ['killed', 'escaped', 'uncertain']
 export const EFFECT_ROLES: readonly WhackEffectRole[] = ['kill_self', 'kill_other']
@@ -67,6 +68,7 @@ export const ROLE_LABELS: Record<WhackClassRole, string> = {
   boss_hit: '大怪特效：被打倒',
   boss_reward: '大怪特效：奖励',
   boss_stolen: '大怪特效：被抢',
+  bonus: '随机奖励：暂停点击',
   ignore: '不参与',
 }
 
@@ -112,16 +114,20 @@ export const KEYFRAME_MODE_LABELS: Record<WhackKeyframeMode, string> = {
 /** Why a mole is uncertain (not counted). */
 export const REASON_LABELS: Record<string, string> = {
   frame_gap: '画面中断',
-  scene_change: '多个洞同时清空（换场景）',
+  scene_change: '多个洞同时清空（换场景），没再回来',
   contested_effect: '击杀特效分不清是谁的',
   type_unclear: '类型投票不明确',
   no_clicks: '没点过却被打掉',
   tap_failed: '有点击没发出去',
+  tap_blocked: '有一下点在奖励画面上，可能没点到',
   max_clicks: '点满上限还没打掉',
-  started_midway: '开始时已经在场',
+  started_midway: '开始时（或流程换了场景回来时）已经在场',
   stopped: '停止时还在场',
-  reward_block: '大怪奖励出现时还在场（屏幕点不了）',
+  vanished_early: '没到出场时长就不见了，也没看到击杀特效',
+  hidden: '奖励挡住画面时不见了，分不清打掉还是超时',
+  reward_block: '大怪奖励出现时还在场（旧记录）',
   boss_unresolved: '大怪打倒后没等到奖励，也没有被抢的迹象',
+  left: '流程离开了场景（如换房间）时还在场或在等结果',
 }
 
 export function reasonLabel(reason: string | null): string {
@@ -267,13 +273,17 @@ export interface WhackStatus {
   session: WhackSession | null
   lastSession: WhackSession | null
   slots: readonly WhackSlot[]
-  /** A boss's reward is on the screen: it takes no taps, so none are sent. */
+  /** A reward (a boss's, or a bonus such as the key) is on the screen: it takes no taps, so none are sent. */
   rewardShowing: boolean
   layout: WhackLayout | null
   recent: readonly WhackRecent[]
   calibration: WhackCalibration | null
   /** null from a backend that keeps nothing in memory. */
   clip: WhackClip | null
+  /** The flow ordered or running: no mole is tapped meanwhile. */
+  flow: WhackFlowRun | null
+  /** The flows run lately, newest first. */
+  flowRuns: readonly WhackFlowLog[]
   storeError: string | null
 }
 
@@ -483,15 +493,17 @@ export function toWhackStatus(value: unknown): WhackStatus | null {
   const calibration = optional(body.calibration, toCalibration)
   const layout = optional(body.layout, toLayout)
   const clip = optional(body.clip, toClip)
+  const flow = optional(body.flow, toFlowRun)
+  const flowRuns = body.flow_runs === undefined ? [] : listOf(body.flow_runs, toFlowLog)  // [] from an older backend
   if (
     device === undefined || model === undefined || loop === undefined || frame === undefined
     || session === undefined || lastSession === undefined || calibration === undefined || layout === undefined
-    || clip === undefined
+    || clip === undefined || flow === undefined || !flowRuns
   ) {
     return null
   }
   return {
-    state, device, model, loop, frame, session, lastSession, slots, recent, calibration, layout, clip,
+    state, device, model, loop, frame, session, lastSession, slots, recent, calibration, layout, clip, flow, flowRuns,
     rewardShowing: body.reward_showing === true,
     error: asText(body.error),
     notice: asText(body.notice),
@@ -608,6 +620,8 @@ export interface WhackConfig {
   effectLeadMs: number
   effectMargin: number
   rewardWaitMs: number
+  /** Gone no earlier than this before its lifetime is up, and no kill effect: timed out. */
+  lifeToleranceMs: number
   minVoteShare: number
   maxFrameGapMs: number
   staleFrameMs: number
@@ -620,15 +634,19 @@ export interface WhackConfig {
   /** 保留数据: frames kept of each second. */
   clipFps: number
   classRoles: Readonly<Record<string, WhackClassRole>>
+  /** By class name: how long an animal of it stays up when nobody knocks it out (ms); missing or 0: not known. */
+  classLifeMs: Readonly<Record<string, number>>
 }
 
 /** The numeric tunables, by their name in the page model. */
-export type WhackNumberKey = Exclude<keyof WhackConfig, 'keyframes' | 'classRoles'>
+export type WhackNumberKey = Exclude<keyof WhackConfig, 'keyframes' | 'classRoles' | 'classLifeMs'>
 
 export interface WhackClass {
   id: number
   name: string
   role: WhackClassRole
+  /** Its lifetime (ms); 0: not known. */
+  lifeMs: number
 }
 
 export interface WhackConfigState {
@@ -657,6 +675,7 @@ export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>
   effectLeadMs: 'effect_lead_ms',
   effectMargin: 'effect_margin',
   rewardWaitMs: 'reward_wait_ms',
+  lifeToleranceMs: 'life_tolerance_ms',
   minVoteShare: 'min_vote_share',
   maxFrameGapMs: 'max_frame_gap_ms',
   staleFrameMs: 'stale_frame_ms',
@@ -683,18 +702,48 @@ function toClassRoles(value: unknown): Record<string, WhackClassRole> | null {
   return roles
 }
 
+/** The longest lifetime the backend takes (ms). */
+export const MAX_LIFETIME_MS = 600_000
+
+function toClassLifeMs(value: unknown): Record<string, number> | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const lifetimes: Record<string, number> = {}
+  for (const [name, life] of Object.entries(value)) {
+    const ms = asCount(life)
+    if (ms === null || !name.trim()) return null
+    lifetimes[name] = ms
+  }
+  return lifetimes
+}
+
+/** A lifetime as typed on the page: seconds (「10.6」); empty for one not known. */
+export function lifetimeText(ms: number): string {
+  return ms > 0 ? String(ms / 1000) : ''
+}
+
+/** Milliseconds of a lifetime typed in seconds: empty is 0 (not known); null when it is not one. */
+export function parseLifetime(text: string): number | null {
+  const trimmed = text.trim()
+  if (trimmed === '') return 0
+  const seconds = Number(trimmed)
+  if (!Number.isFinite(seconds) || seconds < 0) return null
+  const ms = Math.round(seconds * 1000)
+  return ms <= MAX_LIFETIME_MS ? ms : null
+}
+
 export function toWhackConfig(value: unknown): WhackConfig | null {
   const body = untrusted<WhackConfigWire>(value)
   const keyframes = asOneOf(body?.keyframes, KEYFRAME_MODES)
   const classRoles = toClassRoles(body?.class_roles)
-  if (!body || !keyframes || !classRoles) return null
+  const classLifeMs = toClassLifeMs(body?.class_life_ms)
+  if (!body || !keyframes || !classRoles || !classLifeMs) return null
   const numbers: Partial<Record<WhackNumberKey, number>> = {}
   for (const [key, wireKey] of Object.entries(NUMBER_KEYS) as [WhackNumberKey, keyof WhackConfigWire][]) {
     const number = asFiniteNumber(body[wireKey])
     if (number === null) return null
     numbers[key] = number
   }
-  return { ...(numbers as Record<WhackNumberKey, number>), keyframes, classRoles }
+  return { ...(numbers as Record<WhackNumberKey, number>), keyframes, classRoles, classLifeMs }
 }
 
 function toLimits(value: unknown): WhackConfigState['limits'] | null {
@@ -717,7 +766,7 @@ function toClass(value: unknown): WhackClass | null {
   const name = asText(body?.name)
   const role = asOneOf(body?.role, CLASS_ROLES)
   if (id === null || !name || !role) return null
-  return { id, name, role }
+  return { id, name, role, lifeMs: asCount(body?.life_ms) ?? 0 }
 }
 
 export function toWhackConfigState(value: unknown): WhackConfigState | null {
@@ -739,6 +788,7 @@ export function toConfigPatch(patch: Partial<WhackConfig>): WhackConfigPatchWire
   }
   if (patch.keyframes !== undefined) body.keyframes = patch.keyframes
   if (patch.classRoles !== undefined) body.class_roles = { ...patch.classRoles }
+  if (patch.classLifeMs !== undefined) body.class_life_ms = { ...patch.classLifeMs }
   return body
 }
 

@@ -7,6 +7,7 @@ import {
   whackPreviewUrl, type WhackCalibration, type WhackClip, type WhackHoles, type WhackHolesState, type WhackStatus,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
+import { FlowRunStrip } from './FlowsSection'
 import { HoleEditor } from './HoleEditor'
 import type { ShowBanner, WhackCommand } from './WhackPanel'
 
@@ -215,6 +216,7 @@ export function LiveSection({
           )}
         </div>
 
+        {whack?.flow && connected && <FlowRunStrip run={whack.flow} onStatus={onStatus} onBanner={onBanner} />}
         {holes && frame && holes.matchesFrame === false && !draft && (
           <p className="wk-note wk-note-bad">
             洞位是在 {holes.holes.frameWidth}×{holes.holes.frameHeight} 的画面上标定的，现在的画面是 {frame.width}×{frame.height}，比例不同：

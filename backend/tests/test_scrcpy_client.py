@@ -18,6 +18,7 @@ from app.clients.controller import ControllerError
 from app.clients.scrcpy_client import (
     CODEC_H264,
     CODEC_META,
+    KEYCODE_EVENT,
     PACKET_FLAG_CONFIG,
     PACKET_FLAG_KEY_FRAME,
     PACKET_HEADER,
@@ -25,6 +26,7 @@ from app.clients.scrcpy_client import (
     ScrcpyController,
     ServerJar,
     find_server_jar,
+    key_message,
     read_server_version,
     touch_message,
 )
@@ -154,6 +156,35 @@ class ScrcpyCase(unittest.TestCase):
         self.device.read_control(32)
         self.assertEqual(TOUCH_EVENT.unpack(self.device.read_control(32))[1], 1)
 
+    def test_a_swipe_is_a_finger_down_moving_then_up(self) -> None:
+        timing = self.controller.swipe(10, 200, 300, 20, width=WIDTH, height=HEIGHT, duration_s=0.06)
+        self.assertGreaterEqual(timing.t_up - timing.t_down, 0.05)
+        events = [TOUCH_EVENT.unpack(self.device.read_control(32))]
+        while events[-1][1] != 1:
+            events.append(TOUCH_EVENT.unpack(self.device.read_control(32)))
+        down, *moves, up = events
+        self.assertEqual(down, (2, 0, -2, 10, 200, WIDTH, HEIGHT, 0xFFFF, 0, 0))
+        self.assertGreaterEqual(len(moves), 2)
+        self.assertTrue(all(move[1] == 2 and move[7] == 0xFFFF for move in moves))  # moves, pressed
+        self.assertEqual(sorted(move[3] for move in moves), [move[3] for move in moves])  # on the way
+        self.assertEqual((moves[-1][3:5], up[3:5], up[7]), ((300, 20), (300, 20), 0))
+
+    def test_a_swipe_stopped_lifts_the_finger_where_it_is(self) -> None:
+        abort = threading.Event()
+        threading.Timer(0.05, abort.set).start()
+        started = time.perf_counter()
+        self.controller.swipe(0, 0, WIDTH, HEIGHT, width=WIDTH, height=HEIGHT, duration_s=5.0, abort=abort)
+        self.assertLess(time.perf_counter() - started, 1.0)
+        events = [TOUCH_EVENT.unpack(self.device.read_control(32))]
+        while events[-1][1] != 1:
+            events.append(TOUCH_EVENT.unpack(self.device.read_control(32)))
+        self.assertLess(events[-1][3], WIDTH // 2)
+
+    def test_the_back_key(self) -> None:
+        self.controller.back()
+        down, up = (KEYCODE_EVENT.unpack(self.device.read_control(14)) for _ in range(2))
+        self.assertEqual((down, up), ((0, 0, 4, 0, 0), (0, 1, 4, 0, 0)))
+
     def test_a_closed_stream_is_noticed(self) -> None:
         self.wait_frames(len(COLORS))
         self.device.video.close()
@@ -165,6 +196,10 @@ class ScrcpyCase(unittest.TestCase):
         self.assertIsNone(self.controller.grab(10**6, timeout=0.1))
         with self.assertRaises(ControllerError):
             self.controller.tap(1, 1, width=WIDTH, height=HEIGHT, press_s=0)
+        with self.assertRaises(ControllerError):
+            self.controller.swipe(1, 1, 2, 2, width=WIDTH, height=HEIGHT, duration_s=0)
+        with self.assertRaises(ControllerError):
+            self.controller.back()
 
     def test_close(self) -> None:
         self.controller.close()
@@ -215,6 +250,9 @@ class WireCase(unittest.TestCase):
         self.assertEqual(len(message), 32)
         self.assertEqual(message[:2], b"\x02\x00")
         self.assertEqual(message[2:10], b"\xff" * 7 + b"\xfe")  # pointer id -2: a finger, not a mouse
+
+    def test_key_message(self) -> None:
+        self.assertEqual(key_message(1, 4), b"\x00\x01" + b"\x00\x00\x00\x04" + b"\x00" * 8)
 
     def test_devices(self) -> None:
         devices = parse_devices(

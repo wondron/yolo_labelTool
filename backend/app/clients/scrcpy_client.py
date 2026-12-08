@@ -27,7 +27,11 @@ Control socket, INJECT_TOUCH_EVENT (32 bytes, big-endian):
 
 x and y are pixels of the video as received and width × height its size: the server maps them onto
 the real screen (rotation and max_size included) and drops events made for another size, so taps
-always use the size of the frame they were aimed at.
+always use the size of the frame they were aimed at. A swipe is a finger down, moves (action 2) and up.
+
+INJECT_KEYCODE (14 bytes, big-endian), for the back key of flows:
+
+    u8 type = 0, u8 action (0 down, 1 up), i32 keycode (4: back), i32 repeat, i32 metastate
 
 Why not the scrcpy-core package (scrcpy.Client)? It leaves the server's 12-byte packet headers inside
 the bytes it hands to the H.264 parser, gives frames without their arrival time, and keeps its
@@ -69,22 +73,31 @@ PACKET_FLAG_CONFIG = 1 << 63
 PACKET_FLAG_KEY_FRAME = 1 << 62
 PTS_MASK = PACKET_FLAG_KEY_FRAME - 1
 DEVICE_NAME_LENGTH = 64
+TYPE_INJECT_KEYCODE = 0
 TYPE_INJECT_TOUCH_EVENT = 2
-ACTION_DOWN, ACTION_UP = 0, 1
+ACTION_DOWN, ACTION_UP, ACTION_MOVE = 0, 1, 2
+KEY_ACTION_DOWN, KEY_ACTION_UP = 0, 1
+AKEYCODE_BACK = 4
 # The server's "generic finger": a touchscreen event, not a mouse click (games may ignore mice)
 POINTER_ID_GENERIC_FINGER = -2
 
 PACKET_HEADER = struct.Struct(">QI")
 CODEC_META = struct.Struct(">III")
 TOUCH_EVENT = struct.Struct(">BBqiiHHHII")
+KEYCODE_EVENT = struct.Struct(">BBiii")
 _VERSION_IN_DEX = re.compile(rb"The server version \(([0-9][0-9A-Za-z.+\-]*)\) does not match the client")
 _READ_TIMEOUT = 0.5
+_SWIPE_STEP_S = 0.016  # a swipe moves the finger this often
 
 
 def touch_message(action: int, x: int, y: int, width: int, height: int, pressure: float) -> bytes:
     fixed = 0xFFFF if pressure >= 1.0 else max(0, int(pressure * 0x10000))
     return TOUCH_EVENT.pack(TYPE_INJECT_TOUCH_EVENT, action, POINTER_ID_GENERIC_FINGER, x, y, width, height,
                             fixed, 0, 0)
+
+
+def key_message(action: int, keycode: int) -> bytes:
+    return KEYCODE_EVENT.pack(TYPE_INJECT_KEYCODE, action, keycode, 0, 0)
 
 
 # -- the server jar ---------------------------------------------------------------------------
@@ -443,6 +456,46 @@ class ScrcpyController(Controller):
                 self._fail("点击发送失败：控制连接已断开")
                 raise ControllerError("点击发送失败：控制连接已断开") from exc
         return TapTiming(t_down, t_up)
+
+    def swipe(self, x1: float, y1: float, x2: float, y2: float, *, width: int, height: int, duration_s: float,
+              abort: threading.Event | None = None) -> TapTiming:
+        control = self._control
+        if not self.alive or control is None:
+            raise ControllerError(self._dead or "设备未连接")
+
+        def pixel(x: float, y: float) -> tuple[int, int]:
+            return min(max(int(round(x)), 0), width - 1), min(max(int(round(y)), 0), height - 1)
+
+        stop = abort if abort is not None else self._closing
+        moves = max(1, int(duration_s / _SWIPE_STEP_S))
+        px, py = pixel(x1, y1)
+        with self._send_lock:
+            try:
+                control.sendall(touch_message(ACTION_DOWN, px, py, width, height, 1.0))
+                t_down = time.perf_counter()
+                for index in range(1, moves + 1):
+                    if stop.wait(max(0.0, t_down + duration_s * index / moves - time.perf_counter())):
+                        break  # stopped where it is
+                    share = index / moves
+                    px, py = pixel(x1 + (x2 - x1) * share, y1 + (y2 - y1) * share)
+                    control.sendall(touch_message(ACTION_MOVE, px, py, width, height, 1.0))
+                control.sendall(touch_message(ACTION_UP, px, py, width, height, 0.0))  # always lifted
+                t_up = time.perf_counter()
+            except OSError as exc:
+                self._fail("滑动发送失败：控制连接已断开")
+                raise ControllerError("滑动发送失败：控制连接已断开") from exc
+        return TapTiming(t_down, t_up)
+
+    def back(self) -> None:
+        control = self._control
+        if not self.alive or control is None:
+            raise ControllerError(self._dead or "设备未连接")
+        with self._send_lock:
+            try:
+                control.sendall(key_message(KEY_ACTION_DOWN, AKEYCODE_BACK) + key_message(KEY_ACTION_UP, AKEYCODE_BACK))
+            except OSError as exc:
+                self._fail("返回键发送失败：控制连接已断开")
+                raise ControllerError("返回键发送失败：控制连接已断开") from exc
 
     def close(self) -> None:
         self._closing.set()

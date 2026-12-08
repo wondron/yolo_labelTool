@@ -381,10 +381,12 @@ export type VideoDetectStartRequestWire = {
 
 /**
  * What a detected class does: a small mole to tap, a boss to tap (three holes), not to tap, a small mole's
- * effect (小怪打掉 / 小怪被抢), a boss's (X打掉: knocked down; X奖励: ours; 白熊被抢: stolen), nothing.
+ * effect (小怪打掉 / 小怪被抢), a boss's (X打掉: knocked down; X奖励: ours; 白熊被抢: stolen), a bonus that comes at
+ * random (钥匙奖励: no taps while it shows), nothing.
  */
 export type WhackClassRoleWire =
-  | 'mole' | 'boss' | 'skip' | 'kill_self' | 'kill_other' | 'boss_hit' | 'boss_reward' | 'boss_stolen' | 'ignore'
+  | 'mole' | 'boss' | 'skip' | 'kill_self' | 'kill_other' | 'boss_hit' | 'boss_reward' | 'boss_stolen' | 'bonus'
+  | 'ignore'
 /** killed covers both 打掉 and 被抢 (told apart by the effect role); escaped is 超时. */
 export type WhackOutcomeWire = 'killed' | 'escaped' | 'uncertain'
 /** Of a killed mole: kill_self 打掉 (ours), kill_other 被抢. */
@@ -415,6 +417,8 @@ export type WhackConfigWire = {
   effect_lead_ms: number
   effect_margin: number
   reward_wait_ms: number
+  /** Gone no earlier than this before its lifetime is up, and no kill effect: timed out. */
+  life_tolerance_ms: number
   min_vote_share: number
   max_frame_gap_ms: number
   stale_frame_ms: number
@@ -427,15 +431,22 @@ export type WhackConfigWire = {
   /** 保留数据: how many frames of each second. */
   clip_fps: number
   class_roles: Record<string, WhackClassRoleWire>
+  /** By class name: how long an animal of it stays up when nobody knocks it out (ms); 0: not known. */
+  class_life_ms: Record<string, number>
 }
 
-/** PUT /api/whack/config: only what changes; class_roles replaces the whole map (unnamed classes keep their default role). */
+/**
+ * PUT /api/whack/config: only what changes; class_roles and class_life_ms replace the whole map (unnamed classes
+ * keep their default role and lifetime).
+ */
 export type WhackConfigPatchWire = Partial<WhackConfigWire>
 
 export type WhackClassWire = {
   id: number
   name: string
   role: WhackClassRoleWire
+  /** Its lifetime (ms); 0: not known. */
+  life_ms: number
 }
 
 export type WhackConfigResponseWire = {
@@ -626,6 +637,100 @@ export type WhackClipResponseWire = {
   seconds: number
 }
 
+// Automatic flows: a trigger, then a fixed series of operations on the device (/api/whack/flows)
+
+/** seen: one of the classes seen for hold_ms; absent: none of them (none listed: no animal) for hold_ms. */
+export type WhackFlowTriggerKindWire = 'seen' | 'absent' | 'manual'
+export type WhackFlowStepKindWire = 'tap' | 'swipe' | 'back' | 'wait' | 'wait_for'
+export type WhackFlowOnTimeoutWire = 'next' | 'stop'
+
+export type WhackFlowTriggerWire = {
+  kind: WhackFlowTriggerKindWire
+  classes: string[]
+  confidence: number
+  hold_ms: number
+}
+
+/** Every field is always sent back; those a kind does not use are at their defaults. */
+export type WhackFlowStepWire = {
+  kind: WhackFlowStepKindWire
+  /** tap, swipe: where (from), fractions of the frame */
+  x: number
+  y: number
+  /** swipe: to */
+  x2: number
+  y2: number
+  /** tap: held (0: press_ms); swipe: how long; wait: how long; wait_for: at most */
+  ms: number
+  /** wait_for */
+  classes: string[]
+  gone: boolean
+  on_timeout: WhackFlowOnTimeoutWire
+  note: string
+}
+
+export type WhackFlowWire = {
+  id: string
+  name: string
+  enabled: boolean
+  trigger: WhackFlowTriggerWire
+  steps: WhackFlowStepWire[]
+  cooldown_ms: number
+  leaves_board: boolean
+  /** The frame the points were picked on; null: not checked. */
+  frame_width: number | null
+  frame_height: number | null
+}
+
+/** GET and PUT /api/whack/flows */
+export type WhackFlowsResponseWire = {
+  ok: true
+  flows: WhackFlowWire[]
+}
+
+/** PUT /api/whack/flows: the whole list, in the order of priority. */
+export type WhackFlowsBodyWire = {
+  flows: WhackFlowWire[]
+}
+
+/** POST /api/whack/operate */
+export type WhackOperateRequestWire = {
+  kind: 'tap' | 'swipe' | 'back'
+  x?: number
+  y?: number
+  x2?: number
+  y2?: number
+  ms?: number
+}
+
+export type WhackFlowRunWire = {
+  flow_id: string
+  name: string
+  trigger: 'auto' | 'manual'
+  /** waiting: for the tap under way */
+  status: 'waiting' | 'running'
+  leaves_board: boolean
+  /** from 0 */
+  step: number
+  steps: number
+  step_kind: WhackFlowStepKindWire
+  step_note: string | null
+  elapsed_s: number
+  cancelling: boolean
+}
+
+export type WhackFlowLogWire = {
+  flow_id: string
+  name: string
+  trigger: 'auto' | 'manual'
+  status: 'done' | 'cancelled' | 'failed'
+  error: string | null
+  started_at: string
+  elapsed_s: number
+  steps_done: number
+  steps: number
+}
+
 /** GET /api/whack/status, and what /api/whack/ws pushes. */
 export type WhackStatusWire = {
   ok: true
@@ -640,12 +745,16 @@ export type WhackStatusWire = {
   session: WhackSessionWire | null
   last_session: WhackSessionWire | null
   slots: WhackSlotWire[]
-  /** A boss's reward is on the screen: it takes no taps, so none are sent. */
+  /** A reward (a boss's, or a bonus such as the key) is on the screen: it takes no taps, so none are sent. */
   reward_showing: boolean
   layout: WhackLayoutWire
   recent: WhackRecentWire[]
   calibration: WhackCalibrationWire | null
   clip: WhackClipWire
+  /** The flow ordered or running: no mole is tapped meanwhile. */
+  flow: WhackFlowRunWire | null
+  /** The flows run lately, newest first. */
+  flow_runs: WhackFlowLogWire[]
   store_error: string | null
 }
 

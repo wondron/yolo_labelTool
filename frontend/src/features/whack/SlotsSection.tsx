@@ -203,7 +203,7 @@ export function SlotsSection({ whack, onStats }: { whack: WhackStatus | null; on
       <div className="wk-panel-body">
         {whack?.rewardShowing && (
           <p className="wk-reward" role="status">
-            <Gift size={15} aria-hidden="true" />大怪奖励出现中：屏幕点不了，暂停点击；这时还在场的小怪不计入统计。
+            <Gift size={15} aria-hidden="true" />奖励出现中：屏幕点不了，暂停点击；挡住的动物等奖励消失后再看还在不在。
           </p>
         )}
         {slots.length === 0 ? (

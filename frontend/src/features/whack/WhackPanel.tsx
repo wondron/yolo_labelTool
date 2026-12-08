@@ -10,6 +10,7 @@ import { formatDuration } from '../../shared/lib'
 import { Metric } from '../../shared/ui'
 import { useWorkbench } from '../workbench'
 import { DeviceSection } from './DeviceSection'
+import { FlowsSection } from './FlowsSection'
 import { LiveSection } from './LiveSection'
 import { SettingsSection } from './SettingsSection'
 import { SlotsSection } from './SlotsSection'
@@ -155,6 +156,7 @@ export function WhackPanel({ onStats, onAnnotate }: {
             onBanner={setBanner}
           />
           <SlotsSection whack={whack} onStats={onStats} />
+          <FlowsSection whack={whack} stream={stream} onStatus={setWhack} onBanner={setBanner} />
         </div>
         <aside className="wk-side">
           <DeviceSection

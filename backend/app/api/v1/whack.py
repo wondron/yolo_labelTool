@@ -1,8 +1,9 @@
 """打地鼠: /api/whack. The loop runs in the backend; the page only shows it and steers it.
 
-REST for commands, configuration, hole calibration, records and 保留数据 (the last seconds of the screen
-into the save directory, to be annotated); a WebSocket that pushes the status a few times a second; an
-MJPEG stream of the frames with the holes and detections drawn on.
+REST for commands, configuration, hole calibration, automatic flows (and operating the device by hand to
+record them), records and 保留数据 (the last seconds of the screen into the save directory, to be
+annotated); a WebSocket that pushes the status a few times a second; an MJPEG stream of the frames with the
+holes and detections drawn on.
 """
 
 import asyncio
@@ -35,8 +36,12 @@ from app.schemas.whack import (
     WhackDevicesResponse,
     WhackEventResponse,
     WhackEventsResponse,
+    WhackFlowItem,
+    WhackFlowsBody,
+    WhackFlowsResponse,
     WhackHolesItem,
     WhackHolesResponse,
+    WhackOperateRequest,
     WhackSessionsResponse,
     WhackStatsResponse,
     WhackStatusResponse,
@@ -51,8 +56,10 @@ from app.services.whack.config import (
     WhackConfig,
     boss_regions_problem,
     default_boss_regions,
+    with_default_lifetimes,
     with_default_roles,
 )
+from app.services.whack.flows import FlowError, check_flows, flow_from_json, flow_to_json, step_from_json
 
 logger = logging.getLogger("whack.api")
 router = APIRouter(tags=["whack"])
@@ -145,7 +152,7 @@ def _config_response(state: ApplicationState) -> WhackConfigResponse:
         config=WhackConfigItem.model_validate(config.to_json()),
         defaults=WhackConfigItem.model_validate(WhackConfig().to_json()),
         limits={name: (float(low), float(high)) for name, (low, high) in LIMITS.items()},
-        classes=[WhackClassItem(id=class_id, name=name, role=config.role(name).value)
+        classes=[WhackClassItem(id=class_id, name=name, role=config.role(name).value, life_ms=config.life_ms(name))
                  for class_id, name in sorted(engine.class_names().items())],
     )
 
@@ -157,12 +164,14 @@ def get_config(state: StateDep) -> WhackConfigResponse:
 
 @router.put("/api/whack/config", response_model=WhackConfigResponse, summary="Change some tunables",
             description="只传要改的项；立即生效（点击中也可以改），并存到数据目录的 config.json。"
-                        "class_roles 整个替换，没列出的类别用默认作用。")
+                        "class_roles、class_life_ms 整个替换，没列出的类别用默认的作用和出场时长。")
 def put_config(state: StateDep, body: WhackConfigPatch) -> WhackConfigResponse:
     changes = body.model_dump(exclude_none=True)
     if "class_roles" in changes:
         changes["class_roles"] = with_default_roles(
             {name: ClassRole(role) for name, role in changes["class_roles"].items()})
+    if "class_life_ms" in changes:
+        changes["class_life_ms"] = with_default_lifetimes(changes["class_life_ms"])
     current = state.whack.config
     for name, value in changes.items():
         if isinstance(getattr(current, name), float) and not isinstance(value, float):
@@ -229,6 +238,60 @@ def delete_holes(state: StateDep) -> WhackHolesResponse:
              responses=error_statuses(409))
 def post_holes_auto(state: StateDep, body: WhackCalibrateRequest) -> WhackStatusResponse:
     state.whack.start_calibration(body.seconds)
+    return _status(state)
+
+
+# -- flows ----------------------------------------------------------------------------------------
+
+
+def _flows_response(state: ApplicationState) -> WhackFlowsResponse:
+    return WhackFlowsResponse(flows=[WhackFlowItem.model_validate(flow_to_json(flow)) for flow in state.whack.flows])
+
+
+@router.get("/api/whack/flows", response_model=WhackFlowsResponse, summary="Read the automatic flows")
+def get_flows(state: StateDep) -> WhackFlowsResponse:
+    return _flows_response(state)
+
+
+@router.put("/api/whack/flows", response_model=WhackFlowsResponse, summary="Replace the automatic flows",
+            description="整个替换，顺序就是优先级：几个流程同时该触发时先执行前面的。立即生效（点击中也可以改），"
+                        "存到数据目录的 flows.json；正在执行的流程按改之前的做完。",
+            responses=error_statuses(422, 507))
+def put_flows(state: StateDep, body: WhackFlowsBody) -> WhackFlowsResponse:
+    try:
+        flows = [flow_from_json(item.model_dump(exclude_none=True)) for item in body.flows]
+        check_flows(flows)
+    except FlowError as exc:
+        raise errors.validation_error(str(exc)) from exc
+    state.whack.set_flows(flows)
+    return _flows_response(state)
+
+
+@router.post("/api/whack/flows/cancel", response_model=WhackStatusResponse, summary="Stop the flow that runs",
+             description="正在执行的流程停下（按住的手指立即抬起），没有在执行的流程时什么也不做。")
+def post_cancel_flow(state: StateDep) -> WhackStatusResponse:
+    state.whack.cancel_flow()
+    return _status(state)
+
+
+@router.post("/api/whack/flows/{flow_id}/run", response_model=WhackStatusResponse, summary="Run a flow now",
+             description="手动执行一次，不看触发条件，也不管启用没有。正在进行的那次点击做完后开始，执行期间不点地鼠；"
+                         "进度在状态的 flow 里，结果在 flow_runs 里。选点时的画面比例和现在不同时返回 WHACK_FLOW_MISFIT。",
+             responses=error_statuses(404, 409))
+def post_run_flow(state: StateDep, flow_id: str) -> WhackStatusResponse:
+    state.whack.run_flow(flow_id)
+    return _status(state)
+
+
+@router.post("/api/whack/operate", response_model=WhackStatusResponse, summary="Tap, swipe or press back by hand",
+             description="立即在设备上点一下、滑一下或按返回键（坐标是画面的比例），做完才返回。给页面录制流程用："
+                         "点击进行中或流程执行中不能用。", responses=error_statuses(409, 422))
+def post_operate(state: StateDep, body: WhackOperateRequest) -> WhackStatusResponse:
+    try:
+        step = step_from_json(body.model_dump(exclude_none=True), "操作")
+    except FlowError as exc:
+        raise errors.validation_error(str(exc)) from exc
+    state.whack.operate(step)
     return _status(state)
 
 

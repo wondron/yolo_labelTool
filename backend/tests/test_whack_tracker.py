@@ -25,12 +25,15 @@ from app.services.whack.tracker import (
     BOSS_UNRESOLVED,
     CONTESTED_EFFECT,
     FRAME_GAP,
+    HIDDEN,
+    LEFT as LEFT_BOARD,
     NO_CLICKS,
-    REWARD_BLOCK,
     SCENE_CHANGE,
     STARTED_MIDWAY,
     STOPPED,
+    TAP_BLOCKED,
     TYPE_UNCLEAR,
+    VANISHED_EARLY,
     Click,
     Target,
     Tracker,
@@ -43,6 +46,7 @@ from tests.whack_support import (
     BEAR_STOLEN,
     BOSS_BOXES,
     DOG,
+    KEY,
     KNOCKED,
     LION,
     LION_HIT,
@@ -121,9 +125,15 @@ def reward(class_id: int = LION_REWARD):
     return detection(class_id, REWARD_BOX, 0.8)
 
 
+def key():
+    """The key: a bonus that comes at random, big in the middle like a reward."""
+    return detection(KEY, REWARD_BOX, 0.8)
+
+
 class TrackerCase(unittest.TestCase):
     def setUp(self) -> None:
-        self.config = WhackConfig()
+        # No lifetimes: gone without a kill effect is escaped, whenever it goes (LifetimeCase has them)
+        self.config = WhackConfig(class_life_ms={})
         self.tracker = Tracker(self.config, DEFAULT_HOLES, NAMES)
         self.feed = Feed(self.tracker)
 
@@ -619,12 +629,13 @@ class BossCase(TrackerCase):
         feed.frames(3, reward(), mouse(9))
         self.assertTrue(self.tracker.reward_showing)
         self.assertEqual(self.tracker.targets(), [])
-        feed.seconds(1.0, reward())  # the moles go with the reward
+        feed.seconds(1.0, reward())  # the mole is not seen under the reward
         feed.seconds(2.0)
         self.assertFalse(self.tracker.reward_showing)
         by_slot = {s.slot: s for s in feed.settled}
         self.assertEqual((by_slot[LEFT].outcome, by_slot[LEFT].effect_role), (MoleOutcome.KILLED, ClassRole.KILL_SELF))
-        self.assertEqual((by_slot[9].outcome, by_slot[9].reason), (MoleOutcome.UNCERTAIN, REWARD_BLOCK))
+        # gone under it: how is not known (and its type has no lifetime here to tell a time-out)
+        self.assertEqual((by_slot[9].outcome, by_slot[9].reason), (MoleOutcome.UNCERTAIN, HIDDEN))
         feed.frames(10, mouse(8))
         self.assertEqual([t.slot for t in self.tracker.targets()], [8])
 
@@ -685,6 +696,267 @@ class BossCase(TrackerCase):
         feed.seconds(1.0, reward())
         [settled] = feed.settled
         self.assertEqual((settled.outcome, settled.session_id), (MoleOutcome.KILLED, 1))
+
+
+class LifetimeCase(unittest.TestCase):
+    """Every animal of a type stays up the same time unless it is knocked out: the default lifetimes,
+    10.6 s for 老鼠 and 51.4 s for 狮子, 1 s tolerance."""
+
+    def setUp(self) -> None:
+        self.config = WhackConfig()
+        self.tracker = Tracker(self.config, DEFAULT_HOLES, NAMES)
+        self.feed = Feed(self.tracker)
+        self.tracker.begin_session(1)
+
+    def outcomes(self) -> list[tuple[int, MoleOutcome, str | None]]:
+        return [(m.slot, m.outcome, m.reason) for m in sorted(self.feed.settled, key=lambda m: (m.t_appear, m.slot))]
+
+    def kill_after(self, hole: int, *others) -> None:
+        """The mole in hole gone and its kill effect after; the others stay meanwhile."""
+        feed = self.feed
+        feed.seconds(0.4, *others)
+        feed.seconds(0.3, money(hole), *others)
+        feed.seconds(1.0, *others)
+
+    # -- timing out ----------------------------------------------------------------------------
+
+    def test_gone_when_its_time_is_up_timed_out(self) -> None:
+        feed = self.feed
+        feed.frames(10, mouse(0))
+        feed.tap(0)
+        feed.seconds(10.3, mouse(0))
+        feed.seconds(2.0)
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.ESCAPED, None)])
+
+    def test_gone_well_before_its_time_without_a_kill_effect_is_not_counted(self) -> None:
+        feed = self.feed
+        feed.seconds(9.1, mouse(0), mouse(9))  # 1.5 s short of its time
+        feed.seconds(0.7, mouse(9))  # 0.8 s short: within the tolerance
+        feed.seconds(2.0)
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.UNCERTAIN, VANISHED_EARLY), (9, MoleOutcome.ESCAPED, None)])
+
+    def test_killed_before_its_time_is_killed(self) -> None:
+        feed = self.feed
+        feed.frames(10, mouse(0))
+        feed.tap(0)
+        feed.frames(3, mouse(0))
+        self.kill_after(0)
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.KILLED, None)])
+
+    def test_a_type_without_a_lifetime_times_out_whenever_it_goes(self) -> None:
+        self.tracker.configure(dataclasses.replace(self.config, class_life_ms={**self.config.class_life_ms, "老鼠": 0}))
+        self.feed.seconds(1.0, mouse(0))
+        self.feed.seconds(2.0)
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.ESCAPED, None)])
+
+    def test_a_boss_gone_when_its_time_is_up_timed_out(self) -> None:
+        feed = self.feed
+        feed.frames(10, boss(RIGHT))
+        feed.tap(RIGHT)
+        feed.seconds(51.2, boss(RIGHT))
+        feed.seconds(3.5)
+        self.assertEqual(self.outcomes(), [(RIGHT, MoleOutcome.ESCAPED, None)])
+
+    def test_a_boss_gone_early_without_being_knocked_down_is_not_counted(self) -> None:
+        feed = self.feed
+        feed.frames(10, boss(RIGHT))
+        feed.tap(RIGHT)
+        feed.seconds(5.0, boss(RIGHT))
+        feed.seconds(3.5)
+        self.assertEqual(self.outcomes(), [(RIGHT, MoleOutcome.UNCERTAIN, VANISHED_EARLY)])
+
+    # -- covered by a reward ---------------------------------------------------------------------
+
+    def test_still_there_after_a_reward_is_the_same_animal(self) -> None:
+        feed = self.feed
+        feed.frames(10, mouse(0))
+        first = feed.tap(0)
+        feed.frames(10, mouse(0))
+        [before] = self.tracker.targets()
+        feed.seconds(1.5, reward())  # not seen under it
+        self.assertEqual((self.tracker.targets(), feed.state(0), self.tracker.pending), ([], HoleState.HITTING, 0))
+        feed.frames(12, mouse(0))
+        self.assertEqual([target.uid for target in self.tracker.targets()], [before.uid])
+        second = feed.tap(0)
+        feed.frames(3, mouse(0))
+        self.kill_after(0)
+        [mole] = feed.settled
+        self.assertEqual((mole.outcome, mole.reason, mole.clicks), (MoleOutcome.KILLED, None, (first, second)))
+
+    def test_gone_under_a_reward_when_its_time_was_up_timed_out(self) -> None:
+        feed = self.feed
+        feed.seconds(10.0, mouse(0))  # its 10.6 s are up under the reward
+        feed.seconds(1.5, reward())
+        feed.seconds(2.0)
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.ESCAPED, None)])
+
+    def test_gone_under_a_reward_before_its_time_is_not_counted(self) -> None:
+        feed = self.feed
+        feed.seconds(1.0, mouse(0))
+        feed.seconds(1.5, reward())
+        feed.seconds(2.0)
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.UNCERTAIN, HIDDEN)])
+
+    def test_killed_under_a_reward_by_its_effect(self) -> None:
+        feed = self.feed
+        feed.frames(10, mouse(0))
+        feed.tap(0)
+        feed.frames(10, mouse(0))
+        feed.seconds(1.0, reward())
+        feed.seconds(0.3, reward(), money(0))  # its kill effect shows beside the reward
+        feed.seconds(2.0)
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.KILLED, None)])
+
+    def test_first_seen_after_a_reward_it_may_be_older_than_it_looks(self) -> None:
+        feed = self.feed
+        feed.frames(5)
+        feed.seconds(2.0, reward())  # it came up under the reward
+        feed.seconds(8.8, mouse(1))  # 10.8 s since the reward came
+        feed.seconds(1.0)
+        feed.seconds(8.8, mouse(2))  # seen coming up: 8.8 s is well short of its time
+        feed.seconds(2.0)
+        self.assertEqual(self.outcomes(), [(1, MoleOutcome.ESCAPED, None), (2, MoleOutcome.UNCERTAIN, VANISHED_EARLY)])
+
+    def test_past_its_time_after_a_reward_it_is_another_one(self) -> None:
+        feed = self.feed
+        feed.seconds(10.0, mouse(0))
+        feed.seconds(2.0, reward())  # its time is up under it, tolerance and all
+        feed.seconds(2.0, mouse(0))  # another one of its type
+        feed.seconds(2.0)
+        first, second = sorted(feed.settled, key=lambda m: m.t_appear)
+        self.assertNotEqual(first.uid, second.uid)
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.ESCAPED, None), (0, MoleOutcome.UNCERTAIN, VANISHED_EARLY)])
+        self.assertLess(first.t_last_seen, second.t_appear)
+
+    def test_several_found_gone_after_a_reward_are_not_a_scene_change(self) -> None:
+        holes = [0, 2, 4, 6, 8]
+        self.feed.seconds(1.0, *(mouse(h) for h in holes))
+        self.feed.seconds(1.5, reward())
+        self.feed.seconds(2.0)
+        self.assertEqual({(outcome, reason) for _, outcome, reason in self.outcomes()}, {(MoleOutcome.UNCERTAIN, HIDDEN)})
+        self.assertEqual(len(self.feed.settled), 5)
+
+    def test_a_tap_that_fell_on_a_reward_is_not_counted(self) -> None:
+        feed = self.feed
+        feed.frames(10, mouse(0))
+        feed.tap(0)
+        feed.frame(mouse(0))  # the reward is on the screen already: the frame showing it comes next
+        feed.seconds(1.0, reward())
+        feed.frames(12, mouse(0))
+        feed.tap(0)
+        feed.frames(3, mouse(0))
+        self.kill_after(0)
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.UNCERTAIN, TAP_BLOCKED)])
+
+    def test_no_taps_while_a_key_shows(self) -> None:
+        feed = self.feed
+        feed.frames(10, mouse(0))
+        feed.frames(3, mouse(0), key())
+        self.assertTrue(self.tracker.reward_showing)
+        self.assertEqual(self.tracker.targets(), [])
+        feed.seconds(1.0, key())
+        feed.frames(12, mouse(0))
+        self.assertFalse(self.tracker.reward_showing)
+        self.assertEqual(([t.slot for t in self.tracker.targets()], self.tracker.pending), ([0], 0))
+        feed.seconds(2.0, mouse(0))
+        self.assertEqual(self.tracker.orphan_effects, 0)  # a bonus is nobody's: not one missed
+
+    # -- scene changes -------------------------------------------------------------------------
+
+    def test_back_after_a_scene_change_is_the_same_animal(self) -> None:
+        feed = self.feed
+        holes = [0, 2, 4, 6, 8]
+        feed.frames(10, *(mouse(h) for h in holes))
+        first = feed.tap(0)
+        feed.frames(10, *(mouse(h) for h in holes))
+        before = {target.slot: target.uid for target in self.tracker.targets()}
+        feed.seconds(1.0)  # the screen showed something else
+        feed.frames(10, *(mouse(h) for h in holes))
+        self.assertEqual(({target.slot: target.uid for target in self.tracker.targets()}, self.tracker.pending),
+                         (before, 0))
+        second = feed.tap(0)
+        feed.frames(3, *(mouse(h) for h in holes))
+        self.kill_after(0, *(mouse(h) for h in holes[1:]))
+        [mole] = feed.settled
+        self.assertEqual((mole.slot, mole.outcome, mole.reason, mole.clicks), (0, MoleOutcome.KILLED, None, (first, second)))
+
+    def test_not_back_after_a_scene_change_is_not_counted(self) -> None:
+        holes = [0, 2, 4, 6, 8]
+        self.feed.frames(10, *(mouse(h) for h in holes))
+        self.feed.seconds(3.0)
+        self.assertEqual(self.feed.settled, [])  # they may still come back
+        self.feed.seconds(9.0)
+        self.assertEqual(len(self.feed.settled), 5)
+        self.assertEqual({(m.outcome, m.reason) for m in self.feed.settled}, {(MoleOutcome.UNCERTAIN, SCENE_CHANGE)})
+
+
+class FlowCase(unittest.TestCase):
+    """A flow that switches rooms leaves the board (leave); one that does something else on the screen covers
+    it a while (hold, release). The default lifetimes."""
+
+    def setUp(self) -> None:
+        self.tracker = Tracker(WhackConfig(), DEFAULT_HOLES, NAMES)
+        self.feed = Feed(self.tracker)
+        self.tracker.begin_session(1)
+
+    def outcomes(self) -> list[tuple[int, MoleOutcome, str | None]]:
+        return [(m.slot, m.outcome, m.reason) for m in sorted(self.feed.settled, key=lambda m: (m.t_appear, m.slot))]
+
+    def kill(self, hole: int) -> None:
+        feed = self.feed
+        feed.frames(10, mouse(hole))
+        feed.tap(hole)
+        feed.frames(3, mouse(hole))
+        feed.seconds(0.4)
+        feed.seconds(0.3, money(hole))
+        feed.seconds(1.0)
+
+    def test_leaving_the_board_settles_what_is_on_it(self) -> None:
+        feed = self.feed
+        feed.frames(10, mouse(0), mouse(2), mouse(3))
+        feed.tap(0)
+        feed.tap(3)
+        feed.frames(3, mouse(0), mouse(2), mouse(3))
+        feed.seconds(0.3, mouse(0), mouse(2))  # 3 is gone
+        feed.frames(3, mouse(0), mouse(2), money(3))  # and knocked out: its outcome is due a moment later
+        self.assertEqual((feed.settled, self.tracker.pending), ([], 1))
+        feed.settled += self.tracker.leave(feed.t)
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.UNCERTAIN, LEFT_BOARD), (2, MoleOutcome.UNCERTAIN, LEFT_BOARD),
+                                           (3, MoleOutcome.KILLED, None)])
+        self.assertEqual((self.tracker.pending, self.tracker.targets()), (0, []))
+        self.assertEqual({view.state for view in self.tracker.view(feed.t)}, {HoleState.EMPTY})
+
+    def test_what_the_next_board_shows_first_was_there_before(self) -> None:
+        feed = self.feed
+        feed.frames(10, mouse(0))
+        feed.settled += self.tracker.leave(feed.t)
+        feed.frame(mouse(5), gap=1.0)  # the flow switched rooms meanwhile, the tracker saw nothing
+        feed.frames(9, mouse(5))
+        feed.tap(5)
+        feed.frames(3, mouse(5))
+        feed.seconds(0.4)
+        feed.seconds(0.3, money(5))
+        feed.seconds(1.0)
+        self.kill(6)  # seen coming up on the new board
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.UNCERTAIN, LEFT_BOARD),
+                                           (5, MoleOutcome.UNCERTAIN, STARTED_MIDWAY), (6, MoleOutcome.KILLED, None)])
+
+    def test_a_flow_on_the_board_only_covers_it(self) -> None:
+        feed = self.feed
+        holes = [0, 2, 4, 6, 8]
+        feed.frames(10, *(mouse(h) for h in holes))
+        feed.tap(0)
+        feed.frames(3, *(mouse(h) for h in holes))
+        [before] = [target.uid for target in self.tracker.targets() if target.slot == 0]
+        self.tracker.hold(feed.t)
+        feed.seconds(1.5)  # a window over the board: nothing seen
+        self.tracker.release(feed.t)
+        self.assertEqual(self.tracker.pending, 0)  # not taken for gone
+        feed.seconds(2.0, mouse(0))  # the others went meanwhile
+        self.assertEqual([target.uid for target in self.tracker.targets() if target.slot == 0], [before])
+        feed.seconds(2.0, mouse(0))
+        # gone while covered, well before their time: maybe knocked out by somebody, unseen. Not a scene change
+        self.assertEqual(self.outcomes(), [(h, MoleOutcome.UNCERTAIN, HIDDEN) for h in holes[1:]])
 
 
 class SchedulerCase(unittest.TestCase):
@@ -758,6 +1030,13 @@ class ConfigCase(unittest.TestCase):
         self.assertEqual((config.role("小怪打掉"), config.role("小怪被抢")), (ClassRole.KILL_SELF, ClassRole.KILL_OTHER))
         self.assertEqual((config.role("狮子"), config.role("狮子打掉"), config.role("狮子奖励"), config.role("白熊被抢")),
                          (ClassRole.BOSS, ClassRole.BOSS_HIT, ClassRole.BOSS_REWARD, ClassRole.BOSS_STOLEN))
+        self.assertEqual(config.role("钥匙奖励"), ClassRole.BONUS)
+
+    def test_lifetimes_keep_the_defaults_of_types_they_do_not_name(self) -> None:
+        config = config_from_json({"class_life_ms": {"老鼠": 5000, "鼹鼠": -1, "狼人": 0, "新怪": 7000}})
+        self.assertEqual([config.life_ms(name) for name in ("老鼠", "鼹鼠", "狼人", "新怪", "狮子", "小怪打掉")],
+                         [5000, 10600, 0, 7000, 51400, 0])
+        self.assertEqual(config_from_json(config.to_json()), config)
 
     def test_boss_places_of_the_holes(self) -> None:
         saved = DEFAULT_HOLES.to_json()

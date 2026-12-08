@@ -5,10 +5,21 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.videos import VideoItem
-from app.services.whack.config import LIMITS
+from app.services.whack.config import LIMITS, MAX_LIFETIME_MS
+from app.services.whack.flows import (
+    FLOW_LIMITS,
+    ID_PATTERN,
+    MAX_CLASS_NAME,
+    MAX_CLASSES,
+    MAX_FLOWS,
+    MAX_NAME,
+    MAX_NOTE,
+    MAX_STEP_MS,
+    MAX_STEPS,
+)
 
 ClassRoleWire = Literal["mole", "boss", "skip", "kill_self", "kill_other", "boss_hit", "boss_reward", "boss_stolen",
-                        "ignore"]
+                        "bonus", "ignore"]
 OutcomeWire = Literal["killed", "escaped", "uncertain"]
 EffectRoleWire = Literal["kill_self", "kill_other"]
 ResultFilter = Literal["killed", "stolen", "escaped", "uncertain"]
@@ -45,6 +56,7 @@ class WhackConfigItem(BaseModel):
     effect_lead_ms: int
     effect_margin: float
     reward_wait_ms: int
+    life_tolerance_ms: int = Field(description="出场时长的容差：比出场时长早不到这么多就不见了算超时")
     min_vote_share: float
     max_frame_gap_ms: int
     stale_frame_ms: int
@@ -55,11 +67,12 @@ class WhackConfigItem(BaseModel):
     clip_seconds: int = Field(description="保留数据：内存里留最近多少秒的画面")
     clip_fps: int = Field(description="保留数据：每秒留几帧")
     class_roles: dict[str, ClassRoleWire]
+    class_life_ms: dict[str, int] = Field(description="每类的出场时长（毫秒，按类别名）：没被打掉时从出现到不见的时间；0 不知道")
 
 
 class WhackConfigPatch(BaseModel):
-    """Only what changes; class_roles, when given, replaces the whole map (classes it does not name get
-    their default role, and unlisted ones beyond those are moles)."""
+    """Only what changes; class_roles and class_life_ms, when given, replace the whole map (classes they do
+    not name get their default role and lifetime; unlisted ones beyond those are moles of no known lifetime)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -80,6 +93,7 @@ class WhackConfigPatch(BaseModel):
     effect_lead_ms: _limited("effect_lead_ms", int) = None
     effect_margin: _limited("effect_margin", float) = None
     reward_wait_ms: _limited("reward_wait_ms", int) = None
+    life_tolerance_ms: _limited("life_tolerance_ms", int) = None
     min_vote_share: _limited("min_vote_share", float) = None
     max_frame_gap_ms: _limited("max_frame_gap_ms", int) = None
     stale_frame_ms: _limited("stale_frame_ms", int) = None
@@ -90,12 +104,15 @@ class WhackConfigPatch(BaseModel):
     clip_seconds: _limited("clip_seconds", int) = None
     clip_fps: _limited("clip_fps", int) = None
     class_roles: dict[Annotated[str, Field(min_length=1, max_length=100)], ClassRoleWire] | None = None
+    class_life_ms: dict[Annotated[str, Field(min_length=1, max_length=100)],
+                        Annotated[int, Field(ge=0, le=MAX_LIFETIME_MS)]] | None = None
 
 
 class WhackClassItem(BaseModel):
     id: int
     name: str
     role: ClassRoleWire
+    life_ms: int = Field(description="出场时长（毫秒）；0 不知道")
 
 
 class WhackConfigResponse(BaseModel):
@@ -133,6 +150,85 @@ class WhackHolesItem(BaseModel):
 class FrameSize(BaseModel):
     width: int
     height: int
+
+
+# -- flows ----------------------------------------------------------------------------------------
+
+FlowTriggerKindWire = Literal["seen", "absent", "manual"]
+FlowStepKindWire = Literal["tap", "swipe", "back", "wait", "wait_for"]
+FlowClassName = Annotated[str, Field(min_length=1, max_length=MAX_CLASS_NAME)]
+_Fraction = Annotated[float, Field(ge=0, le=1)]
+
+
+class WhackFlowTriggerItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: FlowTriggerKindWire = Field(
+        "seen", description="seen：看到 classes 之一持续 hold_ms；absent：classes 都看不到（没列类别：看不到任何动物）"
+                            "持续 hold_ms；manual：不自动触发，只手动执行。只在点击进行中自动触发")
+    classes: list[FlowClassName] = Field(default_factory=list, max_length=MAX_CLASSES, description="类别名")
+    confidence: float = Field(0.5, ge=FLOW_LIMITS["confidence"][0], le=FLOW_LIMITS["confidence"][1],
+                              description="置信度下限；低于检测用的下限（两个置信度参数里小的那个）不起作用")
+    hold_ms: int = Field(500, ge=FLOW_LIMITS["hold_ms"][0], le=FLOW_LIMITS["hold_ms"][1],
+                         description="条件要持续多久（中间偶尔漏一两帧不算断）")
+
+
+class WhackFlowStepItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: FlowStepKindWire = Field(description="tap 点击、swipe 滑动、back 返回键、wait 等待、wait_for 等类别出现或消失")
+    x: _Fraction = Field(0.5, description="tap、swipe：位置（滑动的起点），画面宽的比例")
+    y: _Fraction = Field(0.5, description="画面高的比例")
+    x2: _Fraction = Field(0.5, description="swipe：终点")
+    y2: _Fraction = 0.5
+    ms: int | None = Field(None, ge=0, le=MAX_STEP_MS,
+                           description="tap：按住多久（0：用参数 press_ms）；swipe：滑多久（50–10000）；wait：等多久；"
+                                       "wait_for：最多等多久（100 起）。省略：tap 0、swipe 300、wait 1000、wait_for 5000")
+    classes: list[FlowClassName] = Field(default_factory=list, max_length=MAX_CLASSES, description="wait_for：等哪些类别")
+    gone: bool = Field(False, description="wait_for：等它们都消失；否则等其中一个出现")
+    on_timeout: Literal["next", "stop"] = Field("next", description="wait_for 等满了：next 接着做下一步，stop 流程失败")
+    note: str = Field("", max_length=MAX_NOTE, description="备注，比如「点退出」")
+
+
+class WhackFlowItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=ID_PATTERN, description="页面生成，流程之间不能重复")
+    name: str = Field(min_length=1, max_length=MAX_NAME)
+    enabled: bool = Field(True, description="关掉后不自动触发，仍可以手动执行")
+    trigger: WhackFlowTriggerItem = Field(default_factory=WhackFlowTriggerItem)
+    steps: list[WhackFlowStepItem] = Field(min_length=1, max_length=MAX_STEPS)
+    cooldown_ms: int = Field(10000, ge=FLOW_LIMITS["cooldown_ms"][0], le=FLOW_LIMITS["cooldown_ms"][1],
+                             description="执行完（不论成败）后这么久内不再自动触发")
+    leaves_board: bool = Field(True, description="会离开当前场景（比如换房间）：开始时场上的动物按「离开了」结算，"
+                                                 "执行期间不跟踪；回来后已经在场的记为中途加入。false：只当作画面被挡住一会儿")
+    frame_width: int | None = Field(None, ge=FLOW_LIMITS["frame"][0], le=FLOW_LIMITS["frame"][1],
+                                    description="选点时的画面尺寸；比例不同的画面上不执行。省略：不检查")
+    frame_height: int | None = Field(None, ge=FLOW_LIMITS["frame"][0], le=FLOW_LIMITS["frame"][1])
+
+
+class WhackFlowsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    flows: list[WhackFlowItem] = Field(max_length=MAX_FLOWS, description="按顺序：同时该触发时先执行前面的")
+
+
+class WhackFlowsResponse(BaseModel):
+    ok: bool = True
+    flows: list[WhackFlowItem]
+
+
+class WhackOperateRequest(BaseModel):
+    """One operation on the device now, by hand (recording a flow on the page)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["tap", "swipe", "back"]
+    x: _Fraction = 0.5
+    y: _Fraction = 0.5
+    x2: _Fraction = 0.5
+    y2: _Fraction = 0.5
+    ms: int | None = Field(None, ge=0, le=MAX_STEP_MS, description="tap：按住多久（0：用参数 press_ms）；swipe：滑多久")
 
 
 class WhackHolesResponse(BaseModel):
@@ -284,6 +380,34 @@ class WhackClipItem(BaseModel):
     fps: int = Field(description="参数 clip_fps：每秒留几帧")
 
 
+class WhackFlowRunItem(BaseModel):
+    """The flow ordered or running."""
+
+    flow_id: str
+    name: str
+    trigger: Literal["auto", "manual"]
+    status: Literal["waiting", "running"] = Field(description="waiting：等正在进行的那次点击做完")
+    leaves_board: bool
+    step: int = Field(description="正在做第几步，从 0 起")
+    steps: int
+    step_kind: FlowStepKindWire
+    step_note: str | None
+    elapsed_s: float
+    cancelling: bool = Field(description="已经要求停止，正在停下")
+
+
+class WhackFlowLogItem(BaseModel):
+    flow_id: str
+    name: str
+    trigger: Literal["auto", "manual"]
+    status: Literal["done", "cancelled", "failed"]
+    error: str | None = Field(description="失败或取消的原因")
+    started_at: str
+    elapsed_s: float
+    steps_done: int
+    steps: int
+
+
 class WhackStatusResponse(BaseModel):
     """Also what /api/whack/ws pushes, a few times a second."""
 
@@ -299,11 +423,13 @@ class WhackStatusResponse(BaseModel):
     session: WhackSessionItem | None
     last_session: WhackSessionItem | None
     slots: list[WhackSlotItem]
-    reward_showing: bool = Field(description="大怪奖励正在屏幕上：屏幕点不了，暂停点击")
+    reward_showing: bool = Field(description="奖励（大怪的「X奖励」或钥匙这类随机奖励）正在屏幕上：屏幕点不了，暂停点击")
     layout: WhackLayoutItem
     recent: list[WhackRecentItem]
     calibration: WhackCalibrationItem | None
     clip: WhackClipItem
+    flow: WhackFlowRunItem | None = Field(None, description="正在执行（或等着执行）的流程；执行期间不点地鼠")
+    flow_runs: list[WhackFlowLogItem] = Field(default_factory=list, description="最近执行过的流程，新的在前")
     store_error: str | None
 
 

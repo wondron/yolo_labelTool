@@ -3,12 +3,16 @@
 FakeGame is a Controller: moles come up in holes as scripted, a tap inside a mole takes one of its hits,
 a mole without hits left goes down and its kill effect (小怪打掉) shows where it was a moment later; a
 boss knocked down shows its 「X打掉」 where it stood, then its reward (「X奖励」) big in the middle; an
-animal that is not knocked out goes back after its lifetime. GameDetector plays the model: it answers,
-for a frame, what the game showed in it (the frame number is written into its first pixels).
+animal that is not knocked out goes back after its lifetime (LIFETIME unless the script says otherwise).
+A tap on the door (when there is one) leaves the room: everything in it is gone, the screen shows nothing
+while the next room loads, then the next room's script plays from then on (switching rooms, for flows).
+GameDetector plays the model: it answers, for a frame, what the game showed in it (the frame number is
+written into its first pixels).
 """
 
 from __future__ import annotations
 
+import dataclasses
 import threading
 import time
 from dataclasses import dataclass, field
@@ -21,10 +25,11 @@ from app.services.whack.config import DEFAULT_HOLES, Holes
 
 # As in the real model
 NAMES = {0: "老鼠", 1: "鼹鼠", 2: "小狗", 8: "白熊", 10: "狮子", 14: "龙", 15: "小怪打掉", 16: "小怪被抢",
-         17: "狮子打掉", 18: "狮子奖励", 19: "白熊被抢", 20: "白熊奖励", 29: "白熊打掉"}
+         17: "狮子打掉", 18: "狮子奖励", 19: "白熊被抢", 20: "白熊奖励", 29: "白熊打掉", 30: "钥匙奖励"}
 MOUSE, MOLE, DOG, BEAR, LION, DRAGON = 0, 1, 2, 8, 10, 14
 KNOCKED, STOLEN = 15, 16  # a small mole's kill effects: ours, somebody else's
 LION_HIT, LION_REWARD, BEAR_STOLEN, BEAR_REWARD, BEAR_HIT = 17, 18, 19, 20, 29
+KEY = 30  # a bonus that comes at random
 BOSS_EFFECTS = {LION: (LION_HIT, LION_REWARD), BEAR: (BEAR_HIT, BEAR_REWARD)}
 FRAME = (1280, 592)
 
@@ -35,6 +40,7 @@ BOSS_BOXES = {
     -4: (0.57, 0.22, 0.79, 0.58),
 }
 REWARD_BOX = (0.25, 0.30, 0.75, 0.95)  # big, in the middle, wherever the boss stood
+LIFETIME = 4.0  # how long an animal stays up when nobody knocks it out
 
 
 def mole_box(holes: Holes, hole: int, *, width: float = 0.1, height: float = 0.28) -> tuple[float, float, float, float]:
@@ -58,7 +64,7 @@ class Spawn:
     hole: int  # a boss: its place (-2 left, -3 middle, -4 right; -1 middle too)
     class_id: int
     hits: int
-    lifetime: float = 4.0
+    lifetime: float = LIFETIME
 
 
 @dataclass(slots=True)
@@ -95,7 +101,14 @@ class FakeGame(Controller):
     hit_length: float = 0.5  # a boss's 「X打掉」 where it stood
     reward_delay: float = 0.3  # then nothing for this long
     reward_length: float = 0.8
+    door: tuple[float, float, float, float] | None = None  # a tap in here goes to the next room
+    next_room: list[Spawn] = field(default_factory=list)  # its script, from when it has loaded
+    loading: float = 0.2
+    rooms: int = 0  # rooms left
     taps: list[tuple[float, float]] = field(default_factory=list)
+    tapped_at: list[float] = field(default_factory=list)  # game time of each tap
+    swipes: list[tuple[float, float, float, float]] = field(default_factory=list)
+    backs: int = 0
     kills: list[Kill] = field(default_factory=list)
     escapes: list[Kill] = field(default_factory=list)
     shown: dict[int, list[Detection]] = field(default_factory=dict)
@@ -176,6 +189,10 @@ class FakeGame(Controller):
         now = t_down - self._t0
         with self._lock:
             self.taps.append((fx, fy))
+            self.tapped_at.append(now)
+            door = self.door
+            if door is not None and door[0] <= fx <= door[2] and door[1] <= fy <= door[3]:
+                self._leave(now)
             for animal in self._animals:
                 x1, y1, x2, y2 = animal.box
                 if x1 <= fx <= x2 and y1 <= fy <= y2:
@@ -197,6 +214,32 @@ class FakeGame(Controller):
         if press_s > 0:
             (abort or self._stop).wait(press_s)
         return TapTiming(t_down, time.perf_counter())
+
+    def _leave(self, now: float) -> None:
+        """Through the door: the animals and effects of this room are never seen again."""
+        self._animals.clear()
+        self._effects.clear()
+        self.script = [dataclasses.replace(spawn, at=now + self.loading + spawn.at)
+                       for spawn in sorted(self.next_room, key=lambda spawn: spawn.at)]
+        self._next, self.next_room = 0, []
+        self.rooms += 1
+
+    def swipe(self, x1: float, y1: float, x2: float, y2: float, *, width: int, height: int, duration_s: float,
+              abort: threading.Event | None = None) -> TapTiming:
+        if not self._alive:
+            raise ControllerError("设备已断开")
+        t_down = time.perf_counter()
+        with self._lock:
+            self.swipes.append((x1 / width, y1 / height, x2 / width, y2 / height))
+        if duration_s > 0:
+            (abort or self._stop).wait(duration_s)
+        return TapTiming(t_down, time.perf_counter())
+
+    def back(self) -> None:
+        if not self._alive:
+            raise ControllerError("设备已断开")
+        with self._lock:
+            self.backs += 1
 
 
 class GameDetector:
@@ -221,4 +264,5 @@ FAST_CONFIG = {
     "appear_frames": 2, "appear_ms": 40, "vanish_frames": 2, "vanish_ms": 70, "tap_interval_ms": 40,
     "hole_interval_ms": 150, "press_ms": 10, "cooldown_ms": 100, "effect_wait_ms": 900, "effect_lead_ms": 300,
     "scene_change_ms": 60, "stale_frame_ms": 1000, "max_frame_gap_ms": 1500, "preview_fps": 15,
+    "class_life_ms": {NAMES[class_id]: int(LIFETIME * 1000) for class_id in (MOUSE, MOLE, DOG, BEAR, LION)},
 }

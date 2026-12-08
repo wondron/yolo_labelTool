@@ -2,15 +2,25 @@ export {
   getWhackStatus, getWhackDevices, connectWhack, disconnectWhack, startWhack, stopWhack, estopWhack,
   getWhackConfig, putWhackConfig, resetWhackConfig, getWhackHoles, putWhackHoles, resetWhackHoles,
   calibrateWhackHoles, saveWhackClip, getWhackStats, getWhackTrend, getWhackSessions, getWhackEvents, getWhackEvent,
+  getWhackFlows, putWhackFlows, runWhackFlow, cancelWhackFlow, operateWhack,
   whackPreviewUrl, whackKeyframeUrl, whackSocketUrl, type WhackEventsQuery, type WhackTrendQuery,
 } from './api'
+export {
+  TRIGGER_KINDS, STEP_KINDS, TRIGGER_KIND_LABELS, STEP_KIND_LABELS, FLOW_STATUS_LABELS, MAX_FLOWS, MAX_STEPS, MAX_NAME,
+  MAX_NOTE, CONFIDENCE_RANGE, HOLD_RANGE_MS, COOLDOWN_RANGE_MS, STEP_MS, toWhackFlow, toWhackFlows, toFlowRun,
+  toFlowLog, toFlowsBody, toOperateBody, newFlowId, blankStep, changeStepKind, blankFlow, secondsText, parseSeconds,
+  triggerSummary, stepSummary, flowProblem, flowHasPoints, flowFits, recordedSteps, flowRunText,
+  type WhackFlowTriggerKind, type WhackFlowStepKind, type WhackFlowOnTimeout, type WhackFlowRunStatus, type WhackPoint,
+  type WhackFlowTrigger, type WhackFlowStep, type WhackFlow, type WhackFlowRun, type WhackFlowLog,
+} from './flows'
 export {
   BOSS_SLOT, DEFAULT_REGIONS, CLASS_ROLES, OUTCOMES, EFFECT_ROLES, RESULTS, HOLE_STATES, KEYFRAME_MODES,
   EFFECT_FILTERS, KINDS, TREND_AXES, NUMBER_KEYS, FRACTION_KEYS, ROLE_LABELS, RESULT_LABELS, HOLE_STATE_LABELS,
   EFFECT_FILTER_LABELS, KIND_LABELS,
   KEYFRAME_MODE_LABELS, REASON_LABELS, resultOf, reasonLabel, regionHoles, slotLabel, percent, isWhackActive,
   isWhackTapping, deviceLabel, statusTitle,
-  isDeviceUsable, deviceEntryLabel, deviceStateLabel, clampTunable, holesForFrame,
+  isDeviceUsable, deviceEntryLabel, deviceStateLabel, clampTunable, holesForFrame, lifetimeText, parseLifetime,
+  MAX_LIFETIME_MS,
   toWhackStatus, toWhackDevices, toWhackConfig, toWhackConfigState, toConfigPatch, toWhackHoles,
   toWhackHolesState, toHolesBody, toWhackStats, toWhackTrend, toWhackSessions, toWhackEvent, toWhackEventDetail,
   toWhackEventsPage, toWhackKeptClip,

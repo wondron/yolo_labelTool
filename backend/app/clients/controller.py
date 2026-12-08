@@ -1,4 +1,5 @@
-"""What the whack-a-mole loop needs from a device: the newest frame (grab) and a tap.
+"""What the whack-a-mole loop needs from a device: the newest frame (grab) and a tap; flows also swipe and
+press the back key.
 
 A controller runs its own capture thread, which keeps only the newest frame: a reader never works
 through a backlog, it always sees the screen as it is now. Frames older than the newest are dropped
@@ -144,6 +145,16 @@ class Controller(ABC):
         Raises ControllerError when the device cannot be reached.
         """
 
+    def swipe(self, x1: float, y1: float, x2: float, y2: float, *, width: int, height: int, duration_s: float,
+              abort: threading.Event | None = None) -> TapTiming:
+        """Put a finger down at (x1, y1), move it to (x2, y2) in duration_s seconds, lift it (pixels of a frame of
+        size width × height). abort stops the move where it is and lifts the finger. Raises ControllerError."""
+        raise ControllerError("这个设备不支持滑动")
+
+    def back(self) -> None:
+        """Press and release the Android back key. Raises ControllerError."""
+        raise ControllerError("这个设备不支持返回键")
+
 
 class ImageSequenceController(Controller):
     """Plays images at a fixed rate, then stays on the last one (or loops); taps are only recorded.
@@ -163,6 +174,8 @@ class ImageSequenceController(Controller):
         self._lock = threading.Lock()
         self._alive = False
         self.taps: list[tuple[float, float, int, int, TapTiming]] = []
+        self.swipes: list[tuple[float, float, float, float, int, int, TapTiming]] = []
+        self.backs = 0
         self.played = 0
 
     def _image(self, index: int) -> np.ndarray | None:
@@ -223,3 +236,21 @@ class ImageSequenceController(Controller):
         with self._lock:
             self.taps.append((x, y, width, height, timing))
         return timing
+
+    def swipe(self, x1: float, y1: float, x2: float, y2: float, *, width: int, height: int, duration_s: float,
+              abort: threading.Event | None = None) -> TapTiming:
+        if not self._alive:
+            raise ControllerError("设备已断开")
+        t_down = time.perf_counter()
+        if duration_s > 0:
+            (abort or self._stop).wait(duration_s)
+        timing = TapTiming(t_down, time.perf_counter())
+        with self._lock:
+            self.swipes.append((x1, y1, x2, y2, width, height, timing))
+        return timing
+
+    def back(self) -> None:
+        if not self._alive:
+            raise ControllerError("设备已断开")
+        with self._lock:
+            self.backs += 1

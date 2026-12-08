@@ -82,7 +82,7 @@ class MoleOutcome(StrEnum):
     """库里的结果；「打掉」和「被抢」都是 killed，靠 effect_role 区分（kill_self / kill_other）。"""
 
     KILLED = "killed"  # 被打掉了：小怪出现「小怪打掉」或「小怪被抢」；大怪出现奖励（打掉），或被打倒后没等到奖励、白熊出现「白熊被抢」（被抢）
-    ESCAPED = "escaped"  # 超时：不见了或换成别的动物，也没有打掉的迹象
+    ESCAPED = "escaped"  # 超时：到了这一类的出场时长才不见（不知道出场时长时：不见了也没有打掉的迹象）
     UNCERTAIN = "uncertain"  # 判断不了，不计入统计；原因在 reason
 
 
@@ -95,7 +95,8 @@ class ClassRole(StrEnum):
     KILL_SELF = "kill_self"  # 小怪的击杀特效：自己打掉的（小怪打掉）
     KILL_OTHER = "kill_other"  # 小怪的击杀特效：被别人抢了（小怪被抢）
     BOSS_HIT = "boss_hit"  # 大怪被打倒（X打掉）：不再点，等奖励
-    BOSS_REWARD = "boss_reward"  # 大怪的奖励（X奖励）：自己打掉的；出现时屏幕点不了
+    BOSS_REWARD = "boss_reward"  # 大怪的奖励（X奖励）：自己打掉的；出现时屏幕点不了，也看不清下面的动物
     BOSS_STOLEN = "boss_stolen"  # 大怪被抢（白熊被抢）：有这一类的大怪只凭它判被抢
+    BONUS = "bonus"  # 随机奖励（钥匙奖励）：不归哪只动物；出现时屏幕点不了，也看不清下面的动物
     IGNORE = "ignore"  # 不参与
 

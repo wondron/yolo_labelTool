@@ -7,10 +7,14 @@
     estop()        emergency: the finger is lifted at once, the session ends and the device is let go
     disconnect()   everything stops
 
-Threads: the loop (newest frame → detect → track → pick a mole → order a tap), the tapper (one tap at a
-time, so a press never holds up detection), the preview (draws and encodes JPEG only while somebody
-watches), the recorder (keeps the last seconds of the screen for 保留数据, see app.services.whack.clip) and
-the store's writer. The tracker is only touched with the engine's lock held.
+    run_flow()     a flow (app.services.whack.flows) now, by hand; during a session flows also come by
+                   their triggers. No mole is tapped while one runs; cancel_flow() stops it
+    operate()      one tap, swipe or back key by hand, outside sessions (recording a flow on the page)
+
+Threads: the loop (newest frame → detect → track → pick a mole, or a flow that is due → order it), the
+tapper (one tap or one flow at a time, so a press never holds up detection), the preview (draws and encodes
+JPEG only while somebody watches), the recorder (keeps the last seconds of the screen for 保留数据, see
+app.services.whack.clip) and the store's writer. The tracker is only touched with the engine's lock held.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ import queue
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -39,14 +43,17 @@ from app.core.enums import ClassRole, MoleOutcome, WhackState
 from app.services.whack.calibrate import cluster_holes
 from app.services.whack.clip import ClipBuffer, ClipFrame
 from app.services.whack.config import DEFAULT_HOLES, ConfigFiles, Holes, WhackConfig
+from app.services.whack.flows import SURE_S, Flow, FlowStep, FlowWatcher, Sighting
 from app.services.whack.render import encode_jpeg, render
 from app.services.whack.scheduler import Scheduler
 from app.services.whack.store import SessionInfo, WhackStore
-from app.services.whack.tracker import Click, Settled, SlotView, Tracker, regions_of
+from app.services.whack.tracker import EFFECT_ROLES, TARGET_ROLES, Click, Settled, SlotView, Tracker, regions_of
 
 logger = logging.getLogger("whack")
 
 CALIBRATION_SECONDS = (5.0, 120.0)
+_MISFIT_REST_S = 30.0  # a flow due on a frame of another aspect is not tried again for this long
+_WAIT_POLL_S = 0.03  # wait_for looks at the newest frame this often
 
 
 class Detector(Protocol):
@@ -125,6 +132,24 @@ class PreviewBuffer:
             return self._viewers
 
 
+class _FlowFailed(Exception):
+    """A flow cannot go on; the message is for people."""
+
+
+@dataclass(eq=False, slots=True)
+class _FlowJob:
+    """A flow ordered to run, by its trigger (auto) or by hand (manual)."""
+
+    flow: Flow
+    trigger: str  # auto | manual
+    started_at: str
+    cancel: threading.Event = field(default_factory=threading.Event)
+    why: str | None = None  # why it was cancelled
+    t_start: float | None = None  # None: still waiting for the tap under way
+    step: int = 0  # the step under way, from 0
+    steps_done: int = 0
+
+
 @dataclass(eq=False, slots=True)
 class _Run:
     """One connection: its device, its model, its threads."""
@@ -137,9 +162,11 @@ class _Run:
     model_label: str
     classes: dict[int, int] = field(default_factory=dict)
     stop: threading.Event = field(default_factory=threading.Event)
-    orders: queue.Queue[Click] = field(default_factory=lambda: queue.Queue(maxsize=1))
+    # A tap ordered by the loop (one at a time: tap_busy), and a flow (one at a time: flow)
+    orders: queue.Queue[Click | _FlowJob] = field(default_factory=lambda: queue.Queue(maxsize=2))
     threads: list[threading.Thread] = field(default_factory=list)
     tap_busy: bool = False
+    flow: _FlowJob | None = None  # ordered or running; no mole is tapped meanwhile
     frames: int = 0
     fps: float = 0.0
     detect_ms: float = 0.0
@@ -154,7 +181,7 @@ class _Latest:
     frame: Frame
     detections: list[Detection]
     view: list[SlotView]
-    reward_showing: bool  # a boss's reward on the screen: no taps
+    reward_showing: bool  # a reward (a boss's, or a bonus such as the key) on the screen: no taps
 
 
 @dataclass(slots=True)
@@ -196,6 +223,7 @@ class WhackEngine:
         self._files = ConfigFiles(settings.data_dir)
         self.config: WhackConfig = self._files.load_config()
         self.holes: Holes = self._files.load_holes()
+        self.flows: list[Flow] = self._files.load_flows()
         self.store = WhackStore(settings.data_dir)
         self.preview = PreviewBuffer()
         # 保留数据: the last seconds of the screen, as JPEG of the quality the extracted frames have
@@ -219,6 +247,8 @@ class WhackEngine:
         self._taps_shown: deque[tuple[float, float, float]] = deque(maxlen=16)
         self._calibration: _Calibration | None = None
         self._names_cache: dict[int, str] | None = None
+        self._watcher = FlowWatcher()
+        self._flow_log: deque[dict[str, Any]] = deque(maxlen=20)
 
     # -- opening ------------------------------------------------------------------------------
 
@@ -298,6 +328,7 @@ class WhackEngine:
                 self._names_cache = names
                 self._abort.clear()
                 self._scheduler.reset()
+                self._watcher = FlowWatcher()
                 for target, name in ((self._loop, "whack-loop"), (self._tapper, "whack-tap"),
                                      (self._previewer, "whack-preview"), (self._recorder, "whack-clip")):
                     thread = threading.Thread(target=target, args=(run,), name=name, daemon=True)
@@ -324,6 +355,8 @@ class WhackEngine:
         with self._lock:
             run = self._run
             if run is not None:
+                if run.flow is not None:
+                    self._cancel_job(run.flow, "急停")
                 self._drop_order(run)
             self._end_session(time.perf_counter())
             if run is None:
@@ -348,6 +381,8 @@ class WhackEngine:
             calibration = self._calibration
             if calibration is not None and calibration.status in ("running", "computing"):
                 calibration.status, calibration.error = "failed", "设备断开了，标定没有完成"
+            if run.flow is not None:
+                self._cancel_job(run.flow, "设备断开了")
             run.stop.set()
             self._abort.set()
         if error:
@@ -392,23 +427,33 @@ class WhackEngine:
             self._session, self._ended, self._notice = _Session(session_id, t, _now()), None, None
             self._abort.clear()
             self._scheduler.reset()
+            self._watcher.reset()  # a trigger's condition counts from now
             run.tracker.begin_session(session_id)
         logger.info("whack session %d started", session_id)
 
     def stop(self) -> None:
-        """The tap under way is finished, no other one follows."""
+        """The tap under way is finished, no other one follows; a flow running is stopped too."""
         with self._lock:
-            if self._run is not None:
-                self._drop_order(self._run)
+            run = self._run
+            if run is not None:
+                if run.flow is not None:
+                    self._cancel_job(run.flow, "停止点击时取消了")
+                self._drop_order(run)
             self._end_session(time.perf_counter())
 
     def _drop_order(self, run: _Run) -> None:
-        try:
-            click = run.orders.get_nowait()
-        except queue.Empty:
-            return
-        click.ok, click.error = False, "停止时取消"
-        run.tap_busy = False
+        """Orders not taken up yet are dropped: a tap is not sent, a flow does not start."""
+        while True:
+            try:
+                order = run.orders.get_nowait()
+            except queue.Empty:
+                return
+            if isinstance(order, _FlowJob):
+                self._cancel_job(order, "停止时取消了")
+                self._flow_over(run, order, "cancelled", order.why)
+            else:
+                order.ok, order.error = False, "停止时取消"
+                run.tap_busy = False
 
     def _end_session(self, t: float) -> None:
         session = self._session
@@ -479,21 +524,28 @@ class WhackEngine:
             self._shutdown(run, error="打地鼠循环出错，请查看后端日志")
 
     def _step(self, run: _Run, frame: Frame, found: list[Detection], now: float) -> None:
-        order: Click | None = None
+        order: Click | _FlowJob | None = None
         with self._lock:
             if self._run is not run:
                 return
             run.frames += 1
             config = self.config
             run.holes_match = self.holes.aspect_matches(frame.width, frame.height)
-            if run.holes_match:
+            job = run.flow
+            away = job is not None and job.t_start is not None and job.flow.leaves_board  # off the board
+            if run.holes_match and not away:
                 for settled in run.tracker.update(t=frame.t, width=frame.width, height=frame.height,
                                                   detections=found, image=frame.image):
                     self._record(settled)
             self._gather(run, frame, found, now)
             self._latest = _Latest(frame, found, run.tracker.view(now), run.tracker.reward_showing)
             session = self._session
-            if (session is not None and run.holes_match and not run.tap_busy
+            due = self._due_flow(run, frame, found) if session is not None and job is None else None
+            if due is not None:
+                if not run.tap_busy:  # else the tap under way first, and no other one
+                    order = run.flow = _FlowJob(due, "auto", _now())
+                    logger.info("flow %r is due", due.name)
+            elif (session is not None and job is None and run.holes_match and not run.tap_busy
                     and (now - frame.t) * 1000 <= config.stale_frame_ms):
                 target = self._scheduler.pick(run.tracker.targets(), now, config)
                 if target is not None:
@@ -512,9 +564,14 @@ class WhackEngine:
     def _tapper(self, run: _Run) -> None:
         while not run.stop.is_set():
             try:
-                click = run.orders.get(timeout=0.25)
+                order = run.orders.get(timeout=0.25)
             except queue.Empty:
                 continue
+            if isinstance(order, _FlowJob):
+                if not self._play(run, order):
+                    return
+                continue
+            click = order
             error = None
             try:
                 timing = run.controller.tap(click.x, click.y, width=click.width, height=click.height,
@@ -534,6 +591,233 @@ class WhackEngine:
                 self._shutdown(run, error=f"点击失败：{error}")
                 return
 
+    # -- flows --------------------------------------------------------------------------------
+
+    def _due_flow(self, run: _Run, frame: Frame, found: list[Detection]) -> Flow | None:
+        """The flow whose trigger has held long enough, if it fits this frame (else it rests a while)."""
+        if not any(flow.automatic for flow in self.flows):
+            return None
+        sightings = [Sighting(run.names.get(d.class_id, str(d.class_id)), float(d.confidence),
+                              run.tracker.role(d.class_id) in TARGET_ROLES) for d in found]
+        due = self._watcher.due(self.flows, frame.t, sightings)
+        if due is None or due.aspect_matches(frame.width, frame.height):
+            return due
+        self._watcher.rest(due.id, frame.t + max(due.cooldown_ms / 1000, _MISFIT_REST_S))
+        self._log_flow(due, "auto", "failed", self._misfit(due, frame.width, frame.height), _now(), 0.0, 0)
+        return None
+
+    @staticmethod
+    def _misfit(flow: Flow, width: int, height: int) -> str:
+        return (f"流程是在 {flow.frame_width}×{flow.frame_height} 的画面上设置的，现在的画面是 {width}×{height}，"
+                "比例不同：请在现在的画面上重新选点")
+
+    @staticmethod
+    def _cancel_job(job: _FlowJob, why: str) -> None:
+        if not job.cancel.is_set():
+            job.why = why
+            job.cancel.set()
+
+    def _log_flow(self, flow: Flow, trigger: str, status: str, error: str | None, started_at: str,
+                  elapsed_s: float, steps_done: int) -> None:
+        self._flow_log.appendleft({
+            "flow_id": flow.id, "name": flow.name, "trigger": trigger, "status": status, "error": error,
+            "started_at": started_at, "elapsed_s": round(elapsed_s, 1), "steps_done": steps_done,
+            "steps": len(flow.steps),
+        })
+        log = logger.info if status == "done" else logger.warning
+        log("flow %r (%s) %s after %d of %d steps%s", flow.name, trigger, status, steps_done, len(flow.steps),
+            f": {error}" if error else "")
+
+    def _flow_over(self, run: _Run, job: _FlowJob, status: str, error: str | None) -> None:
+        """With the lock held. Every trigger starts over (the screen is another one), the flow rests."""
+        t = time.perf_counter()
+        if run.flow is job:
+            run.flow = None
+        self._watcher.reset()
+        self._watcher.rest(job.flow.id, t + job.flow.cooldown_ms / 1000)
+        self._log_flow(job.flow, job.trigger, status, error, job.started_at,
+                       t - job.t_start if job.t_start is not None else 0.0, job.steps_done)
+
+    def _play(self, run: _Run, job: _FlowJob) -> bool:
+        """A flow's steps one after the other, in the tap thread. False: the device failed (the connection
+        is shut down)."""
+        flow = job.flow
+        with self._lock:
+            latest = self._latest if self._run is run else None
+            problem = None
+            if job.cancel.is_set():
+                problem = "cancelled"
+            elif latest is None:
+                problem = "还没有收到设备画面"
+            elif not flow.aspect_matches(latest.frame.width, latest.frame.height):
+                problem = self._misfit(flow, latest.frame.width, latest.frame.height)
+            if problem is not None:
+                if problem == "cancelled":
+                    self._flow_over(run, job, "cancelled", job.why)
+                else:
+                    self._flow_over(run, job, "failed", problem)
+                return True
+            t = time.perf_counter()
+            job.t_start = t
+            if flow.leaves_board:  # the animals on the board are not seen again
+                for settled in run.tracker.leave(t):
+                    self._record(settled)
+            else:
+                run.tracker.hold(t)
+        status, error, device_error = "done", None, None
+        try:
+            for index, step in enumerate(flow.steps):
+                with self._lock:
+                    job.step = index
+                self._do(run, job, step, index)
+                if job.cancel.is_set():
+                    break
+                with self._lock:
+                    job.steps_done = index + 1
+        except _FlowFailed as exc:
+            status, error = "failed", str(exc)
+        except ControllerError as exc:
+            status, error, device_error = "failed", exc.detail, exc.detail
+        if status == "done" and job.cancel.is_set():
+            status, error = "cancelled", job.why
+        with self._lock:
+            if not flow.leaves_board:
+                run.tracker.release(time.perf_counter())
+            self._flow_over(run, job, status, error)
+        if device_error is not None:
+            self._shutdown(run, error=f"流程「{flow.name}」操作设备失败：{device_error}")
+            return False
+        return True
+
+    def _screen(self, run: _Run) -> tuple[int, int]:
+        """The size of the newest frame: touches are sent for it (the device drops those for another size)."""
+        with self._lock:
+            latest = self._latest if self._run is run else None
+        if latest is None:
+            raise _FlowFailed("没有设备画面了")
+        return latest.frame.width, latest.frame.height
+
+    def _do(self, run: _Run, job: _FlowJob, step: FlowStep, index: int) -> None:
+        if step.kind == "wait":
+            job.cancel.wait(step.ms / 1000)
+        elif step.kind == "wait_for":
+            self._wait_for(run, job, step, index)
+        elif step.kind == "back":
+            run.controller.back()
+        else:
+            self._touch(run, step, job.cancel)
+
+    def _touch(self, run: _Run, step: FlowStep, abort: threading.Event) -> None:
+        """A tap or a swipe of a flow, or done by hand."""
+        width, height = self._screen(run)
+        if step.kind == "tap":
+            press = step.ms / 1000 if step.ms > 0 else self.config.press_ms / 1000
+            timing = run.controller.tap(step.x * width, step.y * height, width=width, height=height, press_s=press,
+                                        abort=abort)
+            shown = [(step.x, step.y)]
+        else:
+            timing = run.controller.swipe(step.x * width, step.y * height, step.x2 * width, step.y2 * height,
+                                          width=width, height=height, duration_s=step.ms / 1000, abort=abort)
+            shown = [(step.x, step.y), (step.x2, step.y2)]
+        with self._lock:
+            for x, y in shown:
+                self._taps_shown.append((x, y, timing.t_down))
+
+    def _wait_for(self, run: _Run, job: _FlowJob, step: FlowStep, index: int) -> None:
+        """Until one of the step's classes shows (gone: none does) for SURE_S, at most step.ms."""
+        deadline = time.perf_counter() + step.ms / 1000
+        since: float | None = None
+        seq = -1
+        while not job.cancel.is_set():
+            with self._lock:
+                latest = self._latest if self._run is run else None
+                if latest is not None and latest.frame.seq != seq:
+                    seq = latest.frame.seq
+                    config = self.config
+                    seen = any(
+                        run.names.get(d.class_id) in step.classes and d.confidence >= (
+                            config.effect_confidence if run.tracker.role(d.class_id) in EFFECT_ROLES
+                            else config.confidence)
+                        for d in latest.detections)
+                    if seen != step.gone:
+                        since = latest.frame.t if since is None else since
+                        if latest.frame.t - since >= SURE_S:
+                            return
+                    else:
+                        since = None
+            if time.perf_counter() >= deadline:
+                if step.on_timeout == "stop":
+                    names = "、".join(step.classes)
+                    raise _FlowFailed(f"第 {index + 1} 步等了 {step.ms / 1000:g} 秒，{names}还没有"
+                                      f"{'消失' if step.gone else '出现'}")
+                return
+            job.cancel.wait(_WAIT_POLL_S)
+
+    def run_flow(self, flow_id: str) -> None:
+        """A flow now, by hand; it starts after the tap under way."""
+        with self._lock:
+            run = self._run
+            if run is None or self._state is not WhackState.CONNECTED:
+                raise errors.whack_not_connected("请先连接设备")
+            flow = next((entry for entry in self.flows if entry.id == flow_id), None)
+            if flow is None:
+                raise errors.whack_flow_not_found("没有这个流程，可能已经删掉了")
+            if run.flow is not None:
+                raise errors.whack_busy(f"流程「{run.flow.flow.name}」正在执行，请等它结束或先停止它")
+            calibration = self._calibration
+            if calibration is not None and calibration.status in ("running", "computing"):
+                raise errors.whack_busy("正在标定洞位，请等标定结束")
+            latest = self._latest
+            if latest is None:
+                raise errors.whack_not_connected("还没有收到设备画面，请稍候再试")
+            if not flow.aspect_matches(latest.frame.width, latest.frame.height):
+                raise errors.whack_flow_misfit(self._misfit(flow, latest.frame.width, latest.frame.height))
+            job = run.flow = _FlowJob(flow, "manual", _now())
+            run.orders.put_nowait(job)  # room for it: at most one tap waits
+        logger.info("flow %r ordered by hand", flow.name)
+
+    def cancel_flow(self) -> None:
+        """Stop the flow that runs (a press under way is cut short); nothing when none does."""
+        with self._lock:
+            run = self._run
+            if run is not None and run.flow is not None:
+                self._cancel_job(run.flow, "手动停止")
+
+    def set_flows(self, flows: Sequence[Flow]) -> None:
+        """A flow running goes on as it was."""
+        with self._lock:
+            self.flows = list(flows)
+            try:
+                self._files.save_flows(self.flows)
+            except OSError as exc:
+                raise errors.storage_error(exc) from exc
+
+    def operate(self, step: FlowStep) -> None:
+        """One tap, swipe or back key now, by hand: to record a flow on the page. Not while tapping or while a
+        flow runs, it would get in their way."""
+        if step.kind not in ("tap", "swipe", "back"):
+            raise errors.validation_error("只能手动点击、滑动或按返回键")
+        with self._lock:
+            run = self._run
+            if run is None or self._state is not WhackState.CONNECTED:
+                raise errors.whack_not_connected("请先连接设备")
+            if self._session is not None:
+                raise errors.whack_busy("点击进行中不能手动操作，请先停止")
+            if run.flow is not None:
+                raise errors.whack_busy(f"流程「{run.flow.flow.name}」正在执行，请等它结束")
+            if self._latest is None:
+                raise errors.whack_not_connected("还没有收到设备画面，请稍候再试")
+        try:
+            if step.kind == "back":
+                run.controller.back()
+            else:
+                self._touch(run, step, self._abort)
+        except _FlowFailed as exc:
+            raise errors.whack_not_connected(str(exc)) from exc
+        except ControllerError as exc:
+            self._shutdown(run, error=f"手动操作失败：{exc.detail}")
+            raise errors.whack_not_connected(f"手动操作失败：{exc.detail}") from exc
+
     def _previewer(self, run: _Run) -> None:
         drawn = -1
         while not run.stop.is_set():
@@ -544,12 +828,16 @@ class WhackEngine:
                 latest = self._latest if self._run is run else None
                 holes, taps, fps = self.holes, list(self._taps_shown), self.config.preview_fps
                 roles = {class_id: run.tracker.role(class_id) for class_id in run.names}
+                job = run.flow
+                flow_text = None if job is None else (
+                    f"流程「{job.flow.name}」第 {job.step + 1}/{len(job.flow.steps)} 步：不点地鼠"
+                    if job.t_start is not None else f"流程「{job.flow.name}」等着开始")
             if latest is not None and latest.frame.seq != drawn:
                 drawn = latest.frame.seq
                 try:
                     image = render(latest.frame.image, detections=latest.detections, names=run.names, roles=roles,
                                    holes=holes, slots=latest.view, taps=taps, now=time.perf_counter(),
-                                   reward_showing=latest.reward_showing)
+                                   reward_showing=latest.reward_showing, flow_text=flow_text)
                     self.preview.publish(encode_jpeg(image))
                 except Exception:  # noqa: BLE001 - a bad preview must not end the connection
                     logger.exception("whack preview failed")
@@ -602,6 +890,8 @@ class WhackEngine:
                 raise errors.whack_not_connected("请先连接设备")
             if self._session is not None:
                 raise errors.whack_busy("点击进行中不能标定洞位，请先停止")
+            if self._run.flow is not None:
+                raise errors.whack_busy("流程正在执行，请等它结束再标定")
             calibration = self._calibration
             if calibration is not None and calibration.status in ("running", "computing"):
                 raise errors.whack_busy("已经在标定了")
@@ -758,8 +1048,25 @@ class WhackEngine:
                     "frames": clip.frames, "seconds": round(clip.span + 1 / config.clip_fps, 1) if clip.frames else 0.0,
                     "bytes": clip.bytes, "keep_seconds": config.clip_seconds, "fps": config.clip_fps,
                 },
+                "flow": self._flow_json(run, now),
+                "flow_runs": list(self._flow_log),
                 "store_error": self.store.error,
             }
+
+    @staticmethod
+    def _flow_json(run: _Run | None, now: float) -> dict[str, Any] | None:
+        job = run.flow if run is not None else None
+        if job is None:
+            return None
+        flow = job.flow
+        step = flow.steps[min(job.step, len(flow.steps) - 1)]
+        return {
+            "flow_id": flow.id, "name": flow.name, "trigger": job.trigger,
+            "status": "running" if job.t_start is not None else "waiting", "leaves_board": flow.leaves_board,
+            "step": job.step, "steps": len(flow.steps), "step_kind": step.kind, "step_note": step.note or None,
+            "elapsed_s": round(now - job.t_start, 1) if job.t_start is not None else 0.0,
+            "cancelling": job.cancel.is_set(),
+        }
 
     @staticmethod
     def _session_json(session: _Session | None, now: float) -> dict[str, Any] | None:

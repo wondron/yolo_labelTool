@@ -106,8 +106,10 @@ def _ink(state: HoleState) -> tuple[int, int, int]:
 
 def render(image: np.ndarray, *, detections: Sequence[Detection], names: Mapping[int, str],
            roles: Mapping[int, ClassRole], holes: Holes | None, slots: Sequence[SlotView],
-           taps: Sequence[tuple[float, float, float]], now: float, reward_showing: bool = False) -> np.ndarray:
-    """A copy of image (BGR) with everything drawn. taps: (x, y as fractions, when) of recent taps."""
+           taps: Sequence[tuple[float, float, float]], now: float, reward_showing: bool = False,
+           flow_text: str | None = None) -> np.ndarray:
+    """A copy of image (BGR) with everything drawn. taps: (x, y as fractions, when) of recent taps; flow_text:
+    what the flow running is doing."""
     out = image.copy()
     height, width = out.shape[:2]
     if holes is not None and holes.aspect_matches(width, height):
@@ -151,8 +153,13 @@ def render(image: np.ndarray, *, detections: Sequence[Detection], names: Mapping
             name = f"{name} ×{boss.clicks}"
         label = _LABELS.get(f"{name} {found.confidence:.2f}", fill, ink)
         _paste(out, label, x1, y1 - label.shape[0])
+    top = 8
     if reward_showing:
-        _paste(out, _LABELS.get("大怪奖励：屏幕点不了，暂停点击", (0, 0, 200), (255, 255, 255)), 8, 8)
+        label = _LABELS.get("奖励出现中：屏幕点不了，暂停点击", (0, 0, 200), (255, 255, 255))
+        _paste(out, label, 8, top)
+        top += label.shape[0] + 4
+    if flow_text:
+        _paste(out, _LABELS.get(flow_text, (150, 70, 20), (255, 255, 255)), 8, top)
     for x, y, at in taps:
         if now - at <= _TAP_SHOWN_S:
             cv2.drawMarker(out, (int(x * width), int(y * height)), (255, 255, 255), cv2.MARKER_CROSS, 26, 3)

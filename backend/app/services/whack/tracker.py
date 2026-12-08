@@ -21,28 +21,48 @@ reward, also while it shows again for a moment. An animal that vanished waits in
 outcome, while its slot may already show the next one; a boss of the same type seen in its place before
 then is that boss back.
 
+Every animal of a type stays up the same time (its lifetime, class_life_ms) unless it is knocked out.
+
 Outcomes (killed by us and stolen are both killed, told apart by effect_role: kill_self / kill_other):
 
     small mole  killed    its kill effect first seen inside its last box, between effect_lead before it
                           was last seen and effect_wait after it vanished: 「小怪打掉」 ours, 「小怪被抢」
                           somebody else's
-                escaped   timed out: gone, or another animal in the hole, and no kill effect by then
+                escaped   timed out: gone, or another animal in the hole, when its lifetime was up (no
+                          earlier than life_tolerance before), and no kill effect by then. Of a type
+                          without a lifetime: gone without a kill effect
     boss        killed    knocked down and its reward (「X奖励」) came: ours. The reward shows big in the
                           middle of the screen wherever the boss stood, so it goes by type to the boss
                           waiting for it
                 stolen    knocked down, then no reward within reward_wait of the last sign of it (itself,
                           or its 「X打掉」 floating away), or another animal came up in its place first. A
                           boss with a stolen class of its own (「白熊被抢」) is stolen by that class only
-                escaped   timed out: gone without being knocked down, then another animal in its place, or
-                          reward_wait went by
+                escaped   timed out: gone without being knocked down when its lifetime was up, then
+                          another animal in its place, or reward_wait went by
 
-While a reward shows the screen takes no taps: nothing is tapped, and what is still followed then (and
-every small mole still waiting for its kill effect) is not counted. Uncertain, with a reason: frames
-missing (frame_gap), several holes emptied at once (scene_change), evidence between two animals
-(contested_effect), no clear type (type_unclear), killed without a tap of ours (no_clicks), a tap that
-failed (tap_failed), the tap limit reached (max_clicks), there before the session began (started_midway),
-still there when it ended (stopped), there while a reward blocked the screen (reward_block), a boss
-knocked down that got neither its reward nor its own stolen class (boss_unresolved).
+Covers. While a reward is on the screen (a boss's 「X奖励」, or a bonus such as 「钥匙奖励」) the screen takes
+no taps, and what it covers cannot be told from what is gone: nothing is tapped, and animals not seen
+meanwhile are not taken for gone. Once the screen shows again, one still there is the same animal (unless
+its lifetime is up since: then it is another one of its type), and one gone went somewhere in between: its
+lifetime says whether it timed out. One first seen just after came up somewhere under the cover, so it may
+be older than it looks: its lifetime is reckoned from the start of the cover (its floor). A scene change
+(several holes emptied at once) is a cover found afterwards: its animals may come back for as long as they
+could still be up, and what is first seen when the board shows again is reckoned from the change.
+
+Flows (app.services.whack.flows). One that does something else on the screen covers the board while it runs
+(hold, release), as a reward does. One that leaves the board (switching rooms) settles what is on it and what
+waits for its outcome (leave): what the next board shows when it is first seen has been up since nobody knows
+when (started_midway).
+
+Uncertain, with a reason: frames missing (frame_gap), several holes emptied at once and not back
+(scene_change), evidence between two animals (contested_effect), no clear type (type_unclear), killed
+without a tap of ours (no_clicks), a tap that failed (tap_failed), a tap of ours that fell on a reward and
+was followed by more (tap_blocked), the tap limit reached (max_clicks), there before the session began
+(started_midway; also on a board a flow came to), still there when it ended (stopped), gone before its
+lifetime was up without a kill effect (vanished_early), gone so while the screen was covered, where its kill
+effect may have been hidden too, or of a type without a lifetime (hidden), a boss knocked down that got
+neither its reward nor its own stolen class (boss_unresolved), on the board or waiting for its outcome when
+a flow left it (left). Older records also have reward_block: still there when a reward showed.
 
 Its type is the class seen in most of its frames. An animal replaced by another one without a gap (the
 hole changed animals) ends once the other one is steady: switch_frames frames over switch_ms.
@@ -70,24 +90,32 @@ CONTESTED_EFFECT = "contested_effect"
 TYPE_UNCLEAR = "type_unclear"
 NO_CLICKS = "no_clicks"
 TAP_FAILED = "tap_failed"
+TAP_BLOCKED = "tap_blocked"
 MAX_CLICKS = "max_clicks"
 STARTED_MIDWAY = "started_midway"
 STOPPED = "stopped"
-REWARD_BLOCK = "reward_block"
+VANISHED_EARLY = "vanished_early"
+HIDDEN = "hidden"
+REWARD_BLOCK = "reward_block"  # older records only: still there when a reward showed
 BOSS_UNRESOLVED = "boss_unresolved"
-REASONS = (FRAME_GAP, SCENE_CHANGE, CONTESTED_EFFECT, TYPE_UNCLEAR, NO_CLICKS, TAP_FAILED, MAX_CLICKS,
-           STARTED_MIDWAY, STOPPED, REWARD_BLOCK, BOSS_UNRESOLVED)
+LEFT = "left"  # a flow left the board (switched rooms) while it was there or waiting for its outcome
+REASONS = (FRAME_GAP, SCENE_CHANGE, CONTESTED_EFFECT, TYPE_UNCLEAR, NO_CLICKS, TAP_FAILED, TAP_BLOCKED, MAX_CLICKS,
+           STARTED_MIDWAY, STOPPED, VANISHED_EARLY, HIDDEN, REWARD_BLOCK, BOSS_UNRESOLVED, LEFT)
 
 KILL_ROLES = (ClassRole.KILL_SELF, ClassRole.KILL_OTHER)  # a small mole's kill effects
 BOSS_EFFECT_ROLES = (ClassRole.BOSS_HIT, ClassRole.BOSS_REWARD, ClassRole.BOSS_STOLEN)
-EFFECT_ROLES = KILL_ROLES + BOSS_EFFECT_ROLES
+EFFECT_ROLES = KILL_ROLES + BOSS_EFFECT_ROLES + (ClassRole.BONUS,)
 TARGET_ROLES = (ClassRole.MOLE, ClassRole.BOSS)
+COVER_ROLES = (ClassRole.BOSS_REWARD, ClassRole.BONUS)  # on the screen: it takes no taps and hides the board
 
 _EFFECT_TRACK_S = 0.5  # an effect not seen for this long is gone; seen again later, it is another one
 _EFFECT_STEP = (1.5, 3.0)  # an effect moves at most this many of its widths / heights a frame (it floats up)
 _CLEAR_WINNER = 0.7  # an effect is a mole's when it is this much nearer to it than to the next one
 _TAP_WAIT_S = 2.0  # an animal waits at most this long for a tap under way before it is settled
-_REWARD_GRACE_S = 0.3  # the screen takes taps again this long after a reward was last seen
+_REWARD_GRACE_S = 0.3  # the screen takes taps again, and shows the board, this long after a reward was last seen
+# A tap this long before a reward was first seen may already have fallen on it: the frame showing it came late
+_BLOCK_LEAD_S = 0.15
+_UNSEEN_KEEP_S = 180.0  # covers are remembered this long: longer than any animal stays up and waits
 # A 「X打掉」 knocks a boss down where it stands, at least this much of the boss's width: the small one
 # floating away afterwards is not another boss of the type knocked down
 _HIT_WIDTH = 0.4
@@ -165,8 +193,8 @@ class Click:
 
 @dataclass(slots=True)
 class Effect:
-    """One piece of evidence (a kill effect, or a boss's 「打掉」 / 「奖励」 / 「被抢」), followed over the
-    frames it is seen in."""
+    """One piece of evidence (a kill effect, a boss's 「打掉」 / 「奖励」 / 「被抢」, or a bonus), followed over
+    the frames it is seen in."""
 
     uid: int
     class_id: int
@@ -181,10 +209,22 @@ class Effect:
 
 
 @dataclass(slots=True)
+class _Unseen:
+    """A stretch of time the board could not be seen: a reward on it (blocking: the screen took no taps
+    either), a flow doing something else on the screen, or a scene change (found afterwards)."""
+
+    start: float
+    end: float
+    blocking: bool
+    scene: bool = False
+
+
+@dataclass(slots=True)
 class _Candidate:
     """Something seen in an empty slot, not yet long enough to be an animal."""
 
     t_first: float
+    t_floor: float  # the earliest it may have come up
     frames: int = 0
     votes: dict[int, int] = field(default_factory=dict)
 
@@ -195,6 +235,7 @@ class _Switch:
 
     class_id: int
     t_first: float
+    t_floor: float  # the earliest the other animal may have come up
     old_box: Box  # the animal as seen last before; restored when it was replaced indeed
     old_t: float
     old_image: np.ndarray | None
@@ -216,6 +257,7 @@ class Mole:
     t_last_seen: float
     image_appear: np.ndarray | None
     image_last: np.ndarray | None
+    t_floor: float  # the earliest it may have come up: t_appear, or earlier when the board was covered before
     boss: bool = False
     clicks: list[Click] = field(default_factory=list)
     misses: int = 0  # frames in a row it was not seen in
@@ -224,9 +266,12 @@ class Mole:
     t_ended: float | None = None  # when the vanish was decided
     settle_at: float = math.inf  # no outcome before this (a scene change may still show up)
     deadline: float = math.inf  # a small mole escaped when no kill effect came by then
+    held_until: float = -math.inf  # gone in a scene change: it may come back until then
     effect: Effect | None = None  # the kill effect of a small mole; the reward or stolen class of a boss
     taint: str | None = None  # the first reason it cannot be counted
     switch: _Switch | None = None
+    unseen_end: bool = False  # it went while the board could not be seen (between t_last_seen and t_vanish)
+    scene: bool = False  # it went in a scene change
     beaten: Effect | None = None  # a boss: the 「X打掉」 that knocked it down
     verdict: ClassRole | None = None  # a boss: KILL_SELF by its reward, KILL_OTHER by its stolen class
     t_sign: float = -math.inf  # a boss: when its 「X打掉」 was seen last, wherever it floated
@@ -328,6 +373,14 @@ class Tracker:
         self._last_t: float | None = None
         self._reward_until = -math.inf
         self._given: dict[int, float] = {}  # class of a reward or stolen class -> when one given away was seen last
+        self._unseen: list[_Unseen] = []  # covers and scene changes, oldest first
+        self._cover: _Unseen | None = None  # the reward on the screen now
+        self._hold: _Unseen | None = None  # a flow doing something else on the screen now
+        self._hold_until = -math.inf  # inf while the flow runs, then a moment after it ended
+        # What comes up now may have come up as early as _floor (the start of a cover or a scene change); this
+        # holds for what is first seen until _floor_until (inf: until something shows on the board again)
+        self._floor: float | None = None
+        self._floor_until = -math.inf
         self.frames = 0
         self.orphan_effects = 0  # effects nobody could be given (diagnostics)
         self._slots: dict[int, _Slot] = {}
@@ -353,6 +406,10 @@ class Tracker:
                 self._boss_of[class_id] = boss
                 if self._roles[class_id] is ClassRole.BOSS_STOLEN:
                     self._stolen_shown.add(boss)
+        # class id -> seconds it stays up; types without one are not listed
+        self._life = {class_id: config.life_ms(name) / 1000 for class_id, name in self._names.items()
+                      if config.life_ms(name) > 0}
+        self._life_tol_s = config.life_tolerance_ms / 1000
         self._appear_s = config.appear_ms / 1000
         self._vanish_s = config.vanish_ms / 1000
         self._switch_s = config.switch_ms / 1000
@@ -428,6 +485,43 @@ class Tracker:
         self._pending = []
         return out
 
+    # -- flows (app.services.whack.flows) -------------------------------------------------------
+
+    def hold(self, t: float) -> None:
+        """From t on a flow does something else on the screen (closes a window, say): what is not seen
+        meanwhile is not gone, and what is first seen after it may have come up under it."""
+        if self._hold is None:
+            self._hold = _Unseen(start=t, end=t, blocking=False)
+            self._unseen.append(self._hold)
+        self._hold_until = math.inf
+
+    def release(self, t: float) -> None:
+        """The flow is over: the board shows again a moment later."""
+        if self._hold is not None:
+            self._hold_until = t + _REWARD_GRACE_S
+
+    def leave(self, t: float) -> list[Settled]:
+        """The board is left (a flow switches rooms, say) and nothing on it is seen again. The animals on it and
+        those still waiting for their outcome are settled now: one with its sign of being knocked out as that,
+        the others as uncertain (left), a boss knocked down too (its reward will not show here). What the next
+        board shows when it is first seen was there before (started_midway); what comes up later is new."""
+        out: list[Settled] = []
+        for slot in self._slots.values():
+            if slot.mole is not None:
+                self._pending.append(slot.mole)
+            slot.mole, slot.candidate, slot.seen, slot.quiet_until = None, None, None, -math.inf
+        for mole in self._pending:
+            role = mole.verdict if mole.boss else (mole.effect.role if mole.effect is not None else None)
+            if role is None:
+                mole.mark(LEFT)
+            self._finish(mole, MoleOutcome.KILLED if role is not None else MoleOutcome.UNCERTAIN, t, out, role=role)
+        self._pending, self._effects, self._ends = [], [], []
+        self._given.clear()
+        self._cover = self._hold = None
+        self._reward_until = self._hold_until = -math.inf
+        self._floor, self._floor_until = -math.inf, math.inf  # not known, until the next board shows
+        return out
+
     # -- frames -------------------------------------------------------------------------------
 
     def update(self, *, t: float, width: int, height: int, detections: Sequence[Detection],
@@ -439,19 +533,16 @@ class Tracker:
         self.frames += 1
         seen_in, effects = self._assign(detections, width, height)
         self._follow_effects(effects, t, image)
-        if any(effect.role is ClassRole.BOSS_REWARD and effect.t_last == t for effect in self._effects):
-            self._reward_until = t + _REWARD_GRACE_S
+        covered = self._follow_cover(t, bool(seen_in))
         for slot in self._slots.values():
-            self._step(slot, seen_in.get(slot.index), t, image)
+            self._step(slot, seen_in.get(slot.index), t, image, covered)
         self._claim()
         self._claim_boss(t)
-        if self.reward_showing:
-            self._block()
         return self._settle(t)
 
     @property
     def reward_showing(self) -> bool:
-        """A boss's reward is on the screen (or was a moment ago): the screen takes no taps."""
+        """A reward (a boss's, or a bonus) is on the screen, or was a moment ago: the screen takes no taps."""
         return self._last_t is not None and self._last_t <= self._reward_until
 
     def _mark_all(self, reason: str) -> None:
@@ -519,19 +610,104 @@ class Tracker:
             return min(left, key=distance)
         return nearest
 
+    # -- covers -------------------------------------------------------------------------------
+
+    def _follow_cover(self, t: float, anything: bool) -> bool:
+        """Whether something covers the board in this frame: a reward (also a moment after it was last seen),
+        or a flow doing something else on the screen (also a moment after it ended). Keeps the stretches the
+        board could not be seen, and the floor of what comes up now."""
+        rewards = [effect for effect in self._effects if effect.role in COVER_ROLES and effect.t_last == t]
+        if rewards:
+            self._reward_until = t + _REWARD_GRACE_S
+        rewarded = t <= self._reward_until
+        if rewarded:
+            if self._cover is None:
+                self._cover = _Unseen(start=min((e.t_first for e in rewards), default=t), end=t, blocking=True)
+                self._unseen.append(self._cover)
+            self._cover.end = t
+            self._lower_floor(self._cover.start, t + self._appear_s)
+        else:
+            self._cover = None
+        held = self._hold is not None and t <= self._hold_until
+        if held:
+            assert self._hold is not None
+            self._hold.end = max(self._hold.end, t)
+            self._lower_floor(self._hold.start, t + self._appear_s)
+        else:
+            self._hold = None
+        if not rewarded and not held and self._floor is not None:
+            if self._floor_until == math.inf:  # after a scene change or a board left: until the board shows something
+                if anything:
+                    self._floor_until = t + self._appear_s
+            elif t > self._floor_until:
+                self._floor = None
+        self._unseen = [span for span in self._unseen if t - span.end <= _UNSEEN_KEEP_S]
+        return rewarded or held
+
+    def _lower_floor(self, start: float, until: float) -> None:
+        if self._floor is None:
+            self._floor, self._floor_until = start, until
+        else:
+            self._floor, self._floor_until = min(self._floor, start), max(self._floor_until, until)
+
+    def _floor_at(self, t: float) -> float:
+        """The earliest something first seen now may have come up."""
+        return t if self._floor is None else self._floor
+
+    def _unseen_between(self, t0: float, t1: float, *, covers_only: bool = False) -> bool:
+        """The board could not be seen at some time from t0 to t1 (covers_only: because something covered it,
+        a reward or a flow, not because of a scene change)."""
+        return any(span.start <= t1 and span.end >= t0 and not (covers_only and span.scene) for span in self._unseen)
+
+    def _life_of(self, mole: Mole) -> float | None:
+        """How long an animal of its type stays up (seconds); None: not known."""
+        class_id = mole.leading()[0]
+        return None if class_id is None else self._life.get(class_id)
+
+    def _overdue(self, mole: Mole, t: float) -> bool:
+        """Not seen while the board was covered, and its lifetime is up since: what shows in its slot now is
+        another animal."""
+        life = self._life_of(mole)
+        return (life is not None and t > mole.t_appear + life + self._life_tol_s
+                and self._unseen_between(mole.t_last_seen, t))
+
+    def _went_early(self, mole: Mole) -> bool | None:
+        """Gone before its lifetime could be up, so it did not time out; None: its type has no lifetime."""
+        life = self._life_of(mole)
+        if life is None or mole.t_vanish is None:
+            return None
+        return mole.t_vanish < mole.t_floor + life - self._life_tol_s
+
+    def _judge_gone(self, mole: Mole, t0: float, t1: float) -> None:
+        """Gone without a sign of being knocked out: it timed out, unless it went before its lifetime was up
+        (vanished_early), or while the screen was covered, where its kill effect may have been hidden as
+        well (hidden; also for a type without a lifetime). [t0, t1]: where its kill effect could have been."""
+        early = self._went_early(mole)
+        covered = mole.unseen_end or self._unseen_between(t0, t1)
+        if early or (early is None and covered):
+            mole.mark(HIDDEN if covered else VANISHED_EARLY)
+
     # -- one slot -----------------------------------------------------------------------------
 
-    def _step(self, slot: _Slot, seen: Seen | None, t: float, image: np.ndarray | None) -> None:
+    def _step(self, slot: _Slot, seen: Seen | None, t: float, image: np.ndarray | None, covered: bool) -> None:
         slot.seen = seen
         mole = slot.mole
+        floor: float | None = None
         if mole is not None:
             if seen is None:
-                self._miss(slot, mole, t)
-            else:
+                if covered:  # under the reward, not gone
+                    mole.misses, mole.t_first_miss = 0, None
+                else:
+                    self._miss(slot, mole, t)
+                return
+            if not self._overdue(mole, t):
                 self._observe(slot, mole, seen, t, image)
-            return
-        if seen is not None and slot.index < 0:
-            back = self._back(slot.index, seen.class_id)
+                return
+            # It went under the cover; this one came up after it was seen last
+            self._end(slot, mole, t, vanished_at=t)
+            floor = max(self._floor_at(t), mole.t_last_seen)
+        elif seen is not None:
+            back = self._back(slot.index, seen.class_id, t)
             if back is not None:
                 self._resume(slot, back, seen, t, image)
                 return
@@ -540,7 +716,7 @@ class Tracker:
             return
         candidate = slot.candidate
         if candidate is None:
-            candidate = slot.candidate = _Candidate(t_first=t)
+            candidate = slot.candidate = _Candidate(t_first=t, t_floor=self._floor_at(t) if floor is None else floor)
         candidate.frames += 1
         candidate.votes[seen.class_id] = candidate.votes.get(seen.class_id, 0) + 1
         if candidate.frames >= self.config.appear_frames and t - candidate.t_first >= self._appear_s:
@@ -548,20 +724,39 @@ class Tracker:
             slot.mole = Mole(
                 uid=self._uid, slot=slot.index, session_id=self.session_id, t_appear=candidate.t_first,
                 t_confirm=t, votes=dict(candidate.votes), frames=candidate.frames, box=seen.box,
-                t_last_seen=t, image_appear=image, image_last=image, boss=slot.index < 0,
+                t_last_seen=t, image_appear=image, image_last=image, t_floor=candidate.t_floor,
+                boss=slot.index < 0,
             )
+            if candidate.t_floor == -math.inf:  # on the board when we came to it: up since nobody knows when
+                slot.mole.mark(STARTED_MIDWAY)
             slot.candidate = None
 
-    def _back(self, slot: int, class_id: int) -> Mole | None:
-        """The boss of this type that left this place and is still waiting for its outcome."""
-        found = [mole for mole in self._pending
-                 if mole.boss and mole.slot == slot and mole.verdict is None and mole.leading()[0] == class_id]
+    def _back(self, slot: int, class_id: int, t: float) -> Mole | None:
+        """The animal of this type that left this slot and may be back: a boss still waiting for its outcome,
+        or a small mole that went while the board could not be seen. Not one whose lifetime is up."""
+        found = []
+        for mole in self._pending:
+            if mole.slot != slot or mole.leading()[0] != class_id:
+                continue
+            if mole.boss:
+                if mole.verdict is not None:
+                    continue
+            elif mole.effect is not None or not (mole.unseen_end or mole.scene):
+                continue
+            life = self._life_of(mole)
+            if life is not None and t > mole.t_appear + life + self._life_tol_s:
+                continue
+            found.append(mole)
         return max(found, key=lambda mole: mole.t_last_seen, default=None)
 
     def _resume(self, slot: _Slot, mole: Mole, seen: Seen, t: float, image: np.ndarray | None) -> None:
-        """A boss seen again in its place: it never left (a gap in the detections), or it shows for a
-        moment after it was knocked down. Same animal, same taps."""
+        """Back in its slot: a boss that never left (a gap in the detections) or shows for a moment after it
+        was knocked down; a small mole that was there all along while the board could not be seen. Same
+        animal, same taps."""
         self._pending.remove(mole)
+        if mole.scene and mole.taint == SCENE_CHANGE:
+            mole.taint = None  # it did not go: the screen did
+        mole.scene, mole.unseen_end, mole.held_until = False, False, -math.inf
         mole.t_vanish = mole.t_ended = None
         mole.settle_at = mole.deadline = math.inf
         slot.mole, slot.candidate, slot.quiet_until = mole, None, -math.inf
@@ -589,8 +784,9 @@ class Tracker:
                 self._merge_switch(mole)
                 switch = None
             if switch is None:
-                switch = mole.switch = _Switch(class_id=seen.class_id, t_first=t, old_box=mole.box,
-                                               old_t=mole.t_last_seen, old_image=mole.image_last)
+                switch = mole.switch = _Switch(class_id=seen.class_id, t_first=t,
+                                               t_floor=max(self._floor_at(t), mole.t_last_seen),
+                                               old_box=mole.box, old_t=mole.t_last_seen, old_image=mole.image_last)
             switch.frames += 1
         mole.frames += 1
         mole.box, mole.t_last_seen, mole.image_last = seen.box, t, image
@@ -620,7 +816,7 @@ class Tracker:
         new = Mole(
             uid=self._uid, slot=slot.index, session_id=self.session_id, t_appear=switch.t_first, t_confirm=t,
             votes={switch.class_id: switch.frames}, frames=switch.frames, box=seen.box, t_last_seen=t,
-            image_appear=image, image_last=image, boss=slot.index < 0,
+            image_appear=image, image_last=image, t_floor=switch.t_floor, boss=slot.index < 0,
         )
         new.clicks = [click for click in old.clicks if click.t_frame >= switch.t_first]
         old.clicks = [click for click in old.clicks if click.t_frame < switch.t_first]
@@ -633,24 +829,36 @@ class Tracker:
         slot.candidate = None
         mole.t_vanish = vanished_at if vanished_at is not None else t
         mole.t_ended = t
+        mole.unseen_end = self._unseen_between(mole.t_last_seen, mole.t_vanish)
         self._pending.append(mole)
         if mole.boss:  # a boss's end clears the screen by itself: not a scene change
             mole.settle_at = t
             return
         mole.settle_at = t + self._scene_s
         mole.deadline = mole.t_vanish + self._effect_wait_s
-        self._check_scene(mole)
+        # Several found gone together once a reward is off the board: not a scene change
+        if not self._unseen_between(mole.t_last_seen, mole.t_vanish, covers_only=True):
+            self._check_scene(mole, t)
 
-    def _check_scene(self, mole: Mole) -> None:
-        """scene_change_holes slots emptied within scene_change_ms: the screen changed, nobody knows why."""
+    def _check_scene(self, mole: Mole, t: float) -> None:
+        """scene_change_holes slots emptied within scene_change_ms: the screen changed, nobody knows why.
+        They may be back when it shows the board again, for as long as they could still be up."""
         window = self._scene_s
         assert mole.t_vanish is not None
         self._ends = [m for m in self._ends if m.t_vanish is not None and mole.t_vanish - m.t_vanish <= 2 * window]
         self._ends.append(mole)
         together = [m for m in self._ends if m.t_vanish is not None and abs(m.t_vanish - mole.t_vanish) <= window]
-        if len(together) >= self.config.scene_change_holes:
-            for other in together:
-                other.mark(SCENE_CHANGE)
+        if len(together) < self.config.scene_change_holes:
+            return
+        for other in together:
+            other.mark(SCENE_CHANGE)
+            other.scene = True
+            life = self._life_of(other)
+            if life is not None:
+                other.held_until = other.t_appear + life + self._life_tol_s
+        start = min(other.t_last_seen for other in together)
+        self._unseen.append(_Unseen(start=start, end=t, blocking=False, scene=True))
+        self._lower_floor(start, math.inf)
 
     # -- evidence -----------------------------------------------------------------------------
 
@@ -672,17 +880,21 @@ class Tracker:
             if best is None:
                 self._effect_uid += 1
                 best = Effect(uid=self._effect_uid, class_id=seen.class_id, role=role, t_first=t, t_last=t,
-                              first_box=seen.box, box=seen.box, image=image)
+                              first_box=seen.box, box=seen.box, image=image,
+                              owner=-1 if role is ClassRole.BONUS else None)  # a bonus is nobody's
                 self._effects.append(best)
             else:
                 best.t_last, best.box = t, seen.box
                 best.frames += 1
             taken.add(best.uid)
-        # An unclaimed effect is kept as long as an animal could still end and claim it
+        # An unclaimed effect is kept as long as an animal could still end and claim it; one covered by a
+        # reward ends only once the board shows again
         horizon = self._effect_lead_s + self._vanish_s + self._effect_wait_s + self._scene_s + 0.5
+        last_unseen = max((span.end for span in self._unseen), default=-math.inf)
         kept: list[Effect] = []
         for effect in self._effects:
-            if t - effect.t_last <= _EFFECT_TRACK_S or (effect.owner is None and t - effect.t_first <= horizon):
+            if t - effect.t_last <= _EFFECT_TRACK_S or (
+                    effect.owner is None and (t - effect.t_first <= horizon or t - last_unseen <= horizon)):
                 kept.append(effect)
             elif effect.owner is None:
                 self.orphan_effects += 1
@@ -802,17 +1014,6 @@ class Tracker:
             self._end(slot, boss, t, vanished_at=None)
             slot.quiet_until = t + self._cooldown_s
 
-    def _block(self) -> None:
-        """A reward on the screen: taps do not reach the game, so what is still followed now is not counted,
-        and neither is a small mole whose kill effect the reward may hide."""
-        for slot in self._slots.values():
-            mole = slot.mole
-            if mole is not None and mole.beaten is None and mole.verdict is None:
-                mole.mark(REWARD_BLOCK)
-        for mole in self._pending:
-            if not mole.boss and mole.effect is None:
-                mole.mark(REWARD_BLOCK)
-
     # -- outcomes -----------------------------------------------------------------------------
 
     def _settle(self, t: float) -> list[Settled]:
@@ -828,13 +1029,14 @@ class Tracker:
                     waiting.append(mole)
                 else:
                     self._finish(mole, decided[0], t, out, role=decided[1])
-            elif mole.effect is None and t < mole.deadline:
+            elif mole.effect is None and (t < mole.deadline or t < mole.held_until):
                 waiting.append(mole)
             elif mole.effect is not None:
                 self._finish(mole, MoleOutcome.KILLED, t, out, role=mole.effect.role)
             else:
                 if any(e.owner is None and e.role in KILL_ROLES and self._could_claim(mole, e) for e in self._effects):
                     mole.mark(CONTESTED_EFFECT)  # an effect that may be its own is still waiting for another
+                self._judge_gone(mole, mole.t_last_seen - self._effect_lead_s, mole.deadline)
                 self._finish(mole, MoleOutcome.ESCAPED, t, out)
         self._pending = waiting
         return out
@@ -845,7 +1047,10 @@ class Tracker:
             return MoleOutcome.KILLED, boss.verdict
         waited = t - max(boss.t_last_seen, boss.t_sign) >= self._reward_wait_s
         if boss.beaten is None:
-            return (MoleOutcome.ESCAPED, None) if waited or self._displaced(boss) else None
+            if not (waited or self._displaced(boss)):
+                return None
+            self._judge_gone(boss, boss.t_last_seen, boss.t_vanish if boss.t_vanish is not None else t)
+            return MoleOutcome.ESCAPED, None
         if boss.leading()[0] in self._stolen_shown:  # only its own stolen class says it was stolen
             if not waited:
                 return None
@@ -863,6 +1068,15 @@ class Tracker:
         others += [self._slots[slot].mole for slot in self._sharing[boss.slot]]
         return any(other is not None and other is not boss and other.t_appear > since for other in others)
 
+    def _tap_lost(self, mole: Mole) -> bool:
+        """A tap of it fell on a reward (the screen took no taps then), and more taps followed: how many it
+        took is off by that one. Its last tap may have knocked it out before the reward came."""
+        for click in mole.clicks[:-1]:
+            at = click.t_down if click.t_down is not None else click.t_sent
+            if any(span.blocking and span.start - _BLOCK_LEAD_S <= at <= span.end for span in self._unseen):
+                return True
+        return False
+
     def _finish(self, mole: Mole, outcome: MoleOutcome, t: float, out: list[Settled], *,
                 role: ClassRole | None = None) -> None:
         class_id, share = mole.leading()
@@ -876,6 +1090,8 @@ class Tracker:
                 reason = MAX_CLICKS
             elif outcome is MoleOutcome.KILLED and not mole.clicks:
                 reason = NO_CLICKS
+            elif outcome is MoleOutcome.KILLED and self._tap_lost(mole):
+                reason = TAP_BLOCKED
         final = MoleOutcome.UNCERTAIN if reason is not None else outcome
         slot = self._slots.get(mole.slot)
         if slot is not None:

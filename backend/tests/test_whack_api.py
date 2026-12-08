@@ -11,7 +11,15 @@ from app.core.config.settings import AutoLabelSettings, Settings
 from app.core import errors
 from app.services.whack.config import DEFAULT_HOLES
 from tests.support import AppCase, box
-from tests.whack_support import BEAR, DOG, FAST_CONFIG, MOLE, MOUSE, FakeGame, GameDetector, Spawn
+from tests.whack_support import BEAR, DOG, DRAGON, FAST_CONFIG, MOLE, MOUSE, FakeGame, GameDetector, Spawn
+
+DOOR = (0.9, 0.0, 1.0, 0.1)  # the game's way to another room
+ROOM_SWITCH = {
+    "id": "room", "name": "出现龙换房间",
+    "trigger": {"kind": "seen", "classes": ["龙"], "confidence": 0.5, "hold_ms": 100},
+    "steps": [{"kind": "tap", "x": 0.95, "y": 0.05, "note": "换房间"}, {"kind": "wait", "ms": 400}],
+    "cooldown_ms": 10000, "leaves_board": True, "frame_width": 1280, "frame_height": 592,
+}
 
 
 class WhackCase(AppCase):
@@ -55,12 +63,22 @@ class WhackCase(AppCase):
         response = self.client.put("/api/whack/config", json=FAST_CONFIG)
         self.assertEqual(response.status_code, 200, response.text)
 
+    def put_flows(self, flows: list[dict]) -> list[dict]:
+        response = self.client.put("/api/whack/flows", json={"flows": flows})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["flows"]
+
+    def events(self, session: int) -> list[dict]:
+        self.assertTrue(self.engine.store.flush())
+        events = self.client.get("/api/whack/events", params={"session_id": session}).json()["events"]
+        return sorted(events, key=lambda event: event["id"])
+
 
 class SessionCase(WhackCase):
     def test_a_game_counted(self) -> None:
         game = FakeGame(script=sorted([
             Spawn(0.2, 0, MOUSE, 3),
-            Spawn(0.3, 9, DOG, 999, lifetime=1.2),  # never knocked out: it goes back by itself
+            Spawn(0.3, 9, DOG, 999),  # never knocked out: it goes back by itself when its lifetime is up
             Spawn(0.4, 4, MOLE, 2),
             Spawn(1.6, 7, MOUSE, 3),
             Spawn(2.0, -3, BEAR, 4),  # a boss in the middle place (holes 2·5·6)
@@ -254,9 +272,14 @@ class SettingsCase(WhackCase):
         self.assertEqual(body["config"], body["defaults"])
         self.assertEqual(body["limits"]["confidence"], [0.01, 0.99])
         changed = self.client.put("/api/whack/config", json={"tap_interval_ms": 200, "confidence": 0.5,
-                                                              "class_roles": {"老鼠": "skip"}}).json()
+                                                              "class_roles": {"老鼠": "skip"},
+                                                              "class_life_ms": {"老鼠": 9000, "新怪": 7000}}).json()
         self.assertEqual((changed["config"]["tap_interval_ms"], changed["config"]["confidence"]), (200, 0.5))
         self.assertEqual(changed["config"]["class_roles"], {**body["defaults"]["class_roles"], "老鼠": "skip"})
+        self.assertEqual(changed["config"]["class_life_ms"],
+                         {**body["defaults"]["class_life_ms"], "老鼠": 9000, "新怪": 7000})
+        self.assertFails(self.client.put("/api/whack/config", json={"class_life_ms": {"老鼠": -1}}), 422,
+                         "VALIDATION_ERROR")
         self.assertFails(self.client.put("/api/whack/config", json={"confidence": 2}), 422, "VALIDATION_ERROR")
         self.assertFails(self.client.put("/api/whack/config", json={"speed": 2}), 422, "VALIDATION_ERROR")
         self.assertFails(self.client.put("/api/whack/config", json={"class_roles": {"老鼠": "eat"}}), 422,
@@ -270,11 +293,14 @@ class SettingsCase(WhackCase):
 
     def test_classes_with_their_roles(self) -> None:
         self.connect(FakeGame(script=[]))
-        classes = {item["name"]: item["role"] for item in self.client.get("/api/whack/config").json()["classes"]}
+        items = self.client.get("/api/whack/config").json()["classes"]
+        classes = {item["name"]: item["role"] for item in items}
+        lifetimes = {item["name"]: item["life_ms"] for item in items}
+        self.assertEqual((lifetimes["老鼠"], lifetimes["狮子"], lifetimes["小怪打掉"]), (10600, 51400, 0))
         self.assertEqual(classes, {"老鼠": "mole", "鼹鼠": "mole", "小狗": "mole", "白熊": "boss", "狮子": "boss",
                                    "龙": "skip", "小怪打掉": "kill_self", "小怪被抢": "kill_other",
                                    "狮子打掉": "boss_hit", "狮子奖励": "boss_reward", "白熊打掉": "boss_hit",
-                                   "白熊奖励": "boss_reward", "白熊被抢": "boss_stolen"})
+                                   "白熊奖励": "boss_reward", "白熊被抢": "boss_stolen", "钥匙奖励": "bonus"})
 
     def test_holes(self) -> None:
         holes = self.client.get("/api/whack/holes").json()
@@ -316,6 +342,160 @@ class SettingsCase(WhackCase):
         self.assertEqual(self.client.get("/api/whack/keyframes/1/..%2Fwhack.db").status_code, 404)
         self.assertFails(self.client.get("/api/whack/keyframes/1/whack.db"), 404, "KEYFRAME_NOT_FOUND")
         self.assertEqual(self.client.get("/api/whack/sessions").json()["sessions"], [])
+
+
+class FlowCase(WhackCase):
+    """Automatic flows: a class seen sends a fixed series of operations to the device."""
+
+    def test_flows_kept_and_checked(self) -> None:
+        self.assertEqual(self.client.get("/api/whack/flows").json()["flows"], [])
+        idle = {"id": "idle", "name": "没有动物就返回", "enabled": False, "trigger": {"kind": "absent", "hold_ms": 60000},
+                "steps": [{"kind": "back"}]}
+        flows = self.put_flows([ROOM_SWITCH, idle])
+        self.assertEqual([flow["id"] for flow in flows], ["room", "idle"])
+        self.assertEqual((flows[1]["enabled"], flows[1]["leaves_board"], flows[1]["cooldown_ms"], flows[1]["frame_width"]),
+                         (False, True, 10000, None))
+        self.assertEqual(flows[0]["steps"][1], {"kind": "wait", "x": 0.5, "y": 0.5, "x2": 0.5, "y2": 0.5, "ms": 400,
+                                                "classes": [], "gone": False, "on_timeout": "next", "note": ""})
+        for bad in ([ROOM_SWITCH, {**idle, "id": "room"}],  # the same id twice
+                    [{**idle, "trigger": {"kind": "seen", "classes": []}}],  # seen what?
+                    [{**idle, "steps": [{"kind": "tap", "x": 2, "y": 0}]}],
+                    [{**idle, "steps": []}], [{**idle, "speed": 2}]):
+            self.assertFails(self.client.put("/api/whack/flows", json={"flows": bad}), 422, "VALIDATION_ERROR")
+        body = self.assertFails(self.client.put("/api/whack/flows", json={"flows": [{**idle, "steps": [
+            {"kind": "wait_for", "classes": []}]}]}), 422, "VALIDATION_ERROR")
+        self.assertIn("第 1 步", body["detail"])
+        # kept across restarts of the backend
+        self.client.__exit__(None, None, None)
+        self.client = self.start()
+        self.assertEqual([flow["id"] for flow in self.client.get("/api/whack/flows").json()["flows"]], ["room", "idle"])
+
+    def test_a_dragon_sends_us_to_another_room(self) -> None:
+        game = FakeGame(script=[Spawn(0.6, 0, MOUSE, 999, lifetime=30), Spawn(1.4, -3, DRAGON, 999, lifetime=30)],
+                        door=DOOR, next_room=[Spawn(0.0, 3, MOUSE, 2), Spawn(1.0, 6, MOLE, 2)])
+        self.fast()
+        self.put_flows([ROOM_SWITCH])
+        self.connect(game)
+        session = self.client.post("/api/whack/start").json()["session"]["id"]
+        status = self.wait_for(lambda status: status["flow_runs"])
+        [run] = status["flow_runs"]
+        self.assertEqual((run["flow_id"], run["trigger"], run["status"], run["steps_done"], run["steps"], run["error"]),
+                         ("room", "auto", "done", 2, 2, None))
+        self.assertEqual(game.rooms, 1)
+        self.wait_for(lambda status: game.over and status["loop"]["pending"] == 0
+                      and all(slot["state"] in ("empty", "cooldown") for slot in status["slots"]), timeout=15)
+        self.assertEqual(len(self.client.post("/api/whack/stop").json()["flow_runs"]), 1)  # once: the dragon is gone
+        # the mouse of the first room: left behind; the next room's first was there already; then one seen coming up
+        self.assertEqual([(event["slot"], event["outcome"], event["reason"]) for event in self.events(session)],
+                         [(0, "uncertain", "left"), (3, "uncertain", "started_midway"), (6, "killed", None)])
+        self.assertEqual(sorted((kill.class_id, kill.taps) for kill in game.kills), [(MOUSE, 2), (MOLE, 2)])
+
+    def test_no_mole_is_tapped_while_a_flow_runs(self) -> None:
+        pause = {"id": "pause", "name": "关窗口", "trigger": {"kind": "seen", "classes": ["小狗"], "hold_ms": 0},
+                 "steps": [{"kind": "wait", "ms": 700}], "leaves_board": False, "cooldown_ms": 60000}
+        game = FakeGame(script=[Spawn(0.5, 0, MOUSE, 999, lifetime=30), Spawn(1.2, 9, DOG, 999, lifetime=30)])
+        self.fast()
+        self.put_flows([pause])
+        self.connect(game)
+        session = self.client.post("/api/whack/start").json()["session"]["id"]
+        running = self.wait_for(lambda status: status["flow"] is not None and status["flow"]["status"] == "running")
+        seen_at = time.perf_counter() - game._t0
+        self.assertEqual((running["flow"]["flow_id"], running["flow"]["trigger"], running["flow"]["leaves_board"]),
+                         ("pause", "auto", False))
+        time.sleep(0.45)  # still within the flow's 0.7 s
+        self.assertEqual([at for at in game.tapped_at if at >= seen_at], [])
+        done = self.wait_for(lambda status: status["flow"] is None)
+        self.assertEqual(done["flow_runs"][0]["status"], "done")
+        taps = len(game.taps)
+        self.wait_for(lambda status: len(game.taps) > taps + 3)  # tapping again, the same two
+        self.client.post("/api/whack/stop")
+        events = self.events(session)
+        self.assertEqual([(event["slot"], event["reason"]) for event in events], [(0, "stopped"), (9, "stopped")])
+        self.assertEqual(sum(event["clicks"] for event in events), len(game.taps))
+        for event in events:  # none was ordered during the flow, to be sent after it
+            taps = self.client.get(f"/api/whack/events/{event['id']}").json()["event"]["taps"]
+            sent = [tap["t_down"] - tap["t_frame"] for tap in taps if tap["t_down"] is not None]  # not: dropped at stop
+            self.assertLess(max(sent, default=0.0), 0.35)
+
+    def test_run_by_hand_and_stopped(self) -> None:
+        slow = {"id": "slow", "name": "慢流程", "trigger": {"kind": "manual"}, "leaves_board": False,
+                "steps": [{"kind": "tap", "x": 0.5, "y": 0.75}, {"kind": "wait", "ms": 5000}, {"kind": "back"}]}
+        self.put_flows([slow])
+        self.assertFails(self.client.post("/api/whack/flows/slow/run"), 409, "WHACK_NOT_CONNECTED")
+        game = FakeGame(script=[])
+        self.connect(game)  # no session: by hand, it runs without one
+        self.assertFails(self.client.post("/api/whack/flows/nope/run"), 404, "WHACK_FLOW_NOT_FOUND")
+        ordered = self.client.post("/api/whack/flows/slow/run")
+        self.assertEqual(ordered.status_code, 200, ordered.text)
+        self.assertEqual(ordered.json()["flow"]["flow_id"], "slow")
+        self.assertFails(self.client.post("/api/whack/flows/slow/run"), 409, "WHACK_BUSY")
+        self.assertFails(self.client.post("/api/whack/operate", json={"kind": "back"}), 409, "WHACK_BUSY")
+        self.wait_for(lambda status: status["flow"] is not None and status["flow"]["step"] == 1)
+        self.assertEqual(game.taps, [(0.5, 0.75)])
+        asked = time.monotonic()
+        self.client.post("/api/whack/flows/cancel")
+        status = self.wait_for(lambda status: status["flow"] is None)
+        self.assertLess(time.monotonic() - asked, 2.0)
+        [run] = status["flow_runs"]
+        self.assertEqual((run["status"], run["trigger"], run["steps_done"], run["error"]), ("cancelled", "manual", 1, "手动停止"))
+        self.assertEqual(game.backs, 0)
+        # stopping the session stops a flow too
+        self.client.post("/api/whack/start")
+        self.client.post("/api/whack/flows/slow/run")
+        self.wait_for(lambda status: status["flow"] is not None and status["flow"]["step"] == 1)
+        status = self.client.post("/api/whack/stop").json()
+        status = self.wait_for(lambda status: status["flow"] is None)
+        self.assertEqual((status["flow_runs"][0]["status"], status["flow_runs"][0]["error"]), ("cancelled", "停止点击时取消了"))
+
+    def test_waiting_for_a_class(self) -> None:
+        flows = [
+            {"id": "wait", "name": "等老鼠", "trigger": {"kind": "manual"}, "leaves_board": False, "steps": [
+                {"kind": "wait_for", "classes": ["老鼠"], "ms": 5000}, {"kind": "tap", "x": 0.5, "y": 0.75}]},
+            {"id": "never", "name": "等龙", "trigger": {"kind": "manual"}, "leaves_board": False, "steps": [
+                {"kind": "wait_for", "classes": ["龙"], "ms": 300, "on_timeout": "stop"}, {"kind": "back"}]},
+        ]
+        game = FakeGame(script=[Spawn(1.0, 0, MOUSE, 999, lifetime=30)])
+        self.put_flows(flows)
+        self.connect(game)
+        self.client.post("/api/whack/flows/wait/run")
+        status = self.wait_for(lambda status: status["flow_runs"])
+        self.assertEqual(status["flow_runs"][0]["status"], "done")
+        self.assertGreaterEqual(game.tapped_at[0], 1.0 + 0.2)  # once the mouse was there for sure
+        self.client.post("/api/whack/flows/never/run")
+        status = self.wait_for(lambda status: len(status["flow_runs"]) == 2)
+        run = status["flow_runs"][0]
+        self.assertEqual((run["flow_id"], run["status"], run["steps_done"]), ("never", "failed", 0))
+        self.assertIn("龙还没有出现", run["error"])
+        self.assertEqual(game.backs, 0)
+
+    def test_a_flow_set_up_on_another_screen_is_not_run(self) -> None:
+        square = {**ROOM_SWITCH, "frame_width": 1000, "frame_height": 1000,
+                  "trigger": {"kind": "seen", "classes": ["龙"], "hold_ms": 0}}
+        game = FakeGame(script=[Spawn(0.0, -3, DRAGON, 999, lifetime=30)], door=DOOR)
+        self.put_flows([square])
+        self.connect(game)
+        self.assertFails(self.client.post("/api/whack/flows/room/run"), 409, "WHACK_FLOW_MISFIT")
+        self.client.post("/api/whack/start")
+        status = self.wait_for(lambda status: status["flow_runs"])
+        self.assertEqual(status["flow_runs"][0]["status"], "failed")
+        self.assertIn("比例不同", status["flow_runs"][0]["error"])
+        time.sleep(0.3)
+        self.assertEqual((game.rooms, len(self.status()["flow_runs"])), (0, 1))  # resting, not tried every frame
+
+    def test_operating_by_hand(self) -> None:
+        self.assertFails(self.client.post("/api/whack/operate", json={"kind": "back"}), 409, "WHACK_NOT_CONNECTED")
+        game = FakeGame(script=[])
+        self.connect(game)
+        for body in ({"kind": "tap", "x": 0.25, "y": 0.5},
+                     {"kind": "swipe", "x": 0.5, "y": 0.75, "x2": 0.5, "y2": 0.25, "ms": 100}, {"kind": "back"}):
+            response = self.client.post("/api/whack/operate", json=body)
+            self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual((game.taps, game.swipes, game.backs), ([(0.25, 0.5)], [(0.5, 0.75, 0.5, 0.25)], 1))
+        self.assertFails(self.client.post("/api/whack/operate", json={"kind": "wait"}), 422, "VALIDATION_ERROR")
+        self.assertFails(self.client.post("/api/whack/operate", json={"kind": "swipe", "x": 0, "y": 0, "x2": 1, "y2": 1,
+                                                                      "ms": 10}), 422, "VALIDATION_ERROR")
+        self.client.post("/api/whack/start")
+        self.assertFails(self.client.post("/api/whack/operate", json={"kind": "back"}), 409, "WHACK_BUSY")
 
 
 class ClipCase(WhackCase):

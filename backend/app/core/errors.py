@@ -87,6 +87,8 @@ ERROR_CODES: dict[str, ErrorSpec] = {
     "WHACK_HOLES_MISSING": ErrorSpec(422),
     "WHACK_CALIBRATION_EMPTY": ErrorSpec(422),
     "WHACK_CLIP_EMPTY": ErrorSpec(422),
+    "WHACK_FLOW_NOT_FOUND": ErrorSpec(404),
+    "WHACK_FLOW_MISFIT": ErrorSpec(409),
     "KEYFRAME_NOT_FOUND": ErrorSpec(404),
 }
 
@@ -351,6 +353,15 @@ def whack_calibration_empty(detail: str) -> AppError:
 def whack_clip_empty(detail: str) -> AppError:
     """保留数据 with nothing in memory: never connected, or every frame was kept already."""
     return AppError("WHACK_CLIP_EMPTY", detail)
+
+
+def whack_flow_not_found(detail: str) -> AppError:
+    return AppError("WHACK_FLOW_NOT_FOUND", detail)
+
+
+def whack_flow_misfit(detail: str) -> AppError:
+    """A flow set up on a frame of another aspect: its points would land elsewhere."""
+    return AppError("WHACK_FLOW_MISFIT", detail)
 
 
 def keyframe_not_found(detail: str) -> AppError:

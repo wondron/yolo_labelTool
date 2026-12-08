@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackConfigWire, WhackStatusWire } from '../../shared/api'
 import {
-  clampTunable, holesForFrame, isWhackActive, isWhackTapping, reasonLabel, resultOf, slotLabel, statusTitle,
+  clampTunable, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, reasonLabel, resultOf,
+  slotLabel, statusTitle,
   toConfigPatch, toHolesBody, toWhackConfigState, toWhackEventDetail, toWhackHolesState, toWhackSessions,
   toWhackKeptClip, toWhackStats, toWhackStatus, toWhackTrend,
 } from './model'
@@ -43,6 +44,8 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
     ],
     calibration: null,
     clip: { frames: 98, seconds: 9.8, bytes: 5_200_000, keep_seconds: 10, fps: 10 },
+    flow: null,
+    flow_runs: [],
     store_error: null,
     ...patch,
   }
@@ -52,9 +55,11 @@ const CONFIG: WhackConfigWire = {
   confidence: 0.35, effect_confidence: 0.3, tap_interval_ms: 150, hole_interval_ms: 350, press_ms: 40,
   max_clicks_per_mole: 80, appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
   switch_ms: 800, cooldown_ms: 300, effect_wait_ms: 1500, effect_lead_ms: 600, effect_margin: 0.25,
-  reward_wait_ms: 3000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
+  reward_wait_ms: 3000, life_tolerance_ms: 1000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
   scene_change_ms: 400, keyframes: 'all', preview_fps: 12, clip_seconds: 10, clip_fps: 10,
-  class_roles: { 小怪打掉: 'kill_self', 小怪被抢: 'kill_other', 龙: 'skip', 狮子打掉: 'boss_hit', 狮子奖励: 'boss_reward' },
+  class_roles: { 小怪打掉: 'kill_self', 小怪被抢: 'kill_other', 龙: 'skip', 狮子打掉: 'boss_hit', 狮子奖励: 'boss_reward',
+    钥匙奖励: 'bonus' },
+  class_life_ms: { 老鼠: 10600, 狮子: 51400, 狼人: 0 },
 }
 
 describe('whack status', () => {
@@ -88,6 +93,8 @@ describe('whack status', () => {
   })
 
   it('rejects a body that is not the contract', () => {
+    expect(toWhackStatus({ ...status(), flow: { flow_id: 'x' } })).toBeNull()
+    expect(toWhackStatus({ ...status(), flow_runs: [{ flow_id: 'x' }] })).toBeNull()
     expect(toWhackStatus({ ...status(), state: 'running' })).toBeNull()
     expect(toWhackStatus({ ...status(), slots: [{ slot: 0, state: 'gone', clicks: 0 }] })).toBeNull()
     expect(toWhackStatus({ ...status(), session: { id: 1 } })).toBeNull()
@@ -132,7 +139,7 @@ describe('whack config', () => {
   const state = toWhackConfigState({
     ok: true, config: { ...CONFIG, tap_interval_ms: 200 }, defaults: CONFIG,
     limits: { tap_interval_ms: [30, 5000], confidence: [0.01, 0.99] },
-    classes: [{ id: 0, name: '老鼠', role: 'mole' }, { id: 15, name: '小怪打掉', role: 'kill_self' },
+    classes: [{ id: 0, name: '老鼠', role: 'mole', life_ms: 10600 }, { id: 15, name: '小怪打掉', role: 'kill_self' },
       { id: 19, name: '白熊被抢', role: 'boss_stolen' }],
   })!
 
@@ -143,8 +150,12 @@ describe('whack config', () => {
     expect(state.config.classRoles['龙']).toBe('skip')
     expect(state.config.classRoles['狮子奖励']).toBe('boss_reward')
     expect(state.config.rewardWaitMs).toBe(3000)
+    expect(state.config.lifeToleranceMs).toBe(1000)
+    expect(state.config.classRoles['钥匙奖励']).toBe('bonus')
+    expect(state.config.classLifeMs).toEqual({ 老鼠: 10600, 狮子: 51400, 狼人: 0 })
     expect(state.classes[1].role).toBe('kill_self')
     expect(state.classes[2].role).toBe('boss_stolen')
+    expect(state.classes.map(entry => entry.lifeMs)).toEqual([10600, 0, 0])
   })
 
   it('sends only what changed, in wire names', () => {
@@ -152,6 +163,9 @@ describe('whack config', () => {
       tap_interval_ms: 120, reward_wait_ms: 2500, class_roles: { 龙: 'mole' },
     })
     expect(toConfigPatch({ clipSeconds: 20, clipFps: 5 })).toEqual({ clip_seconds: 20, clip_fps: 5 })
+    expect(toConfigPatch({ lifeToleranceMs: 800, classLifeMs: { 老鼠: 11000 } })).toEqual({
+      life_tolerance_ms: 800, class_life_ms: { 老鼠: 11000 },
+    })
     expect(state.config.clipSeconds).toBe(10)
   })
 
@@ -159,6 +173,22 @@ describe('whack config', () => {
     expect(clampTunable('tapIntervalMs', 10, state)).toBe(30)
     expect(clampTunable('confidence', 0.456, state)).toBe(0.46)
     expect(clampTunable('tapIntervalMs', Number.NaN, state)).toBeNull()
+  })
+
+  it('reads and writes lifetimes in seconds', () => {
+    expect(lifetimeText(10600)).toBe('10.6')
+    expect(lifetimeText(0)).toBe('')
+    expect(parseLifetime(' 10.6 ')).toBe(10600)
+    expect(parseLifetime('')).toBe(0)
+    expect(parseLifetime('-1')).toBeNull()
+    expect(parseLifetime('abc')).toBeNull()
+    expect(parseLifetime('601')).toBeNull()
+  })
+
+  it('rejects a lifetime that is not a whole number of milliseconds', () => {
+    expect(toWhackConfigState({
+      ok: true, config: { ...CONFIG, class_life_ms: { 老鼠: -5 } }, defaults: CONFIG, limits: {}, classes: [],
+    })).toBeNull()
   })
 
   it('rejects an unknown role', () => {
