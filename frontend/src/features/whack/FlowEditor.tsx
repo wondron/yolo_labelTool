@@ -13,6 +13,7 @@ import { classColor } from '../../entities/label-class'
 import { errorMessage } from '../../shared/api'
 import { FlowCanvas, type CanvasMode } from './FlowCanvas'
 import { fraction, gestureStep, indexAfterRemoval, moveEntry, moveHandle, placeStep, type Handle } from './flowEdit'
+import { StreamImage } from './StreamImage'
 import type { ShowBanner } from './WhackPanel'
 
 /** A preview that failed to load is asked for again this much later. */
@@ -454,12 +455,10 @@ export function FlowEditor({ flow, update, isNew, classes, whack, stream, saving
                   <div className="wk-preview-placeholder">预览暂时连不上，马上重试…</div>
                 ) : (
                   <>
-                    <img
-                      key={`${stream}-${attempt}`}
+                    <StreamImage
                       className="wk-preview-img wk-flow-img"
                       src={whackPreviewUrl(`flow-${stream}-${attempt}`)}
                       alt="设备实时画面，上面画着流程的点击和滑动位置"
-                      draggable={false}
                       onError={() => setBroken(true)}
                     />
                     <FlowCanvas width={frame.width} height={frame.height} steps={flow.steps} selected={selected}

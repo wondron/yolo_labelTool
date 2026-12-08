@@ -9,6 +9,7 @@ import {
 import { errorMessage, isAbort } from '../../shared/api'
 import { FlowRunStrip } from './FlowsSection'
 import { HoleEditor } from './HoleEditor'
+import { StreamImage } from './StreamImage'
 import type { ShowBanner, WhackCommand } from './WhackPanel'
 
 const CALIBRATE_SECONDS = 20
@@ -196,8 +197,7 @@ export function LiveSection({
               {broken ? (
                 <div className="wk-preview-placeholder">预览暂时连不上，马上重试…</div>
               ) : (
-                <img
-                  key={`${stream}-${attempt}`}
+                <StreamImage
                   className="wk-preview-img"
                   src={whackPreviewUrl(`${stream}-${attempt}`)}
                   alt="设备实时画面：洞位、检测框和点击位置由后端画上"
