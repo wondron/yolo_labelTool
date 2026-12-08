@@ -33,7 +33,7 @@ const NAVIGATION = [
   { key: 'dataset' as const, name: '生成数据集', icon: PackageCheck, description: '划分训练集与验证集，用于 YOLO26' },
   { key: 'detect' as const, name: '检测展示', icon: Film, description: '上传测试视频，逐帧检测并生成带框成片' },
   { key: 'whack' as const, name: '打地鼠', icon: Hammer, description: '连接安卓设备，实时检测并按洞点击地鼠，记下每只打了几下' },
-  { key: 'whack-stats' as const, name: '打地鼠统计', icon: ChartColumn, description: '每类地鼠打掉要几下（众数、占比与样本数），以及随时间的变化' },
+  { key: 'whack-stats' as const, name: '打地鼠统计', icon: ChartColumn, description: '出现与结果、每类地鼠打掉要几下（众数、占比与样本数）、随时间的变化和每一只的记录' },
 ]
 
 /** Where a group of the navigation starts, and its name. */

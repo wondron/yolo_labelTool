@@ -95,11 +95,18 @@ export function Histogram({ bins, mode, size }: {
           </span>
         ))}
       </div>
-      {size === 'full' && (
+      {size === 'full' ? (
         <div className="ws-hist-axis" aria-hidden="true">
           {columns.map((column, index) => (
             <span key={column.from}>{index % every === 0 ? (column.from === column.to ? column.from : `${column.from}–${column.to}`) : ''}</span>
           ))}
+        </div>
+      ) : (
+        // The range at the two ends: fewest and most taps
+        <div className="ws-hist-ends" aria-hidden="true">
+          {columns.length > 1 ? (
+            <><span>{columns[0].from}</span><span>{columns[columns.length - 1].to} 下</span></>
+          ) : <span>{columns[0].from} 下</span>}
         </div>
       )}
       {tip && <TipBox tip={tip} total={total} />}

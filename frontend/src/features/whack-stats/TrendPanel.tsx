@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ChartLine as ChartIcon, LoaderCircle, Sheet, X } from 'lucide-react'
+import { ChartLine as ChartIcon, List, LoaderCircle, Sheet, X } from 'lucide-react'
 import {
   KIND_LABELS, KINDS, TREND_AXES, getWhackTrend, type WhackEffectFilter, type WhackTrend, type WhackTrendSeries,
 } from '../../entities/whack'
@@ -7,9 +7,8 @@ import { errorMessage, isAbort } from '../../shared/api'
 import { TrendChart, type ChartLine } from './TrendChart'
 import {
   AXIS_LABELS, BUCKET_CHOICES, GROUP_LABELS, KIND_COLORS, METRIC_LABELS, METRIC_NOTES, TREND_GROUPS, TREND_METRICS,
-  bucketLabel, cellDetail, columnsOf, formatValue, loadTrendView, metricBand, metricValue, saveTrendView,
-  seriesSummary, spansOf, withUnit, type TrendColumn, type TrendMetric, type TrendSpan, type TrendView,
-  type TrendWindow,
+  bucketLabel, cellDetail, columnsOf, formatValue, metricBand, metricValue, seriesSummary, spansOf, withUnit,
+  type TrendColumn, type TrendMetric, type TrendSpan, type TrendView, type TrendWindow,
 } from './trend'
 
 /** A series drawn as a line, with the cells its readouts are made of. */
@@ -102,7 +101,7 @@ function KindChart({ trend, columns, spans, metric, hover, onHover, picked, onPi
         <TrendChart columns={columns} spans={spans} lines={rows.map(row => row.line)} share={metric === 'kill_rate'}
           integer={metric === 'kill_taps'} format={value => formatValue(metric, value)} height={270} hover={hover}
           onHover={onHover} picked={picked} onPick={onPick} endLabels
-          label={`${METRIC_LABELS[metric]}：小怪和大怪随时间的变化。用左右方向键逐段查看${onPick ? '，回车列出这一段的每一只' : ''}`}
+          label={`${METRIC_LABELS[metric]}：小怪和大怪随时间的变化。用左右方向键逐段查看${onPick ? '，回车选中这一段' : ''}`}
           tooltip={index => <Readout trend={trend} column={columns[index]} index={index} rows={rows} metric={metric} />}
           describe={index => `${columns[index].title}：${rows.map(({ line }) => {
             const value = line.values[index]
@@ -150,7 +149,7 @@ function ClassGrid({ trend, columns, metric, hover, onHover, picked, onPick, sel
             return (
               <div key={series.key} className={`ws-multiple${mine ? ' ws-multiple-selected' : ''}`}>
                 <button type="button" className="ws-multiple-head" aria-pressed={mine}
-                  title={mine ? '取消选中' : '选中这一类：上面的表格、下面的分布和每一只都看它'}
+                  title={mine ? '取消选中' : '选中这一类：「每类要打几下」里展开它，「每一只」只列它'}
                   onClick={() => onSelect(mine ? null : name)}>
                   <span className="ws-multiple-name">
                     <i className="ws-key" style={{ background: line.color }} />{name}
@@ -228,38 +227,55 @@ function TrendTable({ trend, columns, rows, metric }: {
   )
 }
 
+/** A row of buttons with its name in front. */
+function Choice<T extends string>({ id, label, options, labels, value, onChange }: {
+  id: string
+  label: string
+  options: readonly T[]
+  labels: Record<T, string>
+  value: T
+  onChange: (value: T) => void
+}) {
+  return (
+    <div className="ws-control">
+      <span className="ws-control-label" id={id}>{label}</span>
+      <div className="segmented ws-seg" role="group" aria-labelledby={id}>
+        {options.map(option => (
+          <button key={option} type="button" className={value === option ? 'selected' : undefined}
+            aria-pressed={value === option} onClick={() => onChange(option)}>{labels[option]}</button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 /**
  * How the numbers change over time, for the same range as the rest of the page: 小怪 against 大怪 on one
  * chart, or one small chart per type; along the sessions one after the other, or by the hour of the day.
- * Picking a piece of the timeline lists its moles below.
+ * A piece of the timeline can be picked, and its moles listed on the 每一只 tab.
  */
-export function TrendPanel({ sessionId, effect, tick, selected, onSelect, picked, onPick, onError }: {
+export function TrendPanel({ sessionId, effect, tick, view, onView, selected, onSelect, picked, onPick, onShowEvents, onError }: {
   sessionId: number | null
   effect: WhackEffectFilter
   /** Changes whenever the page reads everything anew. */
   tick: number
+  view: TrendView
+  onView: (patch: Partial<TrendView>) => void
   /** The type picked in the table. */
   selected: string | null
   onSelect: (className: string | null) => void
-  /** The piece of time the list below shows. */
+  /** The piece of time the 每一只 tab lists. */
   picked: TrendWindow | null
   /** className: the type whose chart the piece was picked on. */
   onPick: (window: TrendWindow | null, className?: string) => void
+  /** Lists the moles of the piece picked. */
+  onShowEvents: () => void
   onError: (message: string) => void
 }) {
-  const [view, setView] = useState<TrendView>(loadTrendView)
   const [trend, setTrend] = useState<WhackTrend | null>(null)
   const [loading, setLoading] = useState(false)
   const [hover, setHover] = useState<number | null>(null)
   const [table, setTable] = useState(false)
-
-  const change = (patch: Partial<TrendView>) => {
-    setView(current => {
-      const next = { ...current, ...patch }
-      saveTrendView(next)
-      return next
-    })
-  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -306,28 +322,16 @@ export function TrendPanel({ sessionId, effect, tick, selected, onSelect, picked
       </div>
 
       <div className="ws-trend-controls">
-        <div className="segmented ws-seg" role="group" aria-label="看什么">
-          {TREND_METRICS.map(metric => (
-            <button key={metric} type="button" className={view.metric === metric ? 'selected' : undefined}
-              aria-pressed={view.metric === metric} onClick={() => change({ metric })}>{METRIC_LABELS[metric]}</button>
-          ))}
-        </div>
-        <div className="segmented ws-seg" role="group" aria-label="怎么分">
-          {TREND_GROUPS.map(group => (
-            <button key={group} type="button" className={view.group === group ? 'selected' : undefined}
-              aria-pressed={view.group === group} onClick={() => change({ group })}>{GROUP_LABELS[group]}</button>
-          ))}
-        </div>
-        <div className="segmented ws-seg" role="group" aria-label="时间怎么排">
-          {TREND_AXES.map(axis => (
-            <button key={axis} type="button" className={view.axis === axis ? 'selected' : undefined}
-              aria-pressed={view.axis === axis} onClick={() => change({ axis })}>{AXIS_LABELS[axis]}</button>
-          ))}
-        </div>
+        <Choice id="ws-trend-metric" label="看" options={TREND_METRICS} labels={METRIC_LABELS} value={view.metric}
+          onChange={metric => onView({ metric })} />
+        <Choice id="ws-trend-group" label="分成" options={TREND_GROUPS} labels={GROUP_LABELS} value={view.group}
+          onChange={group => onView({ group })} />
+        <Choice id="ws-trend-axis" label="时间" options={TREND_AXES} labels={AXIS_LABELS} value={view.axis}
+          onChange={axis => onView({ axis })} />
         {view.axis === 'timeline' && (
           <label className="ws-select">每段
             <select value={view.bucket === null ? 'auto' : String(view.bucket)}
-              onChange={event => change({ bucket: event.target.value === 'auto' ? null : Number(event.target.value) })}>
+              onChange={event => onView({ bucket: event.target.value === 'auto' ? null : Number(event.target.value) })}>
               {BUCKET_CHOICES.map(choice => (
                 <option key={String(choice)} value={choice === null ? 'auto' : String(choice)}>
                   {choice === null && trend?.axis === 'timeline' && trend.bucketS !== null
@@ -356,15 +360,20 @@ export function TrendPanel({ sessionId, effect, tick, selected, onSelect, picked
       </div>
 
       {trend && trend.buckets.length > 0 && !table && (
-        <p className="ws-trend-hint">
-          {picked ? (
-            <>
-              <span>已选 {picked.label}：下面「每一只」只列这一段里出现的（列表的时间是判定的时刻，可能稍晚于这一段）。</span>
-              <button type="button" className="mg-text-button" onClick={() => onPick(null)}><X size={13} />不选这一段</button>
-            </>
-          ) : timeline ? '点图上的一段，下面「每一只」只列这一段里出现的；在某个类型的图上点，同时选中这一类。'
-            : '按一天中的时段把所有记录合在一起；要看某一段里的每一只，换成「按时间先后」。'}
-        </p>
+        picked ? (
+          <div className="ws-trend-picked">
+            <span>已选 <strong>{picked.label}</strong></span>
+            <button type="button" className="mg-btn mg-small mg-secondary" onClick={onShowEvents}>
+              <List size={14} />看这一段的每一只
+            </button>
+            <button type="button" className="mg-text-button" onClick={() => onPick(null)}><X size={13} />不选这一段</button>
+          </div>
+        ) : (
+          <p className="ws-trend-hint">
+            {timeline ? '点图上的一段可以选中它，再去看这一段里出现的每一只；在某个类型的小图上点，同时选中这一类。'
+              : '按一天中的时段把所有记录合在一起；要看某一段里的每一只，换成「按时间先后」。'}
+          </p>
+        )
       )}
     </section>
   )

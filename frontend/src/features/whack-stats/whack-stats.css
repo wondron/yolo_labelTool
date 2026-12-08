@@ -1,50 +1,138 @@
 .ws-page { display: flex; flex-direction: column; gap: 14px; }
-.ws-toolbar { margin-bottom: 0; }
+.ws-toolbar { margin-bottom: 0; gap: 10px 18px; }
 .ws-select { display: inline-flex; align-items: center; gap: 8px; color: #5f6d80; font-size: 13px; }
 .ws-select select {
-  height: 34px; max-width: min(460px, 70vw); padding: 0 8px; border: 1px solid #d7e0ee; border-radius: 8px;
+  height: 32px; max-width: min(420px, 70vw); padding: 0 8px; border: 1px solid #d7e0ee; border-radius: 8px;
   background: #fff; color: #223046; font-size: 13px; font-weight: 600; text-overflow: ellipsis;
 }
-.ws-effect { width: auto; }
-.ws-effect button { padding: 5px 12px; min-height: 28px; font-size: 13px; }
-.ws-outcome { width: auto; }
-.ws-outcome button { padding: 3px 10px; min-height: 26px; font-size: 12.5px; }
+/* A row of buttons with its name in front */
+.ws-control { display: inline-flex; align-items: center; gap: 8px; }
+.ws-control-label { color: #5f6d80; font-size: 13px; white-space: nowrap; }
+.ws-seg { width: auto; }
+.ws-seg button { padding: 4px 11px; min-height: 28px; font-size: 13px; }
 
-.ws-body { display: flex; flex-direction: column; gap: 14px; transition: opacity .15s; }
 /* Reading again keeps what was shown, a little faded: no flash, no jump */
+.ws-fade-wrap { transition: opacity .15s; }
 .ws-refreshing { opacity: .6; }
-.ws-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 0; }
 .ws-panel-body { padding: 14px 18px 16px; }
 .ws-subtitle { margin-top: 3px; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
 .ws-muted { color: var(--muted); font-size: 13px; line-height: 1.7; }
 .ws-note { color: #8a5f2c; font-size: 12.5px; line-height: 1.7; border-top: 1px solid #edf0f5; }
 .ws-nowrap { white-space: nowrap; }
 .ws-subhead { margin: 18px 0 8px; color: #223046; font-size: 14px; font-weight: 700; }
-
-.ws-table th[scope='row'] { background: transparent; border-bottom: 1px solid #edf0f5; color: #223046; font-weight: 600; white-space: nowrap; }
-.ws-table td, .ws-table th { vertical-align: middle; }
-.ws-mode { color: #161a1d; font-weight: 700; }
-.ws-few, .ws-effects { display: block; color: var(--muted); font-size: 11.5px; font-weight: 400; white-space: nowrap; }
-.ws-few { color: #8a5f2c; }
-.ws-row { cursor: pointer; }
-.ws-row:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
-.ws-row-selected, .ws-row-selected:hover { background: #eef4ff; }
-.ws-result-killed { color: #2f7d4a; font-weight: 600; }
-.ws-result-stolen { color: #c2410c; font-weight: 600; }
-.ws-result-escaped { color: #5f6d80; }
-.ws-result-uncertain { color: #8a5f2c; }
 .ws-more { display: flex; justify-content: center; padding: 10px 0 14px; }
 
-.ws-split { display: grid; grid-template-columns: minmax(0, 1fr) 280px; align-items: start; gap: 14px; }
-.ws-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.ws-reasons ul { margin: 12px 0 0; padding: 0; list-style: none; }
-.ws-reasons li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid #f1f4f8; color: #334155; font-size: 13px; }
-.ws-reasons strong { color: #161a1d; font-variant-numeric: tabular-nums; }
+/* --- The range in two figures --- */
+.ws-overview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(200px, 280px); gap: 14px; }
+.ws-ov { display: flex; flex-direction: column; gap: 12px; padding: 14px 18px 16px; }
+.ws-ov-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.ws-ov-label { color: var(--muted); font-size: 13px; }
+.ws-ov-figure { display: inline-flex; align-items: baseline; gap: 4px; color: #475569; font-size: 13px; }
+/* Proportional figures: tabular digits look loose this big */
+.ws-ov-figure strong { color: var(--text); font-size: 26px; font-weight: 650; line-height: 1.1; }
+.ws-ov-note { margin-left: auto; color: var(--muted); font-size: 12.5px; }
+.ws-ov-facts { display: grid; gap: 6px; margin: 0; }
+.ws-ov-facts div { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid #f1f4f8; font-size: 13px; }
+.ws-ov-facts div:last-child { border-bottom: 0; }
+.ws-ov-facts dt { color: var(--muted); }
+.ws-ov-facts dd { margin: 0; color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* --- What became of them: one whole split by result; 2px surface gaps, no outlines --- */
+.ws-obar { display: flex; gap: 2px; width: 100%; }
+.ws-obar:empty { background: #eef1f5; border-radius: 4px; }
+.ws-obar-part { display: flex; flex: none; align-items: center; min-width: 2px; height: 100%; }
+.ws-obar-hover { filter: brightness(1.08); }
+.ws-obar-thin { height: 8px; }
+.ws-obar-thin .ws-obar-part:first-of-type { border-radius: 4px 0 0 4px; }
+.ws-obar-thin .ws-obar-part:last-of-type { border-radius: 0 4px 4px 0; }
+.ws-obar-thin .ws-obar-part:only-of-type { border-radius: 4px; }
+.ws-obar-tall { height: 28px; }
+.ws-obar-tall .ws-obar-part { border-radius: 4px; }
+.ws-obar-text { padding-left: 7px; font-size: 12px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ws-olegend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; padding: 0; list-style: none; color: #475569; font-size: 12.5px; }
+.ws-olegend li { display: inline-flex; align-items: center; gap: 6px; }
+.ws-olegend strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.ws-olegend small { color: var(--muted); font-size: 11.5px; }
+/* Legends mirror the mark: a small block for the bar's parts */
+.ws-swatch {
+  display: inline-block; flex-shrink: 0; width: 10px; height: 10px; border-radius: 3px;
+  box-shadow: inset 0 0 0 1px rgba(22, 26, 29, .06);
+}
+
+/* --- Tabs --- */
+.ws-tabs { display: flex; gap: 2px; margin-bottom: -4px; border-bottom: 1px solid #dfe5ee; }
+.ws-tab { position: relative; padding: 8px 14px 9px; border-radius: 8px 8px 0 0; color: #5f6d80; font-size: 14px; font-weight: 600; }
+.ws-tab:hover { color: #223046; background: var(--hover); }
+.ws-tab[aria-selected='true'] { color: var(--primary); }
+.ws-tab[aria-selected='true']::after {
+  content: ''; position: absolute; right: 10px; bottom: -1px; left: 10px; height: 2px; border-radius: 2px;
+  background: var(--primary);
+}
+.ws-tab:focus-visible { outline-offset: -2px; }
+.ws-tabpanel { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
+/* --- Per type --- */
+.ws-table th[scope='row'] { background: transparent; border-bottom: 1px solid #edf0f5; color: #223046; font-weight: 600; white-space: nowrap; }
+.ws-table td, .ws-table th { vertical-align: middle; }
+/* A row's figures stay on one line: a number broken in two reads as two numbers */
+.ws-table .ws-row > *, .ws-table .ws-group > * { white-space: nowrap; overflow-wrap: normal; }
+.ws-table-tight .ws-hist-mini .ws-hist-plot, .ws-table-tight .ws-hist-ends { width: 110px; }
+.ws-table-tight .ws-moles-cell { grid-template-columns: 40px 90px; }
+.ws-name { display: inline-flex; align-items: center; gap: 6px; }
+.ws-caret { color: #9aa3af; transition: transform .15s; }
+.ws-mode { color: #161a1d; font-weight: 700; }
+.ws-row { cursor: pointer; }
+.ws-row:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.ws-row-open, .ws-table tbody .ws-row-open:hover { background: #eef4ff; }
+.ws-row-open th[scope='row'], .ws-row-open td { border-bottom-color: transparent; }
+.ws-row-open .ws-caret { transform: rotate(90deg); color: var(--primary); }
+/* Too few samples to trust: the numbers stay, faded */
+.ws-row-few .ws-fade { color: #9aa3af; }
+.ws-row-few .ws-mode { font-weight: 600; }
+.ws-row-few .ws-fade .ws-hist { opacity: .45; }
+.ws-few {
+  display: inline-block; margin-right: 6px; padding: 0 5px; border-radius: 4px; background: #fbf1e4; color: #8a5f2c;
+  font-size: 11px; font-weight: 600; line-height: 17px; vertical-align: 1px;
+}
+/* 小怪 / 大怪: a heading row with what the kind adds up to */
+.ws-group th, .ws-group td { padding-top: 12px; padding-bottom: 8px; background: #fafbfc; border-bottom: 1px solid #e6ebf2; }
+.ws-group th { color: #223046; font-size: 13px; font-weight: 700; }
+.ws-group th small { margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400; }
+.ws-group th .ws-group-note { color: #8a5f2c; }
+.ws-moles-cell { display: grid; grid-template-columns: 44px minmax(100px, 140px); align-items: center; gap: 10px; }
+.ws-moles-n { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* A type opened in place, right under its row */
+.ws-detail-row > td { padding: 0; border-bottom: 1px solid #e3e9f2; background: #fbfcfe; }
+.mg-table tbody tr.ws-detail-row:hover { background: transparent; }
+.ws-detail {
+  display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; padding: 14px 18px 18px 38px;
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+.ws-detail h3 { color: #223046; font-size: 14px; font-weight: 700; }
+.ws-detail-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ws-detail-main .ws-subtitle { margin-top: -6px; }
+.ws-detail-empty { padding: 20px 0; }
+.ws-detail-side { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding-left: 22px; border-left: 1px solid #e8ecf2; }
+.ws-detail-side .ws-subtitle { margin-top: -6px; }
+.ws-detail-side h3:not(:first-child) { margin-top: 6px; }
+.ws-outcome-list { margin: 0; padding: 0; list-style: none; }
+.ws-outcome-list li {
+  display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 40px; align-items: center; gap: 8px; padding: 5px 0;
+  border-bottom: 1px solid #f1f4f8; color: #334155; font-size: 13px;
+}
+.ws-outcome-list strong { color: var(--text); text-align: right; font-variant-numeric: tabular-nums; }
+.ws-outcome-list small { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.ws-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+/* Too narrow for side by side: the result under the distribution, the table under the histogram */
+.ws-detail-stacked { grid-template-columns: minmax(0, 1fr); padding-left: 22px; }
+.ws-detail-stacked .ws-detail-side { padding-left: 0; border-left: 0; }
+.ws-distribution-stacked { grid-template-columns: minmax(0, 1fr); }
 
 /* Histogram: one series; the mode in the accent, the rest grey; 2px gaps; columns grow from one baseline */
 .ws-hist { position: relative; }
 .ws-hist-plot { display: flex; align-items: flex-end; gap: 2px; border-bottom: 1px solid #d9dee6; }
-.ws-hist-mini .ws-hist-plot { width: 150px; height: 28px; }
+.ws-hist-mini .ws-hist-plot { width: 150px; height: 24px; }
 .ws-hist-full .ws-hist-plot { height: 170px; padding-top: 20px; }
 /* The band takes the room; the column in it is at most 24px, the rest of the band is air */
 .ws-hist-slot {
@@ -62,6 +150,11 @@
   flex: 1 1 0; min-width: 0; overflow: visible; color: var(--muted); font-size: 11px; text-align: center;
   white-space: nowrap; font-variant-numeric: tabular-nums;
 }
+/* The range under a small one: fewest taps at the left end, most at the right */
+.ws-hist-ends {
+  display: flex; justify-content: space-between; width: 150px; margin-top: 2px; color: var(--muted); font-size: 10.5px;
+  line-height: 1.2; font-variant-numeric: tabular-nums;
+}
 .ws-tip {
   position: fixed; z-index: 60; display: flex; flex-direction: column; gap: 1px; padding: 6px 9px;
   transform: translate(-50%, calc(-100% - 8px)); border: 1px solid #e1e6ee; border-radius: 8px; background: #fff;
@@ -69,11 +162,36 @@
 }
 .ws-tip strong { color: #161a1d; font-size: 13px; font-variant-numeric: tabular-nums; }
 .ws-tip span { color: var(--muted); font-size: 12px; }
-.ws-distribution { display: grid; grid-template-columns: minmax(0, 1fr) 220px; align-items: start; gap: 18px; }
-.ws-bins { max-height: 230px; overflow-y: auto; border: 1px solid var(--border); border-radius: 9px; }
+.ws-distribution { display: grid; grid-template-columns: minmax(0, 1fr) 230px; align-items: start; gap: 18px; }
+.ws-bins { max-height: 210px; overflow-y: auto; border: 1px solid var(--border); border-radius: 9px; background: #fff; }
 .ws-bins .mg-table { font-size: 13px; }
-.ws-bins .mg-table th, .ws-bins .mg-table td { padding: 6px 12px; }
+.ws-bins .mg-table th, .ws-bins .mg-table td { padding: 6px 12px; white-space: nowrap; overflow-wrap: normal; }
 .ws-bin-mode td { color: #161a1d; font-weight: 700; }
+
+/* --- Every mole --- */
+.ws-events-layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; align-items: start; gap: 14px; }
+.ws-filters {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 10px 18px; border-bottom: 1px solid var(--border);
+  background: #fbfcfd;
+}
+.ws-result { display: inline-flex; align-items: center; gap: 6px; }
+/* The piece of time the list shows */
+.ws-window {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 3px 1px 9px; border: 1px solid #c9d8f2;
+  border-radius: 999px; background: var(--primary-soft); color: #23406f; font-size: 12px;
+}
+.ws-window button { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: #23406f; }
+.ws-window button:hover { background: rgba(44, 86, 160, .12); }
+.ws-window-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.ws-window-note { color: var(--muted); font-size: 12px; }
+.ws-reasons ul { margin: 12px 0 0; padding: 0; list-style: none; }
+.ws-reasons li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto 36px; align-items: baseline; gap: 8px; padding: 7px 0;
+  border-bottom: 1px solid #f1f4f8; color: #334155; font-size: 13px;
+}
+.ws-reasons strong { color: #161a1d; text-align: right; font-variant-numeric: tabular-nums; }
+.ws-reasons small { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.ws-reasons-more { margin-top: 10px; }
 
 /* One mole */
 .ws-event { color: #334155; }
@@ -99,25 +217,21 @@
   display: inline-block; margin-left: 6px; padding: 0 5px; border: 1px solid #e2e8f0; border-radius: 4px;
   background: #f8fafc; color: #475569; font-size: 11px; font-weight: 600; line-height: 17px; vertical-align: 1px;
 }
-/* The piece of time the list shows */
-.ws-window {
-  display: inline-flex; align-items: center; gap: 4px; margin-top: 5px; padding: 1px 3px 1px 9px; border: 1px solid #c9d8f2;
-  border-radius: 999px; background: var(--primary-soft); color: #23406f; font-size: 12px;
-}
-.ws-window button { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: #23406f; }
-.ws-window button:hover { background: rgba(44, 86, 160, .12); }
 
-/* Over time */
-.ws-trend-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 18px 0; }
-.ws-seg { width: auto; }
-.ws-seg button { padding: 4px 11px; min-height: 28px; font-size: 13px; }
+/* --- Over time --- */
+.ws-trend-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; padding: 12px 18px 0; }
 .ws-trend-body { padding: 12px 18px 4px; transition: opacity .15s; }
 .ws-trend-empty { padding: 28px 0; text-align: center; }
 .ws-trend-hint {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px 18px 14px; color: var(--muted);
   font-size: 12.5px; line-height: 1.6;
 }
-.ws-trend-hint .mg-text-button { font-size: 12.5px; }
+/* A piece picked: what it is, and where its moles are */
+.ws-trend-picked {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 4px 18px 14px; padding: 8px 12px;
+  border: 1px solid #c9d8f2; border-radius: 9px; background: var(--primary-soft); color: #23406f; font-size: 13px;
+}
+.ws-trend-picked .mg-text-button { font-size: 12.5px; }
 /* Line keys mirror the 2px lines */
 .ws-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 4px; padding: 0; list-style: none; color: #475569; font-size: 12.5px; }
 .ws-legend li { display: inline-flex; align-items: center; gap: 6px; }
@@ -181,6 +295,8 @@
 .ws-spin { animation: ws-spin .9s linear infinite; }
 
 @media (max-width: 1100px) {
-  .ws-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ws-split, .ws-distribution { grid-template-columns: 1fr; }
+  .ws-events-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 860px) {
+  .ws-overview { grid-template-columns: minmax(0, 1fr); }
 }

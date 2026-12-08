@@ -1,7 +1,8 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react'
+import { useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import {
   niceScale, runsOf, shareScale, textWidth, tickIndices, type Band, type Scale, type TrendColumn, type TrendSpan,
 } from './trend'
+import { useWidth } from './useWidth'
 
 /** One line of a chart: a value (or a gap) per column, optionally with a band around it. */
 export interface ChartLine {
@@ -10,23 +11,6 @@ export interface ChartLine {
   color: string
   values: readonly (number | null)[]
   bands?: readonly (Band | null)[] | null
-}
-
-function useWidth(ref: RefObject<HTMLDivElement | null>): number {
-  const [width, setWidth] = useState(0)
-  useLayoutEffect(() => {
-    const element = ref.current
-    if (!element) return
-    setWidth(Math.floor(element.clientWidth))
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(entries => {
-      const next = Math.floor(entries[0]?.contentRect.width ?? 0)
-      setWidth(current => (current === next ? current : next))
-    })
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [ref])
-  return width
 }
 
 const TICK_SIZE = 11

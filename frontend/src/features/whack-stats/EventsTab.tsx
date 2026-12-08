@@ -1,0 +1,200 @@
+import { useCallback, useEffect, useState } from 'react'
+import { LoaderCircle, X } from 'lucide-react'
+import {
+  KIND_LABELS, RESULTS, RESULT_LABELS, getWhackEvents, reasonLabel, slotLabel, type WhackClassStats, type WhackEvent,
+  type WhackRegion, type WhackResult,
+} from '../../entities/whack'
+import { errorMessage, isAbort } from '../../shared/api'
+import { EventDialog } from './EventDialog'
+import { count, sharePercent } from './format'
+import { OUTCOME_COLORS, groupsOf } from './outcome'
+import type { TrendWindow } from './trend'
+
+const PAGE = 50
+
+function eventNote(event: WhackEvent): string {
+  if (event.result === 'uncertain') return reasonLabel(event.reason)
+  return event.effectClass ? `特效：${event.effectClass}` : ''
+}
+
+function clockOf(text: string): string {
+  const date = new Date(text)
+  return Number.isNaN(date.getTime()) ? text : date.toLocaleTimeString('zh-CN', { hour12: false })
+}
+
+/**
+ * Every mole on its own, newest first, narrowed by type, result and a piece of the timeline; one opens
+ * with its type vote, timeline, taps and keyframes. Beside it: why the uncertain ones are uncertain.
+ */
+export function EventsTab({
+  sessionId, classes, selected, onSelect, result, onResult, picked, onPick, tick, regions, reasons, onError,
+}: {
+  sessionId: number | null
+  /** The types in the range, to pick one from. */
+  classes: readonly WhackClassStats[]
+  selected: string | null
+  onSelect: (className: string | null) => void
+  result: WhackResult | null
+  onResult: (result: WhackResult | null) => void
+  /** A piece of the timeline picked on the trend. */
+  picked: TrendWindow | null
+  onPick: (window: TrendWindow | null) => void
+  /** Changes whenever the page reads everything anew. */
+  tick: number
+  regions: readonly WhackRegion[]
+  reasons: readonly { reason: string; count: number }[]
+  onError: (message: string) => void
+}) {
+  const [events, setEvents] = useState<WhackEvent[]>([])
+  const [nextBeforeId, setNextBeforeId] = useState<number | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  const [opened, setOpened] = useState<number | null>(null)
+
+  const load = useCallback(async (beforeId: number | null, signal?: AbortSignal) => {
+    setLoading(true)
+    try {
+      const page = await getWhackEvents({
+        sessionId: picked?.sessionId ?? sessionId, className: selected, result, beforeId, limit: PAGE,
+        fromS: picked?.fromS ?? null, toS: picked?.toS ?? null,
+      }, signal)
+      setEvents(current => beforeId === null ? [...page.events] : [...current, ...page.events])
+      setNextBeforeId(page.nextBeforeId)
+      setLoaded(true)
+    } catch (error) {
+      if (!isAbort(error)) onError(errorMessage(error))
+    } finally {
+      if (!signal?.aborted) setLoading(false)
+    }
+  }, [sessionId, selected, result, picked, onError])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void load(null, controller.signal)
+    return () => controller.abort()
+  }, [load, tick])
+
+  const groups = groupsOf(classes)
+  // A type picked elsewhere that this range does not have still shows as picked
+  const missing = selected !== null && !classes.some(entry => entry.className === selected) ? selected : null
+  const uncertain = reasons.reduce((sum, entry) => sum + entry.count, 0)
+
+  return (
+    <div className="ws-events-layout">
+      <section className="mg-panel">
+        <div className="mg-panel-heading">
+          <div>
+            <h2>每一只地鼠</h2>
+            <p className="ws-subtitle">最新判定的在最上面。点一行看它的类型投票、时间线、每一下和关键帧。</p>
+          </div>
+        </div>
+        <div className="ws-filters">
+          <label className="ws-select">类型
+            <select value={selected ?? ''} onChange={event => onSelect(event.target.value || null)}>
+              <option value="">全部类型</option>
+              {missing !== null && <option value={missing}>{missing}</option>}
+              {groups.map(group => (
+                <optgroup key={group.kind} label={KIND_LABELS[group.kind]}>
+                  {group.classes.map(entry => <option key={entry.className} value={entry.className}>{entry.className}</option>)}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+          <div className="ws-control">
+            <span className="ws-control-label" id="ws-result-label">结果</span>
+            <div className="segmented ws-seg" role="group" aria-labelledby="ws-result-label">
+              <button type="button" className={result === null ? 'selected' : undefined} aria-pressed={result === null}
+                onClick={() => onResult(null)}>全部</button>
+              {RESULTS.map(option => (
+                <button key={option} type="button" className={result === option ? 'selected' : undefined}
+                  aria-pressed={result === option} onClick={() => onResult(option)}>{RESULT_LABELS[option]}</button>
+              ))}
+            </div>
+          </div>
+          {picked && (
+            <span className="ws-window-group">
+              <span className="ws-window">
+                只看 {picked.label}
+                <button type="button" aria-label="不只看这一段" title="不只看这一段" onClick={() => onPick(null)}>
+                  <X size={12} />
+                </button>
+              </span>
+              <span className="ws-window-note">这一段里出现的；时间列是判定的时刻，可能稍晚于这一段</span>
+            </span>
+          )}
+          {loading && <LoaderCircle size={14} className="ws-spin" aria-label="正在读取" />}
+        </div>
+
+        {events.length === 0 ? (
+          <p className="ws-panel-body ws-muted">{!loaded || loading ? '正在读取…' : '没有符合条件的记录。'}</p>
+        ) : (
+          <div className={`mg-table-scroll${loading ? ' ws-refreshing' : ''}`}>
+            <table className="mg-table ws-events">
+              <thead>
+                <tr>
+                  <th scope="col">时间</th><th scope="col" className="mg-number">第几次</th><th scope="col">位置</th>
+                  <th scope="col">类型</th><th scope="col">结果</th><th scope="col" className="mg-number">点了</th>
+                  <th scope="col">说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                {events.map(event => (
+                  <tr key={event.id} className="ws-row" tabIndex={0} onClick={() => setOpened(event.id)}
+                    onKeyDown={key => { if (key.key === 'Enter') setOpened(event.id) }}>
+                    <td className="ws-nowrap">{clockOf(event.createdAt)}</td>
+                    <td className="mg-number">{event.sessionId}</td>
+                    <td className="ws-nowrap">{slotLabel(event.slot, regions)}</td>
+                    <td>{event.className ?? '未知'}</td>
+                    <td className="ws-nowrap">
+                      <span className="ws-result">
+                        <i className="ws-swatch" style={{ background: OUTCOME_COLORS[event.result] }} />
+                        {RESULT_LABELS[event.result]}
+                      </span>
+                    </td>
+                    <td className="mg-number">{event.clicks}</td>
+                    <td className="ws-muted">{eventNote(event)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {nextBeforeId !== null && (
+          <div className="ws-more">
+            <button type="button" className="mg-btn mg-small mg-secondary" disabled={loading}
+              onClick={() => void load(nextBeforeId)}>
+              {loading ? <LoaderCircle size={14} className="ws-spin" /> : null}再看 {PAGE} 只
+            </button>
+          </div>
+        )}
+      </section>
+
+      <aside className="mg-panel mg-aside ws-reasons">
+        <h2>为什么不确定</h2>
+        <p>判断不了是打掉、被抢还是超时的{uncertain > 0 ? ` ${count(uncertain)} 只` : ''}，不计入统计。</p>
+        {reasons.length > 0 ? (
+          <>
+            <ul>
+              {reasons.map(entry => (
+                <li key={entry.reason}>
+                  <span>{reasonLabel(entry.reason)}</span>
+                  <strong>{count(entry.count)}</strong>
+                  <small>{sharePercent(entry.count / uncertain)}</small>
+                </li>
+              ))}
+            </ul>
+            {result !== 'uncertain' && (
+              <button type="button" className="mg-text-button ws-reasons-more" onClick={() => onResult('uncertain')}>
+                只看不确定的
+              </button>
+            )}
+          </>
+        ) : (
+          <p className="ws-muted">没有。</p>
+        )}
+      </aside>
+
+      {opened !== null && <EventDialog id={opened} regions={regions} onClose={() => setOpened(null)} />}
+    </div>
+  )
+}
