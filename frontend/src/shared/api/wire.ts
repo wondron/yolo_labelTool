@@ -119,6 +119,19 @@ export interface SaveAnnotationRequestWire {
   boxes: BoxWire[]
 }
 
+/** POST /api/videos/{key}/frames/delete: images and labels go for good; frames already gone are ignored. */
+export interface DeleteFramesRequestWire {
+  indexes: number[]
+}
+
+export interface DeleteFramesResponseWire {
+  ok: true
+  /** How many of them were there. */
+  deleted: number
+  /** The video with its counts after deleting. */
+  video: VideoItemWire
+}
+
 // -- /api/auto-label and /api/videos/{key}/suggestions ----------------------------------------
 
 export type AutoLabelStatusWire = 'loading' | 'running' | 'finished' | 'cancelled' | 'failed'
@@ -409,6 +422,10 @@ export type WhackConfigWire = {
   scene_change_ms: number
   keyframes: WhackKeyframeModeWire
   preview_fps: number
+  /** 保留数据: how many seconds of the screen are kept in memory. */
+  clip_seconds: number
+  /** 保留数据: how many frames of each second. */
+  clip_fps: number
   class_roles: Record<string, WhackClassRoleWire>
 }
 
@@ -590,6 +607,25 @@ export type WhackCalibrationWire = {
   error: string | null
 }
 
+/** 保留数据: the frames in memory now; kept after disconnecting, emptied by saving them. */
+export type WhackClipWire = {
+  frames: number
+  /** The time they cover. */
+  seconds: number
+  bytes: number
+  /** The settings clip_seconds and clip_fps. */
+  keep_seconds: number
+  fps: number
+}
+
+/** POST /api/whack/clip: the frames in memory became a video of the save directory. */
+export type WhackClipResponseWire = {
+  ok: true
+  video: VideoItemWire
+  frames: number
+  seconds: number
+}
+
 /** GET /api/whack/status, and what /api/whack/ws pushes. */
 export type WhackStatusWire = {
   ok: true
@@ -609,6 +645,7 @@ export type WhackStatusWire = {
   layout: WhackLayoutWire
   recent: WhackRecentWire[]
   calibration: WhackCalibrationWire | null
+  clip: WhackClipWire
   store_error: string | null
 }
 

@@ -5,8 +5,10 @@ from typing import Annotated, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.enums import FrameStatus
+from app.schemas.videos import VideoItem
 
 MAX_BOXES_PER_FRAME = 2000
+MAX_FRAMES_PER_DELETE = 200_000  # the highest max_frames_per_video config.yaml accepts
 
 
 class FrameItem(BaseModel):
@@ -66,3 +68,16 @@ class SaveAnnotationRequest(BaseModel):
         if self.status is FrameStatus.SUGGESTED and not self.boxes:
             raise ValueError("待确认的帧必须带框")
         return self
+
+
+class DeleteFramesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    indexes: list[Annotated[int, Field(ge=0, le=99_999_999)]] = Field(
+        ..., min_length=1, max_length=MAX_FRAMES_PER_DELETE, description="要删除的帧号；已经不在的帧忽略")
+
+
+class DeleteFramesResponse(BaseModel):
+    ok: bool = True
+    deleted: int = Field(..., description="这次删掉的帧数；本来就不在的不算")
+    video: VideoItem = Field(..., description="删除后的视频：帧数和标注进度已更新")

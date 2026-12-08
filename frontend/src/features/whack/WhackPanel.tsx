@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Ban, Crosshair, Hammer, Hourglass, Swords } from 'lucide-react'
 import { MessageBanner } from '../../components/MessageBanner'
 import {
-  connectWhack, disconnectWhack, estopWhack, isWhackTapping, startWhack, stopWhack, type WhackSession,
+  connectWhack, disconnectWhack, estopWhack, isWhackTapping, saveWhackClip, startWhack, stopWhack, type WhackSession,
   type WhackStatus,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
@@ -17,7 +17,14 @@ import './whack.css'
 
 export type WhackCommand = 'connect' | 'disconnect' | 'start' | 'stop'
 
-export type ShowBanner = (banner: { kind: 'error' | 'success'; text: string } | null) => void
+export interface Banner {
+  kind: 'error' | 'success'
+  text: string
+  /** A button after the text, e.g. to go and annotate what was just kept. */
+  action?: { label: string; run: () => void }
+}
+
+export type ShowBanner = (banner: Banner | null) => void
 
 function SessionMetrics({ session, last }: { session: WhackSession | null; last: WhackSession | null }) {
   const shown = session ?? last
@@ -37,11 +44,16 @@ function SessionMetrics({ session, last }: { session: WhackSession | null; last:
   </div>
 }
 
-export function WhackPanel({ onStats }: { onStats: () => void }) {
-  const { whack, refreshWhack, setWhack } = useWorkbench()
-  const [banner, setBanner] = useState<{ kind: 'error' | 'success'; text: string } | null>(null)
+export function WhackPanel({ onStats, onAnnotate }: {
+  onStats: () => void
+  /** Opens a video in the annotation workbench. */
+  onAnnotate: (videoKey: string) => void
+}) {
+  const { whack, workspace, refreshWhack, refreshVideos, setWhack } = useWorkbench()
+  const [banner, setBanner] = useState<Banner | null>(null)
   const [busy, setBusy] = useState<WhackCommand | null>(null)
   const [estopping, setEstopping] = useState(false)
+  const [keeping, setKeeping] = useState(false)
   // A new MJPEG address per connection, so the browser never keeps showing a stream that has ended
   const [stream, setStream] = useState(0)
   const connected = whack?.state === 'connected'
@@ -76,6 +88,26 @@ export function WhackPanel({ onStats }: { onStats: () => void }) {
     }
   }, [refreshWhack, setWhack])
 
+  // 保留数据: also while tapping, and after disconnecting (what was on the screen before)
+  const keep = useCallback(async () => {
+    setKeeping(true)
+    setBanner(null)
+    try {
+      const kept = await saveWhackClip()
+      setBanner({
+        kind: 'success',
+        text: `已保留 ${kept.frames} 帧（${kept.seconds.toFixed(1)} 秒），在标注工作台里是视频「${kept.videoName}」。`,
+        action: { label: '去标注', run: () => onAnnotate(kept.videoKey) },
+      })
+      void refreshVideos()
+    } catch (error) {
+      if (!isAbort(error)) setBanner({ kind: 'error', text: errorMessage(error) })
+    } finally {
+      setKeeping(false)
+      void refreshWhack() // what is left in memory
+    }
+  }, [onAnnotate, refreshVideos, refreshWhack])
+
   const tapping = isWhackTapping(whack)
   useEffect(() => {
     if (!tapping) return
@@ -90,7 +122,16 @@ export function WhackPanel({ onStats }: { onStats: () => void }) {
 
   return (
     <div className="mg-page wk-page">
-      {banner && <MessageBanner kind={banner.kind} onClose={() => setBanner(null)}>{banner.text}</MessageBanner>}
+      {banner && (
+        <MessageBanner kind={banner.kind} onClose={() => setBanner(null)}>
+          {banner.text}
+          {banner.action && (
+            <button type="button" className="mg-text-button wk-banner-action" onClick={banner.action.run}>
+              {banner.action.label}
+            </button>
+          )}
+        </MessageBanner>
+      )}
       {whack?.state === 'error' && whack.error && <MessageBanner kind="error">{whack.error}</MessageBanner>}
       {whack?.notice && whack.state !== 'error' && <MessageBanner kind="success">{whack.notice}</MessageBanner>}
       {whack?.storeError && <MessageBanner kind="error">点击记录写入失败：{whack.storeError}</MessageBanner>}
@@ -107,6 +148,9 @@ export function WhackPanel({ onStats }: { onStats: () => void }) {
             onStart={() => void command('start', startWhack)}
             onStop={() => void command('stop', stopWhack)}
             onEstop={() => void estop()}
+            keeping={keeping}
+            saveDirReady={workspace?.available === true}
+            onKeep={() => void keep()}
             onStatus={setWhack}
             onBanner={setBanner}
           />

@@ -107,4 +107,31 @@ describe('AnnotationSaver', () => {
     expect(await saver.flush()).toBe(true)
     expect(pending).toHaveLength(1)
   })
+
+  it('stops writing a frame being deleted, once the write under way has ended', async () => {
+    const { pending, saver, saved } = setup()
+    saver.update(snapshot(1))
+    void saver.flush()
+    saver.update(snapshot(2)) // would be written next
+    let ended = false
+    const abandoned = saver.abandon().then(() => { ended = true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(ended).toBe(false) // the first write is still on its way
+    pending[0].resolve('v1')
+    await abandoned
+    saver.update(snapshot(3))
+    await vi.runAllTimersAsync()
+    expect(pending).toHaveLength(1)
+    expect(saved).toEqual([pending[0].snapshot]) // the change after it was dropped with the frame
+    expect(await saver.flush()).toBe(true)
+    expect(pending).toHaveLength(1)
+  })
+
+  it('stops a change that waits for its pause when the frame is deleted', async () => {
+    const { pending, saver } = setup()
+    saver.update(snapshot(1))
+    await saver.abandon()
+    await vi.runAllTimersAsync()
+    expect(pending).toHaveLength(0)
+  })
 })

@@ -1,4 +1,4 @@
-"""Frames of a video: list, image, thumbnail, annotation."""
+"""Frames of a video: list, image, thumbnail, annotation, deleting some."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from fastapi import APIRouter
 from fastapi.responses import FileResponse
 
 from app.api.deps import FrameIndex, StateDep, VideoKey, WorkspaceDep
+from app.api.v1.videos import video_item
 from app.core import errors
 from app.repositories.labels import Annotation, Box
 from app.repositories.videos import frame_name
@@ -15,6 +16,8 @@ from app.schemas.common import error_statuses
 from app.schemas.frames import (
     AnnotationResponse,
     BoxItem,
+    DeleteFramesRequest,
+    DeleteFramesResponse,
     FrameItem,
     FrameListResponse,
     SaveAnnotationRequest,
@@ -44,6 +47,24 @@ def _annotation(annotation: Annotation) -> AnnotationResponse:
 def list_frames(state: StateDep, workspace: WorkspaceDep, key: VideoKey) -> FrameListResponse:
     frames = state.browse_videos.frames(workspace, key)
     return FrameListResponse(frames=[FrameItem(**asdict(frame)) for frame in frames])
+
+
+@router.post(
+    "/delete",
+    response_model=DeleteFramesResponse,
+    summary="Delete frames with their labels",
+    description=(
+        "删除这些帧的图片、标注（含跳过标记和待确认的框）和缩略图，不能恢复。已经不在的帧忽略，所以失败后可以原样重试。"
+        "删掉的帧号记在视频信息里：再次上传同一个视频（例如换更小的间隔）也不会把它们抽回来。"
+        "视频正在抽帧时返回 VIDEO_BUSY（409），等抽完再删。"
+    ),
+    responses=error_statuses(404, 409, 503),
+)
+def delete_frames(
+    state: StateDep, workspace: WorkspaceDep, key: VideoKey, body: DeleteFramesRequest
+) -> DeleteFramesResponse:
+    deleted = state.browse_videos.delete_frames(workspace, key, body.indexes)
+    return DeleteFramesResponse(deleted=deleted, video=video_item(state.browse_videos.get(workspace, key)))
 
 
 @router.get("/{index}/image", response_class=FileResponse, summary="Full-size image", responses=error_statuses(404, 503))

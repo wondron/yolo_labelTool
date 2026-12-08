@@ -24,7 +24,7 @@ from pathlib import Path
 
 from app.core import errors
 from app.core.enums import FrameStatus
-from app.repositories.workspace import Workspace, atomic_write
+from app.repositories.workspace import Workspace, atomic_write, remove_file
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +154,13 @@ class LabelsRepository:
                 skip_path.unlink(missing_ok=True)
             suggestion_path.unlink(missing_ok=True)  # decided
             return self._annotation(label, status is FrameStatus.SKIPPED, label_path.name)
+
+    def delete(self, workspace: Workspace, key: str, name: str) -> None:
+        """Every label file of the frame, its suggestion included. Hold workspace.lock. The skip marker goes
+        last: if this stops halfway, a skipped frame never turns into an annotated one."""
+        label_path, skip_path, suggestion_path = self._paths(workspace, key, name)
+        for path in (suggestion_path, label_path, skip_path):
+            remove_file(path)
 
     # -- suggestions ----------------------------------------------------------------------
 

@@ -9,6 +9,7 @@ import math
 import shutil
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
 
@@ -134,5 +135,16 @@ class ImportVideoUseCase:
             imported_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         )
         job = ExtractionJob(workspace=workspace, record=record, source=part)
-        self._worker.submit(job, register=lambda: self._videos.save(workspace, record))
-        return record
+
+        def register() -> None:
+            # The frames deleted on the page stay deleted. Read here, where none of them can be being
+            # deleted (the worker refuses meanwhile), not with `known` above: that may be older
+            try:
+                deleted = self._videos.get(workspace, record.key).deleted_frames
+            except (errors.AppError, ValueError, TypeError):  # a new video, or a record that cannot be read
+                deleted = ()
+            job.record = replace(record, deleted_frames=deleted)
+            self._videos.save(workspace, job.record)
+
+        self._worker.submit(job, register=register)
+        return job.record

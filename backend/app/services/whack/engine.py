@@ -9,12 +9,14 @@
 
 Threads: the loop (newest frame → detect → track → pick a mole → order a tap), the tapper (one tap at a
 time, so a press never holds up detection), the preview (draws and encodes JPEG only while somebody
-watches) and the store's writer. The tracker is only touched with the engine's lock held.
+watches), the recorder (keeps the last seconds of the screen for 保留数据, see app.services.whack.clip) and
+the store's writer. The tracker is only touched with the engine's lock held.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import threading
 import time
@@ -30,10 +32,12 @@ import numpy as np
 from app.clients import adb as adb_client
 from app.clients.controller import Controller, ControllerError, Frame
 from app.clients.detector import Detection
+from app.clients.video_reader import encode_jpeg as encode_frame
 from app.core import errors
 from app.core.config.settings import AutoLabelSettings, WhackSettings
 from app.core.enums import ClassRole, MoleOutcome, WhackState
 from app.services.whack.calibrate import cluster_holes
+from app.services.whack.clip import ClipBuffer, ClipFrame
 from app.services.whack.config import DEFAULT_HOLES, ConfigFiles, Holes, WhackConfig
 from app.services.whack.render import encode_jpeg, render
 from app.services.whack.scheduler import Scheduler
@@ -184,7 +188,8 @@ class WhackEngine:
     def __init__(self, *, settings: WhackSettings, auto_label: AutoLabelSettings,
                  get_auto_label_status: Callable[[], str | None] | None = None,
                  get_train_export_busy: Callable[[], bool] | None = None,
-                 get_video_detect_busy: Callable[[], bool] | None = None) -> None:
+                 get_video_detect_busy: Callable[[], bool] | None = None,
+                 jpeg_quality: int = 95) -> None:
         self._settings = settings
         self._auto_label = auto_label
         self._peers = (get_auto_label_status, get_train_export_busy, get_video_detect_busy)
@@ -193,6 +198,9 @@ class WhackEngine:
         self.holes: Holes = self._files.load_holes()
         self.store = WhackStore(settings.data_dir)
         self.preview = PreviewBuffer()
+        # 保留数据: the last seconds of the screen, as JPEG of the quality the extracted frames have
+        self.clip = ClipBuffer()
+        self._jpeg_quality = jpeg_quality
         # Replaceable (tests, offline replays): how a device is opened and a model loaded
         self.open_device: OpenDevice = self._open_scrcpy
         self.load_detector: LoadDetector = self._load_onnx
@@ -291,7 +299,7 @@ class WhackEngine:
                 self._abort.clear()
                 self._scheduler.reset()
                 for target, name in ((self._loop, "whack-loop"), (self._tapper, "whack-tap"),
-                                     (self._previewer, "whack-preview")):
+                                     (self._previewer, "whack-preview"), (self._recorder, "whack-clip")):
                     thread = threading.Thread(target=target, args=(run,), name=name, daemon=True)
                     run.threads.append(thread)
                     thread.start()
@@ -547,6 +555,33 @@ class WhackEngine:
                     logger.exception("whack preview failed")
             run.stop.wait(max(0.005, 1.0 / fps - (time.perf_counter() - started)))
 
+    def _recorder(self, run: _Run) -> None:
+        """保留数据: on ticks 1 / clip_fps seconds apart, the frame the loop worked on last goes into the clip
+        buffer as JPEG; a frame already in it is not added again (the screen stood still, the loop stalled).
+        The raw frame, not the preview: it is to be annotated. Encoding here keeps it off the loop."""
+        kept, due = -1, time.perf_counter()
+        while not run.stop.is_set():
+            config = self.config
+            period, now = 1.0 / config.clip_fps, time.perf_counter()
+            if now < due:
+                run.stop.wait(due - now)
+                continue
+            tick = due
+            due = tick + period * (math.floor((now - tick) / period) + 1)  # ticks missed meanwhile stay missed
+            with self._lock:
+                latest = self._latest if self._run is run else None
+            if latest is None or latest.frame.seq == kept:
+                continue
+            kept = latest.frame.seq
+            frame = latest.frame
+            try:
+                jpeg = encode_frame(frame.image, self._jpeg_quality)
+            except Exception:  # noqa: BLE001 - a frame that cannot be kept must not end the connection
+                logger.exception("keeping a frame for 保留数据 failed")
+                continue
+            self.clip.add(ClipFrame(t=tick, width=frame.width, height=frame.height, jpeg=jpeg),
+                          keep_seconds=config.clip_seconds)
+
     # -- holes and calibration -----------------------------------------------------------------
 
     def _gather(self, run: _Run, frame: Frame, found: list[Detection], now: float) -> None:
@@ -688,6 +723,8 @@ class WhackEngine:
                 })
             holes = self.holes
             calibration = self._calibration
+            config = self.config
+            clip = self.clip.stats()
             return {
                 "state": self._state.value, "error": self._error, "notice": self._notice,
                 "device": {**run.controller.info(), "label": run.device_label} if run is not None else None,
@@ -716,6 +753,11 @@ class WhackEngine:
                     "frames": calibration.frames, "samples": len(calibration.anchors),
                     "holes": calibration.holes, "error": calibration.error,
                 } if calibration is not None else None),
+                "clip": {
+                    # Every frame stands for one tick: 100 frames of 0.1 s are 10 s, not 9.9
+                    "frames": clip.frames, "seconds": round(clip.span + 1 / config.clip_fps, 1) if clip.frames else 0.0,
+                    "bytes": clip.bytes, "keep_seconds": config.clip_seconds, "fps": config.clip_fps,
+                },
                 "store_error": self.store.error,
             }
 
@@ -734,6 +776,8 @@ class WhackEngine:
 def build_engine(*, settings: WhackSettings, auto_label: AutoLabelSettings,
                  get_auto_label_status: Callable[[], str | None] | None = None,
                  get_train_export_busy: Callable[[], bool] | None = None,
-                 get_video_detect_busy: Callable[[], bool] | None = None) -> WhackEngine:
+                 get_video_detect_busy: Callable[[], bool] | None = None,
+                 jpeg_quality: int = 95) -> WhackEngine:
     return WhackEngine(settings=settings, auto_label=auto_label, get_auto_label_status=get_auto_label_status,
-                       get_train_export_busy=get_train_export_busy, get_video_detect_busy=get_video_detect_busy)
+                       get_train_export_busy=get_train_export_busy, get_video_detect_busy=get_video_detect_busy,
+                       jpeg_quality=jpeg_quality)

@@ -65,6 +65,8 @@ LIMITS: dict[str, tuple[float, float]] = {
     "scene_change_holes": (2, 50),
     "scene_change_ms": (0, 5000),
     "preview_fps": (1, 30),
+    "clip_seconds": (1, 60),
+    "clip_fps": (1, 30),
 }
 
 
@@ -103,6 +105,10 @@ class WhackConfig:
     scene_change_ms: int = 400
     keyframes: KeyframeMode = "all"
     preview_fps: int = 12
+    # 保留数据: while a device is connected the last clip_seconds of the screen, clip_fps frames a second, stay
+    # in memory; 「保留数据」 turns them into a video of the save directory, to be annotated
+    clip_seconds: int = 10
+    clip_fps: int = 10
     class_roles: dict[str, ClassRole] = field(default_factory=lambda: dict(DEFAULT_ROLES))
 
     def role(self, name: str | None) -> ClassRole:

@@ -46,11 +46,21 @@ export function useFrames(key: string | null, frameCount: number, suggestedCount
     })
   }, [])
 
+  /** Frames were deleted: leave them out without reading the whole list again. */
+  const remove = useCallback((deletedKey: string, indexes: ReadonlySet<number>) => {
+    updates.current++
+    setLoaded(current => current?.key !== deletedKey ? current : {
+      ...current,
+      frames: current.frames.filter(frame => !indexes.has(frame.index)),
+    })
+  }, [])
+
   return {
     /** Null until the frames of this video were read. */
     frames,
     error,
     retry: useCallback(() => setAttempt(value => value + 1), []),
     update,
+    remove,
   }
 }

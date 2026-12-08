@@ -28,6 +28,18 @@
 .an-frame-state.is-done { color: #2f7d4a; }
 .an-frame-state.is-empty { color: #35679f; }
 .an-frame-state.is-skipped { color: #8a5f2c; }
+/* Picking frames to delete together */
+.an-pick-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 8px; min-height: 28px; margin: 0 10px 6px; font-size: 12px; }
+.an-pick-bar.is-picking { justify-content: flex-start; }
+.an-pick-bar .an-delete-open { margin-right: auto; color: #8f3b3b; }
+.an-pick-bar .mg-text-button { font-size: 12px; }
+.an-pick-bar .mg-small { height: 26px; padding: 0 8px; font-size: 12px; }
+.an-pick-all { display: inline-flex; align-items: center; gap: 4px; color: #334155; cursor: pointer; user-select: none; }
+.an-pick-count { flex: 1; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.an-frames.is-picking .an-frame { user-select: none; }
+.an-frame.is-picked { background: var(--active); }
+.an-check { display: grid; flex-shrink: 0; place-items: center; width: 16px; height: 16px; border: 1.5px solid #b6c2d3; border-radius: 4px; background: #fff; color: #fff; }
+.an-frame.is-picked .an-check { border-color: var(--primary); background: var(--primary); }
 
 /* -- canvas ------------------------------------------------------------------------------ */
 .an-toolbar { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; gap: 5px; padding: 7px 10px; border-bottom: 1px solid var(--border); }

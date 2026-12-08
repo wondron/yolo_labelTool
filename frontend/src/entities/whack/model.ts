@@ -1,5 +1,6 @@
 import type {
-  WhackCalibrationStatusWire, WhackCalibrationWire, WhackClassRoleWire, WhackClassStatsWire, WhackClassWire,
+  VideoItemWire, WhackCalibrationStatusWire, WhackCalibrationWire, WhackClassRoleWire, WhackClassStatsWire, WhackClassWire,
+  WhackClipResponseWire, WhackClipWire,
   WhackConfigPatchWire, WhackConfigResponseWire, WhackConfigWire, WhackDeviceEntryWire, WhackDeviceInfoWire,
   WhackDevicesResponseWire, WhackEffectFilterWire, WhackEffectRoleWire, WhackEngineStateWire, WhackEventDetailWire, WhackEventWire,
   WhackEventsResponseWire, WhackFrameSizeWire, WhackHistogramBinWire, WhackHoleStateWire, WhackHolesResponseWire,
@@ -243,6 +244,17 @@ export interface WhackCalibration {
   error: string | null
 }
 
+/** 保留数据: the last seconds of the screen in memory, ready to be saved as a video. */
+export interface WhackClip {
+  frames: number
+  /** The time the frames cover. */
+  seconds: number
+  bytes: number
+  /** The settings: at most this many seconds, this many frames of each. */
+  keepSeconds: number
+  fps: number
+}
+
 export interface WhackStatus {
   state: WhackEngineState
   error: string | null
@@ -260,6 +272,8 @@ export interface WhackStatus {
   layout: WhackLayout | null
   recent: readonly WhackRecent[]
   calibration: WhackCalibration | null
+  /** null from a backend that keeps nothing in memory. */
+  clip: WhackClip | null
   storeError: string | null
 }
 
@@ -423,6 +437,37 @@ function toCalibration(value: unknown): WhackCalibration | null {
   return { status, seconds, elapsedS, frames, samples, holes: asCount(body.holes), error: asText(body.error) }
 }
 
+function toClip(value: unknown): WhackClip | null {
+  const body = untrusted<WhackClipWire>(value)
+  const frames = asCount(body?.frames)
+  const seconds = asFiniteNumber(body?.seconds)
+  const bytes = asCount(body?.bytes)
+  const keepSeconds = asCount(body?.keep_seconds)
+  const fps = asCount(body?.fps)
+  if (frames === null || seconds === null || seconds < 0 || bytes === null || keepSeconds === null || fps === null) {
+    return null
+  }
+  return { frames, seconds, bytes, keepSeconds, fps }
+}
+
+/** 保留数据 done: the frames in memory became this video of the save directory. */
+export interface WhackKeptClip {
+  videoKey: string
+  videoName: string
+  frames: number
+  seconds: number
+}
+
+export function toWhackKeptClip(value: unknown): WhackKeptClip | null {
+  const body = untrusted<WhackClipResponseWire>(value)
+  const video = untrusted<VideoItemWire>(body?.video)
+  const videoKey = asText(video?.key)
+  const frames = asCount(body?.frames)
+  const seconds = asFiniteNumber(body?.seconds)
+  if (!videoKey || frames === null || seconds === null) return null
+  return { videoKey, videoName: asText(video?.name) ?? videoKey, frames, seconds }
+}
+
 export function toWhackStatus(value: unknown): WhackStatus | null {
   const body = untrusted<WhackStatusWire>(value)
   const state = asOneOf(body?.state, ENGINE_STATES)
@@ -437,14 +482,16 @@ export function toWhackStatus(value: unknown): WhackStatus | null {
   const lastSession = optional(body.last_session, toSession)
   const calibration = optional(body.calibration, toCalibration)
   const layout = optional(body.layout, toLayout)
+  const clip = optional(body.clip, toClip)
   if (
     device === undefined || model === undefined || loop === undefined || frame === undefined
     || session === undefined || lastSession === undefined || calibration === undefined || layout === undefined
+    || clip === undefined
   ) {
     return null
   }
   return {
-    state, device, model, loop, frame, session, lastSession, slots, recent, calibration, layout,
+    state, device, model, loop, frame, session, lastSession, slots, recent, calibration, layout, clip,
     rewardShowing: body.reward_showing === true,
     error: asText(body.error),
     notice: asText(body.notice),
@@ -568,6 +615,10 @@ export interface WhackConfig {
   sceneChangeMs: number
   keyframes: WhackKeyframeMode
   previewFps: number
+  /** 保留数据: seconds of the screen kept in memory. */
+  clipSeconds: number
+  /** 保留数据: frames kept of each second. */
+  clipFps: number
   classRoles: Readonly<Record<string, WhackClassRole>>
 }
 
@@ -612,6 +663,8 @@ export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>
   sceneChangeHoles: 'scene_change_holes',
   sceneChangeMs: 'scene_change_ms',
   previewFps: 'preview_fps',
+  clipSeconds: 'clip_seconds',
+  clipFps: 'clip_fps',
 }
 
 /** Fractions (0..1, shown with two decimals); the rest are whole numbers. */

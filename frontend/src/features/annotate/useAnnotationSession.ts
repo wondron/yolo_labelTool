@@ -89,6 +89,8 @@ export function useAnnotationSession(
     redo: useCallback(() => change(redo), [change]),
     /** True when everything is on disk. */
     flush: useCallback(async () => await current.current?.saver.flush() ?? true, []),
+    /** The open frame is being deleted: stop saving it. Resolves once no write of it is under way. */
+    abandon: useCallback(async () => { await current.current?.saver.abandon() }, []),
     /** Drop unsaved changes and read the label file again. */
     reload: useCallback(() => {
       current.current?.saver.discard()

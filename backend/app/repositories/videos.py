@@ -2,6 +2,9 @@
 
     videos/<key>.json                what is known about the video
     images/<key>/<key>_000123.jpg    frame number 123 of it
+
+A 「video」 may also be a clip kept from whack-a-mole (保留数据, app.services.import_clip): frames without a
+video file, numbered the same way.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ import numpy as np
 from app.clients.video_reader import decode_jpeg, make_thumbnail
 from app.core import errors
 from app.core.config.constant import THUMB_JPEG_QUALITY, THUMB_LONG_SIDE
-from app.repositories.workspace import Workspace, atomic_write
+from app.repositories.workspace import Workspace, atomic_write, read_file, remove_file
 
 logger = logging.getLogger("videos")
 
@@ -42,6 +45,8 @@ class VideoRecord:
     imported_at: str
     complete: bool = False  # every frame on the grid was extracted
     warning: str | None = None  # something the user should know although it is complete
+    # Frames deleted on the page, ascending: importing the same video again does not bring them back
+    deleted_frames: tuple[int, ...] = ()
 
 
 def make_key(name: str, sha256: str) -> str:
@@ -98,7 +103,12 @@ class VideosRepository:
 
     @staticmethod
     def _load(path: Path) -> VideoRecord:
-        record = VideoRecord(**json.loads(path.read_text(encoding="utf-8")))
+        data = json.loads(read_file(path).decode("utf-8"))  # the page polls while extraction rewrites it
+        if not isinstance(data, dict):
+            raise ValueError("not a JSON object")
+        # A list in the file; written before frames could be deleted, none at all
+        data["deleted_frames"] = tuple(sorted({int(index) for index in data.get("deleted_frames") or ()}))
+        record = VideoRecord(**data)
         if record.key != path.stem:
             raise ValueError(f"key {record.key!r} does not match the file name")
         return record
@@ -120,6 +130,11 @@ class VideosRepository:
 
     def has_frame(self, workspace: Workspace, key: str, index: int) -> bool:
         return self._image_file(workspace, key, index).is_file()
+
+    def delete_frame(self, workspace: Workspace, key: str, index: int) -> bool:
+        """The frame's image and thumbnail (not its labels); False when the image was not there."""
+        remove_file(workspace.thumbs_dir / key / f"{index:06d}.jpg")
+        return remove_file(self._image_file(workspace, key, index))
 
     def image_path(self, workspace: Workspace, key: str, index: int) -> Path:
         path = self._image_file(workspace, key, index)

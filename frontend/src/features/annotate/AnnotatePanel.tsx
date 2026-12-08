@@ -3,11 +3,12 @@ import {
   ArrowLeft, ArrowRight, Ban, Check, CheckCheck, Copy, Film, LoaderCircle, Redo2, SquareDashed, Trash2, TriangleAlert, Undo2,
   WandSparkles,
 } from 'lucide-react'
+import { Dialog } from '../../components/Dialog'
 import { MessageBanner } from '../../components/MessageBanner'
 import { isLabelling } from '../../entities/auto-label'
 import { classColor, className, type LabelClass } from '../../entities/label-class'
 import { detectFrame, frameImageUrl, getAnnotation, isOpen, type DetectModel, type FrameStatus } from '../../entities/frame'
-import { isExtracting } from '../../entities/video'
+import { deleteFrames, isExtracting } from '../../entities/video'
 import { errorMessage } from '../../shared/api'
 import { fileName, formatDuration } from '../../shared/lib'
 import { EmptyState } from '../../shared/ui'
@@ -17,6 +18,7 @@ import { ClassPicker } from './ClassPicker'
 import { FrameList, matches, type FrameFilter } from './FrameList'
 import { addBoxes, confirmSuggestion, replaceWithDetection, toggleSkipped, withBoxes, type Snapshot } from './editor'
 import type { SaveState } from './saver'
+import { nextAfterDelete } from './selection'
 import { useAnnotationSession } from './useAnnotationSession'
 import { useFrames } from './useFrames'
 import '../../components/management.css'
@@ -56,11 +58,15 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
   onFilter: (filter: FrameFilter) => void
   onImport: () => void
 }) {
-  const { videos, classes, autoLabel, loaded, countFrame, setClasses } = useWorkbench()
+  const { videos, classes, autoLabel, loaded, countFrame, setClasses, setVideo, refreshVideos } = useWorkbench()
   const usable = videos.filter(video => video.frameCount > 0)
   const video = usable.find(entry => entry.key === place.videoKey) ?? usable[0] ?? null
   const key = video?.key ?? null
-  const { frames, error: framesError, retry: retryFrames, update: updateFrame } = useFrames(key, video?.frameCount ?? 0, video?.suggestedCount ?? 0)
+  const {
+    frames, error: framesError, retry: retryFrames, update: updateFrame, remove: removeFrames,
+  } = useFrames(key, video?.frameCount ?? 0, video?.suggestedCount ?? 0)
+  /** Why no frame of this video can be deleted now; null when they can. */
+  const deleteBlocked = video && isExtracting(video) ? '正在抽帧，抽完才能删除图片' : null
   const [chosenClass, setChosenClass] = useState<number | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -76,6 +82,10 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
   /** The same at once: a second key press may come before the page shows the first. */
   const detectingNow = useRef(false)
   const [detectError, setDetectError] = useState<string | null>(null)
+  /** Frames to delete once the user agrees, in list order; the dialog is open while set. */
+  const [doomed, setDoomed] = useState<readonly number[] | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
 
   // Where to start when no frame is given, or it does not exist: the first one still to annotate or confirm
   const wanted = place.videoKey === key ? place.index : null
@@ -218,6 +228,46 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
     }
   }
 
+  // -- deleting frames ----------------------------------------------------------------------------
+
+  function askDelete(indexes: readonly number[]) {
+    if (indexes.length === 0 || movingTo.current) return
+    setDeleteError(null)
+    setDoomed(indexes)
+  }
+
+  /** Deletes the frames the dialog names. When the open one is among them, its unsaved boxes go with it. */
+  async function deleteDoomed() {
+    if (!doomed || key === null || deleting) return
+    const gone = new Set(doomed)
+    const openGone = index !== null && gone.has(index)
+    setDeleting(true)
+    setDeleteError(null)
+    try {
+      if (openGone) await session.abandon() // nothing of it may be written after it is gone
+      const { deleted, video: changed } = await deleteFrames(key, doomed)
+      setVideo(changed)
+      removeFrames(key, gone)
+      if (openGone) {
+        const remaining = (frames ?? []).filter(entry => !gone.has(entry.index))
+        const next = nextAfterDelete(remaining.filter(entry => matches(entry, filter)).map(entry => entry.index), index)
+          ?? nextAfterDelete(remaining.map(entry => entry.index), index)
+        setSelectedId(null)
+        setDetectError(null)
+        onPlace({ videoKey: key, index: next })
+      }
+      setDoomed(null)
+      const missing = gone.size - deleted
+      setNotice(`已删除 ${deleted} 张图片${missing > 0 ? `；另外 ${missing} 张之前已经不在了` : ''}`)
+    } catch (error) {
+      setDeleteError(errorMessage(error))
+      if (openGone) session.reload() // show what is on disk: some frames may be gone, the open one too
+      void refreshVideos()
+    } finally {
+      setDeleting(false)
+    }
+  }
+
   // The model the 自动标注 page has open, with the settings auto-labelling used last
   const choices = autoLabel?.choices ?? null
   const chosenModel = modelPath ?? choices?.modelPath ?? ''
@@ -281,6 +331,7 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
     if (event.altKey) return
     if (name === 'arrowright' || name === 'w') run(goNext)
     else if (name === 'arrowleft' || name === 'q') run(goBack)
+    else if (name === 'delete' && event.shiftKey) run(() => { if (index !== null && !deleteBlocked) askDelete([index]) })
     else if (name === 'delete' || name === 'backspace') run(() => remove(selectedId))
     else if (name === 'escape') setSelectedId(null)
     else if (event.repeat) return // held down, the keys below would run through the video
@@ -329,7 +380,8 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
         <small>已标注 {done}{suggested > 0 && ` · 待确认 ${suggested}`}{skipped > 0 && ` · 跳过 ${skipped}`} · 共 {total} 帧{atWork}</small>
       </div>
       {framesError && !frames && <div className="an-note" role="alert">{framesError}<button type="button" className="mg-text-button" onClick={retryFrames}>重试</button></div>}
-      {frames && <FrameList videoKey={video.key} frames={frames} currentIndex={index} filter={filter} onFilter={onFilter} onOpen={openFrame} />}
+      {frames && <FrameList key={video.key} videoKey={video.key} frames={frames} currentIndex={index} filter={filter} onFilter={onFilter}
+        onOpen={openFrame} deleteBlocked={deleteBlocked} onDelete={askDelete} />}
     </section>
 
     <section className="mg-panel an-main" aria-label="标注">
@@ -370,6 +422,25 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
       />}
       <p className="an-notice" role="status">{notice ?? (snapshot ? STATUS_HINT[snapshot.status] : null)}</p>
     </section>
+
+    {doomed && <Dialog title={doomed.length === 1 ? '删除这张图片？' : `删除 ${doomed.length} 张图片？`} dismissDisabled={deleting}
+      onClose={() => setDoomed(null)}>
+      <div className="dialog-content">
+        <p>
+          {doomed.length === 1
+            ? <>「{video.name}」的第 {doomed[0]} 帧</>
+            : <>「{video.name}」里选中的 <strong>{doomed.length} 张</strong>图片</>}
+          连同标注（包括跳过标记和待确认的框）会从保存位置删除，<strong>不能恢复</strong>。以后再导入同一个视频也不会再抽出这些帧。
+        </p>
+        {deleteError && <p className="mg-field-error" role="alert">{deleteError}</p>}
+        <div className="dialog-actions">
+          <button type="button" className="mg-btn mg-secondary" data-dialog-initial-focus disabled={deleting} onClick={() => setDoomed(null)}>取消</button>
+          <button type="button" className="mg-btn mg-danger" disabled={deleting} onClick={() => void deleteDoomed()}>
+            {deleting ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={15} />}删除
+          </button>
+        </div>
+      </div>
+    </Dialog>}
 
     <section className="mg-panel an-side" aria-label="类别与标注框">
       <ClassPicker classes={classes} activeId={selected?.classId ?? activeClassId} boxes={boxes} onPick={pickClass} onClasses={acceptClasses} />

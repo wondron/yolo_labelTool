@@ -1,4 +1,5 @@
 export {
-  type Video, type VideoStatus, VIDEO_STATUS_TEXT, toVideo, toVideoList, isExtracting, pendingCount, withFrameMoved, expectedFrames,
+  type Video, type VideoStatus, type DeletedFrames, VIDEO_STATUS_TEXT, toVideo, toVideoList, toDeletedFrames, isExtracting,
+  pendingCount, withFrameMoved, expectedFrames,
 } from './model'
-export { listVideos, uploadVideo, deleteVideo, type UploadVideoOptions } from './api'
+export { listVideos, uploadVideo, deleteVideo, deleteFrames, type UploadVideoOptions } from './api'

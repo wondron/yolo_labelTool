@@ -40,9 +40,10 @@ class ExtractFramesUseCase:
 
     def run(self, job: ExtractionJob, should_stop: Callable[[], bool]) -> None:
         """Add the frames that are missing. Frames already there, and their labels, are never touched:
-        importing the same video again continues an interrupted import or makes it denser."""
+        importing the same video again continues an interrupted import or makes it denser. Frames deleted
+        on the page are not missing."""
         record, limit = job.record, self._settings.max_frames_per_video
-        have = set(self._videos.frame_indexes(job.workspace, record.key))
+        have = set(self._videos.frame_indexes(job.workspace, record.key)) | set(record.deleted_frames)
         reader = SampleReader(job.source, record.interval_seconds)
         total = 0
         for sample in reader.read(have, should_stop):

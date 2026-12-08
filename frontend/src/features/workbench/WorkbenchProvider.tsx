@@ -33,6 +33,8 @@ export interface Workbench {
   problem: string | null
   reconnect: () => void
   refreshVideos: () => Promise<void>
+  /** What an endpoint answered with after changing one video, e.g. deleting some of its frames. */
+  setVideo: (video: Video) => void
   /** A frame was saved: keeps the counts of its video right without reading every video again. */
   countFrame: (videoKey: string, from: FrameStatus, to: FrameStatus) => void
   refreshAutoLabel: () => Promise<void>
@@ -131,6 +133,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     return getVideoDetect(since, previous)
   }, setVideoDetect), [refresh])
   const refreshWhack = useCallback(() => refresh(() => getWhackStatus(), setWhack), [refresh])
+  const setVideo = useCallback((video: Video) => {
+    setVideos(current => current.map(entry => entry.key === video.key ? video : entry))
+  }, [])
   const countFrame = useCallback((videoKey: string, from: FrameStatus, to: FrameStatus) => {
     if (from !== to) setVideos(current => current.map(video => video.key === videoKey ? withFrameMoved(video, from, to) : video))
   }, [])
@@ -250,8 +255,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<Workbench>(() => ({
     connection, workspace, videos, classes, autoLabel, trainExport, videoDetect, whack, loaded, problem,
-    reconnect, refreshVideos, countFrame, refreshAutoLabel, refreshTrainExport, setClasses, setAutoLabel, setTrainExport,
+    reconnect, refreshVideos, setVideo, countFrame, refreshAutoLabel, refreshTrainExport, setClasses, setAutoLabel, setTrainExport,
     refreshVideoDetect, setVideoDetect, refreshWhack, setWhack, adoptWorkspace,
-  }), [connection, workspace, videos, classes, autoLabel, trainExport, videoDetect, whack, loaded, problem, reconnect, refreshVideos, countFrame, refreshAutoLabel, refreshTrainExport, refreshVideoDetect, refreshWhack, adoptWorkspace])
+  }), [connection, workspace, videos, classes, autoLabel, trainExport, videoDetect, whack, loaded, problem, reconnect, refreshVideos, setVideo, countFrame, refreshAutoLabel, refreshTrainExport, refreshVideoDetect, refreshWhack, adoptWorkspace])
   return <WorkbenchContext value={value}>{children}</WorkbenchContext>
 }

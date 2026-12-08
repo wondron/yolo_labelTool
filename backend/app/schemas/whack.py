@@ -4,6 +4,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.videos import VideoItem
 from app.services.whack.config import LIMITS
 
 ClassRoleWire = Literal["mole", "boss", "skip", "kill_self", "kill_other", "boss_hit", "boss_reward", "boss_stolen",
@@ -51,6 +52,8 @@ class WhackConfigItem(BaseModel):
     scene_change_ms: int
     keyframes: KeyframeModeWire
     preview_fps: int
+    clip_seconds: int = Field(description="保留数据：内存里留最近多少秒的画面")
+    clip_fps: int = Field(description="保留数据：每秒留几帧")
     class_roles: dict[str, ClassRoleWire]
 
 
@@ -84,6 +87,8 @@ class WhackConfigPatch(BaseModel):
     scene_change_ms: _limited("scene_change_ms", int) = None
     keyframes: KeyframeModeWire | None = None
     preview_fps: _limited("preview_fps", int) = None
+    clip_seconds: _limited("clip_seconds", int) = None
+    clip_fps: _limited("clip_fps", int) = None
     class_roles: dict[Annotated[str, Field(min_length=1, max_length=100)], ClassRoleWire] | None = None
 
 
@@ -269,6 +274,16 @@ class WhackCalibrationItem(BaseModel):
     error: str | None
 
 
+class WhackClipItem(BaseModel):
+    """保留数据: the frames in memory now. Kept from the connection on; still there after it ended."""
+
+    frames: int = Field(description="内存里有几帧")
+    seconds: float = Field(description="这些帧覆盖多少秒")
+    bytes: int = Field(description="占多少内存（JPEG）")
+    keep_seconds: int = Field(description="参数 clip_seconds：最多留最近多少秒")
+    fps: int = Field(description="参数 clip_fps：每秒留几帧")
+
+
 class WhackStatusResponse(BaseModel):
     """Also what /api/whack/ws pushes, a few times a second."""
 
@@ -288,7 +303,15 @@ class WhackStatusResponse(BaseModel):
     layout: WhackLayoutItem
     recent: list[WhackRecentItem]
     calibration: WhackCalibrationItem | None
+    clip: WhackClipItem
     store_error: str | None
+
+
+class WhackClipResponse(BaseModel):
+    ok: bool = True
+    video: VideoItem = Field(description="存成的视频，和 /api/videos 列出的一样，可以直接标注")
+    frames: int = Field(description="存了几帧")
+    seconds: float = Field(description="覆盖多少秒")
 
 
 # -- records --------------------------------------------------------------------------------------

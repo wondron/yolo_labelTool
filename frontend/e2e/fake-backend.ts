@@ -1,7 +1,7 @@
 import type { Page, Route } from '@playwright/test'
 import type {
   AnnotationResponseWire, ApplyDefaultOnnxRequestWire, AutoLabelJobWire, BoxWire, BuildDatasetRequestWire,
-  DetectFrameRequestWire, FrameStatusWire, SaveAnnotationRequestWire, StartAutoLabelRequestWire, StartExportRequestWire,
+  DeleteFramesRequestWire, DetectFrameRequestWire, FrameStatusWire, SaveAnnotationRequestWire, StartAutoLabelRequestWire, StartExportRequestWire,
   StartTrainRequestWire, TrainExportJobWire, VideoItemWire,
 } from '../src/shared/api'
 
@@ -62,6 +62,8 @@ export class FakeBackend {
   readonly trainRequests: StartTrainRequestWire[] = []
   readonly exportRequests: StartExportRequestWire[] = []
   readonly applyRequests: ApplyDefaultOnnxRequestWire[] = []
+  /** The frame numbers of each delete, as the page sent them. */
+  readonly deleteRequests: number[][] = []
   cancelRequests = 0
   private trainLog: string[] = []
   private jobCount = 0
@@ -82,6 +84,16 @@ export class FakeBackend {
   /** What a run does to a frame nobody has decided. */
   suggest(key: string, index: number, classId = 0): void {
     Object.assign(this.frame(key, index), { status: 'suggested', boxes: [{ class_id: classId, x1: 0.25, y1: 0.25, x2: 0.5, y2: 0.5, confidence: 0.87 }] })
+  }
+
+  /** The counts of a video from its frames, as the real backend works them out on every read. */
+  private count(video: VideoItemWire): VideoItemWire {
+    const states = [...this.frames.get(video.key)!.values()].map(frame => frame.status)
+    video.frame_count = states.length
+    video.done_count = states.filter(status => status === 'done').length
+    video.suggested_count = states.filter(status => status === 'suggested').length
+    video.skipped_count = states.filter(status => status === 'skipped').length
+    return video
   }
 
   private openFrames(keys: string[]): [string, number][] {
@@ -195,13 +207,7 @@ export class FakeBackend {
       this.classes.push((request.postDataJSON() as { name: string }).name)
       await ok(classes())
     } else if (path === '/videos' && method === 'GET') {
-      for (const video of this.videos) {
-        const states = [...this.frames.get(video.key)!.values()].map(frame => frame.status)
-        video.done_count = states.filter(status => status === 'done').length
-        video.suggested_count = states.filter(status => status === 'suggested').length
-        video.skipped_count = states.filter(status => status === 'skipped').length
-      }
-      await ok({ videos: this.videos })
+      await ok({ videos: this.videos.map(video => this.count(video)) })
     } else if (path === '/videos' && method === 'POST') {
       const name = url.searchParams.get('name')!
       this.uploads.push({ name, interval: url.searchParams.get('interval_seconds')!, bytes: request.postDataBuffer()?.length ?? 0 })
@@ -277,6 +283,15 @@ export class FakeBackend {
         train: { images: 4, backgrounds: 1, boxes: 5 }, val: { images: 1, backgrounds: 0, boxes: 1 },
         classes: this.classes.map((name, id) => ({ id, name, train: 5 - id, val: id })),
       })
+    } else if (method === 'POST' && /^\/videos\/[^/]+\/frames\/delete$/.test(path)) {
+      const key = path.split('/')[2]
+      const frames = this.frames.get(key)
+      const video = this.videos.find(entry => entry.key === key)
+      if (!frames || !video) { await fail(404, 'VIDEO_NOT_FOUND', '没有这个视频，可能已被删除'); return }
+      const { indexes } = request.postDataJSON() as DeleteFramesRequestWire
+      this.deleteRequests.push(indexes)
+      const deleted = [...new Set(indexes)].filter(number => frames.delete(number)).length
+      await ok({ deleted, video: this.count(video) })
     } else {
       const [, key, index, resource] = /^\/videos\/([^/]+)\/frames(?:\/(\d+)\/(\w+))?$/.exec(path) ?? []
       const frames = key === undefined ? undefined : this.frames.get(key)
@@ -295,7 +310,8 @@ export class FakeBackend {
         return
       }
       if (resource !== 'annotation') { await route.fulfill({ contentType: 'image/svg+xml', body: PICTURE }); return }
-      const frame = frames.get(Number(index))!
+      const frame = frames.get(Number(index))
+      if (!frame) { await fail(404, 'FRAME_NOT_FOUND', '没有这一帧，可能已被删除'); return }
       if (method === 'PUT') {
         const body = request.postDataJSON() as SaveAnnotationRequestWire
         if (body.version !== `v${frame.version}`) { await fail(409, 'FRAME_CONFLICT', '这一帧的标注已被别的窗口或工具修改'); return }

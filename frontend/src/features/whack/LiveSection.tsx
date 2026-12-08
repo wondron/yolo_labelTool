@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  CircleStop, Info, LoaderCircle, MonitorSmartphone, OctagonX, Pencil, Play, RotateCcw, Save, ScanSearch, Trash2, X,
+  Archive, CircleStop, Info, LoaderCircle, MonitorSmartphone, OctagonX, Pencil, Play, RotateCcw, Save, ScanSearch, Trash2, X,
 } from 'lucide-react'
 import {
   calibrateWhackHoles, getWhackHoles, holesForFrame, isWhackTapping, putWhackHoles, resetWhackHoles, statusTitle,
-  whackPreviewUrl, type WhackCalibration, type WhackHoles, type WhackHolesState, type WhackStatus,
+  whackPreviewUrl, type WhackCalibration, type WhackClip, type WhackHoles, type WhackHolesState, type WhackStatus,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { HoleEditor } from './HoleEditor'
@@ -25,16 +25,30 @@ function calibrationText(calibration: WhackCalibration): string {
   return `自动标定失败：${calibration.error ?? '请重试'}`
 }
 
-/** Start / stop / emergency stop, the live preview with the holes, and setting the holes up. */
-export function LiveSection({ whack, stream, busy, estopping, onStart, onStop, onEstop, onStatus, onBanner }: {
+/** Why 保留数据 cannot be pressed now; undefined when it can. */
+function keepBlocked(clip: WhackClip, connected: boolean, saveDirReady: boolean): string | undefined {
+  if (!saveDirReady) return '还没有可用的保存位置：先在左下角「保存位置」选一个目录'
+  if (clip.frames > 0) return undefined
+  return connected ? '正在缓存画面…' : '连接设备后才会缓存最近的画面；已经保留过的不会再存一次'
+}
+
+/** Start / stop / emergency stop, 保留数据, the live preview with the holes, and setting the holes up. */
+export function LiveSection({
+  whack, stream, busy, estopping, keeping, saveDirReady, onStart, onStop, onEstop, onKeep, onStatus, onBanner,
+}: {
   whack: WhackStatus | null
   /** Changes with each new connection. */
   stream: number
   busy: WhackCommand | null
   estopping: boolean
+  /** 保留数据 is being saved. */
+  keeping: boolean
+  /** A save directory is in use: 保留数据 writes into it. */
+  saveDirReady: boolean
   onStart: () => void
   onStop: () => void
   onEstop: () => void
+  onKeep: () => void
   onStatus: (status: WhackStatus) => void
   onBanner: ShowBanner
 }) {
@@ -129,6 +143,8 @@ export function LiveSection({ whack, stream, busy, estopping, onStart, onStop, o
               : undefined
   const loop = whack?.loop ?? null
   const shownHoles = draft ?? holes?.holes ?? null
+  const clip = whack?.clip ?? null
+  const keepTitle = clip ? keepBlocked(clip, connected, saveDirReady) : undefined
 
   return (
     <section className="mg-panel wk-live">
@@ -153,6 +169,15 @@ export function LiveSection({ whack, stream, busy, estopping, onStart, onStop, o
             <button type="button" className="mg-btn mg-secondary" disabled={busy !== null} onClick={onStop}
               title="做完正在进行的那次点击后停止；还在场的地鼠记为不确定">
               {busy === 'stop' ? <LoaderCircle size={15} className="wk-spin" /> : <CircleStop size={15} />}停止
+            </button>
+          )}
+          {clip && (
+            <button type="button" className="mg-btn mg-secondary wk-keep" disabled={keepTitle !== undefined || keeping}
+              title={keepTitle ?? `把最近 ${clip.seconds.toFixed(1)} 秒的原始画面（${clip.frames} 帧，不带框）存进保存位置，`
+                + '在标注工作台里像导入的视频一样标注'}
+              onClick={onKeep}>
+              {keeping ? <LoaderCircle size={15} className="wk-spin" /> : <Archive size={15} />}保留数据
+              {clip.frames > 0 && <small>{clip.seconds.toFixed(1)} 秒</small>}
             </button>
           )}
           <button type="button" className="mg-btn mg-danger wk-estop" disabled={estopping || state === 'idle'}

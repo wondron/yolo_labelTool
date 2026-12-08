@@ -10,7 +10,7 @@ from unittest import mock
 from app.core.config.settings import AutoLabelSettings, Settings
 from app.core import errors
 from app.services.whack.config import DEFAULT_HOLES
-from tests.support import AppCase
+from tests.support import AppCase, box
 from tests.whack_support import BEAR, DOG, FAST_CONFIG, MOLE, MOUSE, FakeGame, GameDetector, Spawn
 
 
@@ -316,3 +316,71 @@ class SettingsCase(WhackCase):
         self.assertEqual(self.client.get("/api/whack/keyframes/1/..%2Fwhack.db").status_code, 404)
         self.assertFails(self.client.get("/api/whack/keyframes/1/whack.db"), 404, "KEYFRAME_NOT_FOUND")
         self.assertEqual(self.client.get("/api/whack/sessions").json()["sessions"], [])
+
+
+class ClipCase(WhackCase):
+    """保留数据: the last seconds of the screen become a video to annotate."""
+
+    def keep(self) -> dict:
+        response = self.client.post("/api/whack/clip")
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()
+
+    def test_nothing_to_keep_before_connecting(self) -> None:
+        self.assertEqual(self.status()["clip"], {"frames": 0, "seconds": 0.0, "bytes": 0, "keep_seconds": 10, "fps": 10})
+        self.assertFails(self.client.post("/api/whack/clip"), 422, "WHACK_CLIP_EMPTY")
+
+    def test_settings(self) -> None:
+        body = self.client.get("/api/whack/config").json()
+        self.assertEqual((body["config"]["clip_seconds"], body["config"]["clip_fps"]), (10, 10))
+        self.assertEqual((body["limits"]["clip_seconds"], body["limits"]["clip_fps"]), ([1, 60], [1, 30]))
+        for wrong in ({"clip_seconds": 0}, {"clip_seconds": 61}, {"clip_fps": 0}, {"clip_fps": 31}, {"clip_fps": 1.5}):
+            self.assertFails(self.client.put("/api/whack/config", json=wrong), 422, "VALIDATION_ERROR")
+        changed = self.client.put("/api/whack/config", json={"clip_seconds": 3, "clip_fps": 5}).json()["config"]
+        self.assertEqual((changed["clip_seconds"], changed["clip_fps"]), (3, 5))
+        self.assertEqual((self.status()["clip"]["keep_seconds"], self.status()["clip"]["fps"]), (3, 5))
+
+    def test_the_last_seconds_become_a_video(self) -> None:
+        self.client.put("/api/whack/config", json={"clip_seconds": 1, "clip_fps": 10})
+        self.connect(FakeGame(script=[]))
+        self.wait_for(lambda status: status["clip"]["frames"] >= 10)
+        time.sleep(0.3)  # it goes on, the oldest frames make room
+        clip = self.status()["clip"]
+        self.assertLessEqual(clip["frames"], 10)
+        self.assertLessEqual(clip["seconds"], 1.0)
+        self.assertGreater(clip["bytes"], 0)
+        self.assertEqual(self.client.post("/api/whack/disconnect").json()["state"], "idle")
+
+        body = self.keep()  # what was on the screen before it was disconnected
+        video = body["video"]
+        self.assertTrue(video["name"].startswith("打地鼠 "), video["name"])
+        self.assertEqual((video["status"], video["fps"], video["interval_seconds"]), ("ready", 10.0, 0.1))
+        self.assertEqual((video["width"], video["height"]), (320, 148))
+        self.assertEqual(body["frames"], video["frame_count"])
+        self.assertGreaterEqual(body["frames"], 5)
+        self.assertLessEqual(body["seconds"], 1.0)
+        frames = self.client.get(f"/api/videos/{video['key']}/frames").json()["frames"]
+        indexes = [frame["index"] for frame in frames]
+        self.assertEqual((indexes[0], indexes), (0, sorted(indexes)))
+        self.assertLess(indexes[-1], 10)
+        image = self.client.get(f"/api/videos/{video['key']}/frames/{indexes[-1]}/image")
+        self.assertEqual(image.status_code, 200)
+        self.assertEqual(image.content[:2], b"\xff\xd8")
+        self.assertEqual(self.client.get("/api/videos").json()["videos"][0]["key"], video["key"])
+
+        # kept once: nothing is left to keep until frames come again
+        self.assertEqual(self.status()["clip"]["frames"], 0)
+        self.assertFails(self.client.post("/api/whack/clip"), 422, "WHACK_CLIP_EMPTY")
+        # and annotated like any imported video
+        self.add_classes("老鼠")
+        self.annotate(video["key"], indexes[0], [box()])
+        self.assertEqual(self.client.get("/api/videos").json()["videos"][0]["done_count"], 1)
+
+    def test_kept_again_while_connected(self) -> None:
+        self.connect(FakeGame(script=[]))
+        self.wait_for(lambda status: status["clip"]["frames"] >= 3)
+        first = self.keep()["video"]
+        self.wait_for(lambda status: status["clip"]["frames"] >= 3)
+        second = self.keep()["video"]
+        self.assertNotEqual(first["key"], second["key"])
+        self.assertEqual(len(self.client.get("/api/videos").json()["videos"]), 2)

@@ -30,6 +30,7 @@ export class AnnotationSaver {
   private current: Snapshot
   private timer: ReturnType<typeof setTimeout> | null = null
   private running: Promise<boolean> | null = null
+  private abandoned = false
   private readonly options: Options
 
   constructor(options: Options) {
@@ -44,7 +45,7 @@ export class AnnotationSaver {
   }
 
   update(snapshot: Snapshot): void {
-    if (snapshot === this.current) return
+    if (this.abandoned || snapshot === this.current) return
     this.current = snapshot
     this.cancelTimer()
     if (this.running) return // its loop picks the change up
@@ -66,8 +67,18 @@ export class AnnotationSaver {
     this.current = this.saved
   }
 
+  /**
+   * The frame is being deleted: nothing more is written, not even what is unsaved. Resolves once the write
+   * under way, if any, has ended, so none can arrive after the frame is gone.
+   */
+  async abandon(): Promise<void> {
+    this.abandoned = true
+    this.discard()
+    await this.running
+  }
+
   private async write(): Promise<boolean> {
-    while (!this.isSaved) {
+    while (!this.isSaved && !this.abandoned) {
       const snapshot = this.current
       this.options.onState({ kind: 'saving' })
       try {

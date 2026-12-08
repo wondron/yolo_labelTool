@@ -19,7 +19,8 @@ from app.services.browse_videos import VideoView
 router = APIRouter(prefix="/api/videos", tags=["videos"])
 
 
-def _item(view: VideoView) -> VideoItem:
+def video_item(view: VideoView) -> VideoItem:
+    """A video as /api/videos lists it; also what other endpoints answer with after changing one."""
     record = asdict(view.record)
     return VideoItem(
         **{name: record[name] for name in VideoItem.model_fields if name in record},
@@ -43,7 +44,7 @@ def _item(view: VideoView) -> VideoItem:
     responses=error_statuses(503),
 )
 def list_videos(state: StateDep, workspace: WorkspaceDep) -> VideoListResponse:
-    return VideoListResponse(videos=[_item(view) for view in state.browse_videos.list(workspace)])
+    return VideoListResponse(videos=[video_item(view) for view in state.browse_videos.list(workspace)])
 
 
 @router.post(
@@ -84,7 +85,7 @@ async def upload_video(
         )
     except ClientDisconnect as exc:  # nobody reads this answer; it keeps the log free of a stack trace
         raise errors.bad_request(f"上传中断：{name}") from exc
-    return VideoResponse(video=_item(await run_in_threadpool(state.browse_videos.view, workspace, record)))
+    return VideoResponse(video=video_item(await run_in_threadpool(state.browse_videos.view, workspace, record)))
 
 
 @router.delete(

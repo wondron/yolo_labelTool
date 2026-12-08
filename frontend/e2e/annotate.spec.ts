@@ -247,3 +247,33 @@ test('刷新后回到同一帧；没有类别时提示先添加', async ({ page 
   await drag(page, [0.2, 0.2], [0.4, 0.4])
   await expect.poll(() => backend.frame('kitchen', 3).boxes.length).toBe(1)
 })
+
+test('删除图片：删掉当前帧就到下一张，多选时按住 Shift 选一段一起删', async ({ page }) => {
+  await page.goto('/')
+  await settled(page, 0)
+  await drag(page, [0.25, 0.25], [0.5, 0.75]) // a change not saved yet goes with the frame
+  await page.getByRole('button', { name: '删除当前图片', exact: true }).click()
+  const one = page.getByRole('dialog', { name: '删除这张图片？' })
+  await one.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(one).toHaveCount(0)
+  await settled(page, 1)
+  expect(backend.deleteRequests).toEqual([[0]])
+  expect(backend.frames.get('kitchen')!.has(0)).toBe(false)
+  await expect(page.locator('.an-notice')).toHaveText('已删除 1 张图片')
+
+  const list = page.getByRole('list', { name: '帧列表' })
+  await expect(list.getByRole('listitem')).toHaveCount(4)
+  await page.getByRole('button', { name: '选择', exact: true }).click()
+  await list.getByRole('checkbox', { name: /第 2 帧/ }).click()
+  await list.getByRole('checkbox', { name: /第 4 帧/ }).click({ modifiers: ['Shift'] })
+  await expect(page.locator('.an-pick-count')).toHaveText('已选 3')
+  await page.locator('.an-pick-bar').getByRole('button', { name: '删除', exact: true }).click()
+  const many = page.getByRole('dialog', { name: '删除 3 张图片？' })
+  await many.getByRole('button', { name: '删除', exact: true }).click()
+  await expect(many).toHaveCount(0)
+  expect(backend.deleteRequests).toEqual([[0], [2, 3, 4]])
+  await expect(list.getByRole('checkbox')).toHaveCount(1) // still picking, with nothing picked
+  await expect(page.locator('.an-pick-count')).toHaveText('已选 0')
+  await settled(page, 1) // the open frame was not one of them
+  await expect(page.locator('.an-video small')).toContainText('共 1 帧')
+})

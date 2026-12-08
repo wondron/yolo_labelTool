@@ -1,4 +1,6 @@
-import type { FrameStatusWire, VideoItemWire, VideoListResponseWire, VideoResponseWire, VideoStatusWire } from '../../shared/api'
+import type {
+  DeleteFramesResponseWire, FrameStatusWire, VideoItemWire, VideoListResponseWire, VideoResponseWire, VideoStatusWire,
+} from '../../shared/api'
 import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../shared/lib'
 
 export type VideoStatus = VideoStatusWire
@@ -77,6 +79,21 @@ export function toVideoList(value: unknown): Video[] | null {
 
 export function toVideoDetail(value: unknown): Video | null {
   return toVideo(untrusted<VideoResponseWire>(value)?.video)
+}
+
+export interface DeletedFrames {
+  /** How many of the frames were still there. */
+  deleted: number
+  /** The video with its counts after deleting. */
+  video: Video
+}
+
+export function toDeletedFrames(value: unknown): DeletedFrames | null {
+  const body = untrusted<DeleteFramesResponseWire>(value)
+  const deleted = asCount(body?.deleted)
+  const video = toVideo(body?.video)
+  if (deleted === null || !video) return null
+  return { deleted, video }
 }
 
 /** Frames are still being added. */

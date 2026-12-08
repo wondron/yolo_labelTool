@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 
 from app.core.enums import FrameStatus, VideoStatus
 from app.repositories.labels import LabelsRepository
@@ -88,3 +89,29 @@ class BrowseVideosUseCase:
         with self._worker.hold(workspace, key), workspace.lock:
             self._videos.delete(workspace, record)
             self._worker.forget(workspace, key)
+
+    def delete_frames(self, workspace: Workspace, key: str, indexes: Iterable[int]) -> int:
+        """Some frames of a video, each with its labels and thumbnail; returns how many of them were there
+        (asking again for one that is gone is not an error, so a request can be repeated). VIDEO_BUSY while
+        the video is being extracted.
+
+        Their numbers are added to the video's record first: importing the same video again, to make it
+        denser, does not bring them back, also when this stops halfway. Then frame by frame, the labels
+        before the image, each under the lock that saving an annotation takes: a save either finds the
+        frame and is deleted with it, or does not find it (FRAME_NOT_FOUND); an auto-labelling run checks
+        the image under the same lock before it writes a suggestion."""
+        self._videos.get(workspace, key)  # VIDEO_NOT_FOUND before anything is held
+        wanted = set(indexes)
+        with self._worker.idle(workspace, key):
+            with workspace.lock:
+                record = self._videos.get(workspace, key)
+                gone = sorted(wanted.intersection(self._videos.frame_indexes(workspace, key)))
+                if not gone:
+                    return 0
+                deleted = tuple(sorted({*record.deleted_frames, *gone}))
+                self._videos.save(workspace, replace(record, deleted_frames=deleted))
+            for index in gone:
+                with workspace.lock:  # frame by frame: other windows can save in between
+                    self._labels.delete(workspace, key, frame_name(key, index))
+                    self._videos.delete_frame(workspace, key, index)
+        return len(gone)

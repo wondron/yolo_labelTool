@@ -86,6 +86,7 @@ ERROR_CODES: dict[str, ErrorSpec] = {
     "WHACK_NOT_CONNECTED": ErrorSpec(409),
     "WHACK_HOLES_MISSING": ErrorSpec(422),
     "WHACK_CALIBRATION_EMPTY": ErrorSpec(422),
+    "WHACK_CLIP_EMPTY": ErrorSpec(422),
     "KEYFRAME_NOT_FOUND": ErrorSpec(404),
 }
 
@@ -345,6 +346,11 @@ def whack_holes_missing(detail: str) -> AppError:
 
 def whack_calibration_empty(detail: str) -> AppError:
     return AppError("WHACK_CALIBRATION_EMPTY", detail)
+
+
+def whack_clip_empty(detail: str) -> AppError:
+    """保留数据 with nothing in memory: never connected, or every frame was kept already."""
+    return AppError("WHACK_CLIP_EMPTY", detail)
 
 
 def keyframe_not_found(detail: str) -> AppError:

@@ -3,7 +3,7 @@ import type { WhackConfigWire, WhackStatusWire } from '../../shared/api'
 import {
   clampTunable, holesForFrame, isWhackActive, isWhackTapping, reasonLabel, resultOf, slotLabel, statusTitle,
   toConfigPatch, toHolesBody, toWhackConfigState, toWhackEventDetail, toWhackHolesState, toWhackSessions,
-  toWhackStats, toWhackStatus, toWhackTrend,
+  toWhackKeptClip, toWhackStats, toWhackStatus, toWhackTrend,
 } from './model'
 
 const SESSION = {
@@ -42,6 +42,7 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
         effect_class: '狮子打掉', effect_role: 'kill_other', at: '2026-12-06T10:00:15+08:00' },
     ],
     calibration: null,
+    clip: { frames: 98, seconds: 9.8, bytes: 5_200_000, keep_seconds: 10, fps: 10 },
     store_error: null,
     ...patch,
   }
@@ -52,7 +53,7 @@ const CONFIG: WhackConfigWire = {
   max_clicks_per_mole: 80, appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
   switch_ms: 800, cooldown_ms: 300, effect_wait_ms: 1500, effect_lead_ms: 600, effect_margin: 0.25,
   reward_wait_ms: 3000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
-  scene_change_ms: 400, keyframes: 'all', preview_fps: 12,
+  scene_change_ms: 400, keyframes: 'all', preview_fps: 12, clip_seconds: 10, clip_fps: 10,
   class_roles: { 小怪打掉: 'kill_self', 小怪被抢: 'kill_other', 龙: 'skip', 狮子打掉: 'boss_hit', 狮子奖励: 'boss_reward' },
 }
 
@@ -70,6 +71,7 @@ describe('whack status', () => {
     expect(mapped.recent.map(entry => entry.result)).toEqual(['uncertain', 'stolen'])
     expect(mapped.rewardShowing).toBe(false)
     expect(mapped.layout?.points).toHaveLength(2)
+    expect(mapped.clip).toEqual({ frames: 98, seconds: 9.8, bytes: 5_200_000, keepSeconds: 10, fps: 10 })
     expect(isWhackTapping(mapped)).toBe(true)
     expect(statusTitle(mapped)).toBe('正在点击')
   })
@@ -91,6 +93,20 @@ describe('whack status', () => {
     expect(toWhackStatus({ ...status(), session: { id: 1 } })).toBeNull()
     expect(toWhackStatus({ ...status(), layout: { points: [{ x: 2, y: 0 }], regions: [] } })).toBeNull()
     expect(toWhackStatus({ ...status(), layout: { points: [], regions: [{ slot: 2, holes: [] }] } })).toBeNull()
+    expect(toWhackStatus({ ...status(), clip: { frames: -1, seconds: 0, bytes: 0, keep_seconds: 10, fps: 10 } })).toBeNull()
+  })
+
+  it('takes a backend that keeps nothing in memory', () => {
+    const { clip: _, ...older } = status()
+    expect(toWhackStatus(older)?.clip).toBeNull()
+  })
+
+  it('reads the video 保留数据 made', () => {
+    const video = { key: '打地鼠_2026-12-07_18_47_07_09da66d8', name: '打地鼠 2026-12-07 18:47:07' }
+    expect(toWhackKeptClip({ ok: true, video, frames: 98, seconds: 9.8 })).toEqual({
+      videoKey: video.key, videoName: video.name, frames: 98, seconds: 9.8,
+    })
+    expect(toWhackKeptClip({ ok: true, video: null, frames: 98, seconds: 9.8 })).toBeNull()
   })
 
   it('tells 打掉 from 被抢 and names the boss places', () => {
@@ -135,6 +151,8 @@ describe('whack config', () => {
     expect(toConfigPatch({ tapIntervalMs: 120, rewardWaitMs: 2500, classRoles: { 龙: 'mole' } })).toEqual({
       tap_interval_ms: 120, reward_wait_ms: 2500, class_roles: { 龙: 'mole' },
     })
+    expect(toConfigPatch({ clipSeconds: 20, clipFps: 5 })).toEqual({ clip_seconds: 20, clip_fps: 5 })
+    expect(state.config.clipSeconds).toBe(10)
   })
 
   it('keeps a typed value inside its limits', () => {

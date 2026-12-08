@@ -53,8 +53,10 @@ class ExtractionWorker:
         with self._changed:
             previous = self._latest.get(job.slot)
             active = previous is not None and previous.status in (VideoStatus.QUEUED, VideoStatus.EXTRACTING)
-            if active or job.slot in self._held:
+            if active:
                 raise errors.video_busy("这个视频正在抽帧，请等它完成")
+            if job.slot in self._held:
+                raise errors.video_busy("这个视频正在删除或正在删除其中的图片，请稍后再上传")
             register()
             self._latest[job.slot] = job
             self._queue.append(job)
@@ -88,6 +90,24 @@ class ExtractionWorker:
                 )
                 if not free:
                     raise errors.video_busy("这个视频还在抽帧，暂时停不下来，请稍后再试")
+            yield
+        finally:
+            with self._changed:
+                self._held.discard(slot)
+
+    @contextmanager
+    def idle(self, workspace: Workspace, key: str) -> Iterator[None]:
+        """Inside the block nothing writes frames of this video and no extraction of it starts. Unlike hold(),
+        one queued or under way is not stopped: VIDEO_BUSY until it has finished (deleting some frames must
+        not cost the user the rest of an extraction)."""
+        slot = (workspace.root, key)
+        with self._changed:
+            if slot in self._held:
+                raise errors.video_busy("这个视频正在删除或正在删除其中的图片，请稍后再试")
+            if (self._current is not None and self._current.slot == slot) or any(job.slot == slot for job in self._queue):
+                raise errors.video_busy("这个视频正在抽帧，请等抽完再删除图片")
+            self._held.add(slot)
+        try:
             yield
         finally:
             with self._changed:

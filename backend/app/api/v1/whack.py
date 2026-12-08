@@ -1,7 +1,8 @@
 """打地鼠: /api/whack. The loop runs in the backend; the page only shows it and steers it.
 
-REST for commands, configuration, hole calibration and records; a WebSocket that pushes the status a few
-times a second; an MJPEG stream of the frames with the holes and detections drawn on.
+REST for commands, configuration, hole calibration, records and 保留数据 (the last seconds of the screen
+into the save directory, to be annotated); a WebSocket that pushes the status a few times a second; an
+MJPEG stream of the frames with the holes and detections drawn on.
 """
 
 import asyncio
@@ -13,7 +14,8 @@ from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import StateDep
+from app.api.deps import StateDep, WorkspaceDep
+from app.api.v1.videos import video_item
 from app.bootstrap.state import ApplicationState
 from app.core import errors
 from app.core.enums import ClassRole
@@ -25,6 +27,7 @@ from app.schemas.whack import (
     TrendAxis,
     WhackCalibrateRequest,
     WhackClassItem,
+    WhackClipResponse,
     WhackConfigItem,
     WhackConfigPatch,
     WhackConfigResponse,
@@ -109,6 +112,27 @@ def post_stop(state: StateDep) -> WhackStatusResponse:
 def post_estop(state: StateDep) -> WhackStatusResponse:
     state.whack.estop()
     return _status(state)
+
+
+# -- 保留数据 --------------------------------------------------------------------------------------
+
+
+@router.post("/api/whack/clip", response_model=WhackClipResponse, status_code=201,
+             summary="Keep the last seconds of the screen as annotation data",
+             description="把内存里最近 clip_seconds 秒的画面（每秒 clip_fps 帧，原始画面，不带框）存进当前保存位置，"
+                         "成为一个可以标注的视频（名字是「打地鼠 + 第一帧的时间」）。存过的帧从内存里去掉，不会存两次。"
+                         "连接设备后开始缓存；断开（包括急停）后仍可以保存断开前的画面，直到下次连接的画面把它们挤掉。"
+                         "内存里没有画面时返回 WHACK_CLIP_EMPTY（422）。",
+             responses=error_statuses(422, 503, 507))
+def post_clip(state: StateDep, workspace: WorkspaceDep) -> WhackClipResponse:
+    frames = state.whack.clip.frames()
+    if not frames:
+        raise errors.whack_clip_empty("没有可以保留的画面：连接设备后才会缓存最近的画面，已经保留过的不会再存一次")
+    fps = state.whack.config.clip_fps
+    record = state.import_clip.save(workspace, frames, fps=fps)
+    state.whack.clip.drop_through(frames[-1].t)
+    view = state.browse_videos.view(workspace, record)
+    return WhackClipResponse(video=video_item(view), frames=view.frame_count, seconds=round(record.duration_seconds, 1))
 
 
 # -- configuration --------------------------------------------------------------------------------

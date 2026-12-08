@@ -2,9 +2,9 @@ import { apiUrl, checked, requestJson } from '../../shared/api'
 import type { WhackConnectRequestWire } from '../../shared/api'
 import {
   toConfigPatch, toHolesBody, toWhackConfigState, toWhackDevices, toWhackEventDetail, toWhackEventsPage,
-  toWhackHolesState, toWhackSessions, toWhackStats, toWhackStatus, toWhackTrend,
+  toWhackHolesState, toWhackKeptClip, toWhackSessions, toWhackStats, toWhackStatus, toWhackTrend,
   type WhackConfig, type WhackConfigState, type WhackDevices, type WhackEffectFilter, type WhackEventDetail,
-  type WhackEventsPage, type WhackHoles, type WhackHolesState, type WhackResult, type WhackSessionRow,
+  type WhackEventsPage, type WhackHoles, type WhackHolesState, type WhackKeptClip, type WhackResult, type WhackSessionRow,
   type WhackStats, type WhackStatus, type WhackTrend, type WhackTrendAxis,
 } from './model'
 
@@ -78,6 +78,15 @@ export async function putWhackHoles(holes: WhackHoles): Promise<WhackHolesState>
 export async function resetWhackHoles(): Promise<WhackHolesState> {
   const action = '恢复默认洞位'
   return checked(toWhackHolesState(await requestJson('/api/whack/holes', { method: 'DELETE', action })), action)
+}
+
+/**
+ * 保留数据: the last seconds of the screen in memory become a video of the save directory, to annotate. They
+ * leave the memory, so the next call keeps what came after. Still works after disconnecting.
+ */
+export async function saveWhackClip(): Promise<WhackKeptClip> {
+  const action = '保留数据'
+  return checked(toWhackKeptClip(await requestJson('/api/whack/clip', { method: 'POST', action })), action)
 }
 
 /** Collects where moles show up for `seconds`, then clusters them into holes; progress is in the status. */

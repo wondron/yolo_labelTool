@@ -14,6 +14,7 @@ from app.services.auto_label import AutoLabelUseCase
 from app.services.browse_videos import BrowseVideosUseCase
 from app.services.build_dataset import BuildDatasetUseCase
 from app.services.extract_frames import ExtractFramesUseCase
+from app.services.import_clip import ImportClipUseCase
 from app.services.import_video import ImportVideoUseCase
 from app.services.train_export import TrainExportEngine, build_engine
 from app.services.video_detect import VideoDetectEngine, build_engine as build_video_detect_engine
@@ -34,6 +35,7 @@ class ApplicationState:
     worker: ExtractionWorker
     browse_videos: BrowseVideosUseCase
     import_video: ImportVideoUseCase
+    import_clip: ImportClipUseCase  # 保留数据 of whack-a-mole
     build_dataset: BuildDatasetUseCase
     auto_label: AutoLabelUseCase
     auto_label_worker: AutoLabelWorker
@@ -68,6 +70,7 @@ def build_state(settings: Settings) -> ApplicationState:
         get_auto_label_status=get_auto_label_status,
         get_train_export_busy=train_export.is_busy,
         get_video_detect_busy=video_detect.is_busy,
+        jpeg_quality=settings.video.jpeg_quality,  # kept frames become annotation data like extracted ones
     )
     return ApplicationState(
         settings=settings,
@@ -78,6 +81,7 @@ def build_state(settings: Settings) -> ApplicationState:
         worker=worker,
         browse_videos=BrowseVideosUseCase(videos, labels, worker),
         import_video=ImportVideoUseCase(videos, worker, settings.video),
+        import_clip=ImportClipUseCase(videos, settings.video),
         build_dataset=BuildDatasetUseCase(videos, labels, classes),
         auto_label=auto_label,
         auto_label_worker=auto_label_worker,

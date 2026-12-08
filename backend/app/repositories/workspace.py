@@ -53,6 +53,35 @@ def atomic_write(path: Path, data: bytes, *, durable: bool = False) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def read_file(path: Path) -> bytes:
+    """The bytes of a file that atomic_write may be replacing at this moment: Windows refuses to open it
+    while the old one is being swapped out, which is waited out for a moment."""
+    for attempt in range(10):
+        try:
+            return path.read_bytes()
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.01)
+    raise AssertionError("unreachable")
+
+
+def remove_file(path: Path) -> bool:
+    """Delete path; False when it was not there. Windows refuses while someone has the file open (a virus
+    scanner, the image being sent to the page): that is waited out for a moment."""
+    for attempt in range(10):
+        try:
+            path.unlink()
+            return True
+        except FileNotFoundError:
+            return False
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.03)
+    return False
+
+
 class Workspace:
     """Paths inside one save directory."""
 

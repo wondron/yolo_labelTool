@@ -30,6 +30,8 @@
 
 /* Live */
 .wk-controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.wk-keep small { margin-left: 2px; font-size: 12px; font-weight: 500; opacity: .75; font-variant-numeric: tabular-nums; }
+.wk-banner-action { margin-left: 8px; }
 .wk-estop kbd {
   margin-left: 4px; padding: 1px 5px; border-radius: 4px; background: rgba(255, 255, 255, .22);
   font-family: inherit; font-size: 11px; font-weight: 600;

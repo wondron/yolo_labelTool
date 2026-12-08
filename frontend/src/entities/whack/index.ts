@@ -1,7 +1,7 @@
 export {
   getWhackStatus, getWhackDevices, connectWhack, disconnectWhack, startWhack, stopWhack, estopWhack,
   getWhackConfig, putWhackConfig, resetWhackConfig, getWhackHoles, putWhackHoles, resetWhackHoles,
-  calibrateWhackHoles, getWhackStats, getWhackTrend, getWhackSessions, getWhackEvents, getWhackEvent,
+  calibrateWhackHoles, saveWhackClip, getWhackStats, getWhackTrend, getWhackSessions, getWhackEvents, getWhackEvent,
   whackPreviewUrl, whackKeyframeUrl, whackSocketUrl, type WhackEventsQuery, type WhackTrendQuery,
 } from './api'
 export {
@@ -13,14 +13,14 @@ export {
   isDeviceUsable, deviceEntryLabel, deviceStateLabel, clampTunable, holesForFrame,
   toWhackStatus, toWhackDevices, toWhackConfig, toWhackConfigState, toConfigPatch, toWhackHoles,
   toWhackHolesState, toHolesBody, toWhackStats, toWhackTrend, toWhackSessions, toWhackEvent, toWhackEventDetail,
-  toWhackEventsPage,
+  toWhackEventsPage, toWhackKeptClip,
   type WhackKind, type WhackTrendAxis, type WhackTrend, type WhackTrendBucket, type WhackTrendCell,
   type WhackTrendSeries,
   type WhackClassRole, type WhackOutcome, type WhackEffectRole, type WhackResult, type WhackRegion,
   type WhackLayout, type WhackHoleState, type WhackKeyframeMode, type WhackEffectFilter,
   type WhackEngineState, type WhackCalibrationStatus, type WhackFrameSize, type WhackDeviceInfo,
   type WhackModelInfo, type WhackLoopInfo, type WhackSession, type WhackSlot, type WhackRecent,
-  type WhackCalibration, type WhackStatus, type WhackDeviceEntry, type WhackDevices, type WhackConfig,
+  type WhackCalibration, type WhackClip, type WhackKeptClip, type WhackStatus, type WhackDeviceEntry, type WhackDevices, type WhackConfig,
   type WhackNumberKey, type WhackClass, type WhackConfigState, type WhackHolePoint, type WhackHoles,
   type WhackHolesState, type WhackHistogramBin, type WhackClassStats, type WhackStats, type WhackSessionRow,
   type WhackKeyframes, type WhackEvent, type WhackTap, type WhackEventDetail, type WhackEventsPage,

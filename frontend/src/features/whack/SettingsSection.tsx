@@ -70,6 +70,12 @@ const GROUPS: readonly { title: string; open?: boolean; fields: readonly Field[]
       { key: 'previewFps', label: '预览帧率', unit: '帧/秒', hint: '10–15 合适；只影响页面预览' },
     ],
   },
+  {
+    title: '保留数据', fields: [
+      { key: 'clipSeconds', label: '内存里保留最近', unit: '秒', hint: '点「保留数据」时存下的就是这么长' },
+      { key: 'clipFps', label: '每秒保留', unit: '帧', hint: '越多越占内存，最多占 512 MB，超出时先丢最早的' },
+    ],
+  },
 ]
 
 function shown(value: number, key: WhackNumberKey): string {
@@ -204,6 +210,12 @@ export function SettingsSection({ onBanner }: { onBanner: ShowBanner }) {
                 </select>
                 <small className="wk-setting-hint">出现、最后一帧和特效三张，存在数据目录 keyframes 下</small>
               </label>
+            )}
+            {group.title === '保留数据' && (
+              <p className="wk-hint">
+                {'连接设备后就在内存里缓存原始画面（不带框）；点画面上方的「保留数据」，把它存进当前保存位置，'
+                  + '成为标注工作台里的一个视频。断开或急停后还能保存断开前的画面。'}
+              </p>
             )}
           </details>
         ))}
