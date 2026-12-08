@@ -528,6 +528,7 @@ class WhackEngine:
         with self._lock:
             if self._run is not run:
                 return
+            found = run.tracker.dedupe(found)  # a boss read twice is one, for the preview and the flows as well
             run.frames += 1
             config = self.config
             run.holes_match = self.holes.aspect_matches(frame.width, frame.height)

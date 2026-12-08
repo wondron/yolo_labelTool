@@ -697,6 +697,45 @@ class BossCase(TrackerCase):
         [settled] = feed.settled
         self.assertEqual((settled.outcome, settled.session_id), (MoleOutcome.KILLED, 1))
 
+    def test_a_boss_read_twice_is_not_knocked_down(self) -> None:
+        """The model reads the standing lion as 狮子 and, surer even, as 狮子打掉 on the same box: it is the lion
+        standing, tapped on until it is knocked down indeed (狮子打掉 alone where it stood)."""
+        feed = self.feed
+        self.tracker.begin_session(1)
+        twice = (boss(LEFT), detection(LION_HIT, BOSS_BOXES[LEFT], 0.95))
+        feed.frames(10, *twice)
+        for _ in range(3):
+            feed.tap(LEFT)
+            feed.frames(3, *twice)
+        self.assertEqual(feed.state(LEFT), HoleState.HITTING)
+        self.assertEqual([t.slot for t in self.tracker.targets()], [LEFT])
+        feed.seconds(0.5, hit(LEFT))
+        self.assertEqual(feed.state(LEFT), HoleState.BEATEN)
+        feed.seconds(1.0, reward())
+        [settled] = feed.settled
+        self.assertEqual((settled.outcome, settled.effect_role, settled.effect_class, len(settled.clicks)),
+                         (MoleOutcome.KILLED, ClassRole.KILL_SELF, "狮子奖励", 3))
+        self.assertIsNone(settled.reason)
+
+    def test_a_boss_read_too_unsurely_does_not_hide_its_knock_down(self) -> None:
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(LEFT))
+        feed.tap(LEFT)
+        feed.frames(3, boss(LEFT))
+        feed.frames(3, hit(LEFT), boss(LEFT, confidence=0.32))  # below the confidence it is followed at
+        self.assertEqual(feed.state(LEFT), HoleState.BEATEN)
+        self.assertEqual(self.tracker.targets(), [])
+
+    def test_only_a_bosss_own_knock_down_on_its_box_is_dropped(self) -> None:
+        lion, bear = boss(LEFT), boss(RIGHT, BEAR)
+        nearly = detection(LION_HIT, (0.23, 0.24, 0.45, 0.59), 0.6)  # the lion's box, a little off
+        kept = [lion, bear, hit(RIGHT), hit(LEFT, BEAR_HIT), soul(0.30)]  # another boss's, or not on its box
+        self.assertEqual(self.tracker.dedupe([hit(LEFT), lion, nearly, bear, hit(RIGHT), hit(LEFT, BEAR_HIT),
+                                              soul(0.30), hit(RIGHT, BEAR_HIT)]), kept)
+        unsure = [boss(LEFT, confidence=0.32), hit(LEFT)]
+        self.assertEqual(self.tracker.dedupe(unsure), unsure)
+
 
 class LifetimeCase(unittest.TestCase):
     """Every animal of a type stays up the same time unless it is knocked out: the default lifetimes,

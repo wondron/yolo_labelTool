@@ -21,6 +21,10 @@ reward, also while it shows again for a moment. An animal that vanished waits in
 outcome, while its slot may already show the next one; a boss of the same type seen in its place before
 then is that boss back.
 
+The model may read a standing boss twice, as X and as its 「X打掉」 on nearly the same box. That is X standing,
+not knocked down: the 「X打掉」 is dropped before anything looks at the frame (dedupe), whichever of the two the
+model was surer of. So a boss is knocked down by its 「X打掉」 seen without X on it.
+
 Every animal of a type stays up the same time (its lifetime, class_life_ms) unless it is knocked out.
 
 Outcomes (killed by us and stolen are both killed, told apart by effect_role: kill_self / kill_other):
@@ -119,6 +123,9 @@ _UNSEEN_KEEP_S = 180.0  # covers are remembered this long: longer than any anima
 # A 「X打掉」 knocks a boss down where it stands, at least this much of the boss's width: the small one
 # floating away afterwards is not another boss of the type knocked down
 _HIT_WIDTH = 0.4
+# A 「X打掉」 and an X seen in the same frame overlapping at least this much (intersection over union) are one
+# boss read twice. Two boss places a boss may stand in at once never overlap this much
+_SAME_BOX = 0.6
 _REPEAT_S = 5.0  # a reward or stolen class seen again within this long after a gap is the same one
 
 
@@ -141,6 +148,20 @@ def _distance(x: float, y: float, box: Box) -> float:
     """How far (x, y) is from the middle of box, in sizes of the box: 0.5 is its edge."""
     cx, cy = _center(box)
     return math.hypot((x - cx) / max(box[2] - box[0], 1e-6), (y - cy) / max(box[3] - box[1], 1e-6))
+
+
+def _box_of(found: Detection) -> Box:
+    return found.x1, found.y1, found.x2, found.y2
+
+
+def _overlap(a: Box, b: Box) -> float:
+    """Intersection over union of two boxes: 0 apart, 1 the same."""
+    width = min(a[2], b[2]) - max(a[0], b[0])
+    height = min(a[3], b[3]) - max(a[1], b[1])
+    if width <= 0 or height <= 0:
+        return 0.0
+    both = width * height
+    return both / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - both)
 
 
 @dataclass(frozen=True, slots=True)
@@ -524,6 +545,21 @@ class Tracker:
 
     # -- frames -------------------------------------------------------------------------------
 
+    def dedupe(self, detections: Sequence[Detection]) -> list[Detection]:
+        """A frame's detections with every boss read twice made one: a 「X打掉」 on nearly the box of an X seen
+        in the same frame, surely enough to be followed, is that X standing and is dropped, whichever of the two
+        the model was surer of. update() does this itself; the engine does it first, so that the page and the
+        flows see the frame as it is followed."""
+        sure = [(found.class_id, _box_of(found)) for found in detections
+                if self.role(found.class_id) is ClassRole.BOSS and found.confidence >= self.config.confidence]
+
+        def doubled(found: Detection) -> bool:
+            kind = self._boss_of.get(found.class_id)
+            return (kind is not None and self.role(found.class_id) is ClassRole.BOSS_HIT
+                    and any(class_id == kind and _overlap(box, _box_of(found)) >= _SAME_BOX for class_id, box in sure))
+
+        return [found for found in detections if not doubled(found)] if sure else list(detections)
+
     def update(self, *, t: float, width: int, height: int, detections: Sequence[Detection],
                image: np.ndarray | None = None) -> list[Settled]:
         """One frame: t is when it arrived. Returns the animals of a session whose outcome is now known."""
@@ -531,7 +567,7 @@ class Tracker:
             self._mark_all(FRAME_GAP)
         self._last_t = t
         self.frames += 1
-        seen_in, effects = self._assign(detections, width, height)
+        seen_in, effects = self._assign(self.dedupe(detections), width, height)
         self._follow_effects(effects, t, image)
         covered = self._follow_cover(t, bool(seen_in))
         for slot in self._slots.values():

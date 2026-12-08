@@ -11,7 +11,19 @@ from app.core.config.settings import AutoLabelSettings, Settings
 from app.core import errors
 from app.services.whack.config import DEFAULT_HOLES
 from tests.support import AppCase, box
-from tests.whack_support import BEAR, DOG, DRAGON, FAST_CONFIG, MOLE, MOUSE, FakeGame, GameDetector, Spawn
+from tests.whack_support import (
+    BEAR,
+    DOG,
+    DRAGON,
+    FAST_CONFIG,
+    LION,
+    LION_HIT,
+    MOLE,
+    MOUSE,
+    FakeGame,
+    GameDetector,
+    Spawn,
+)
 
 DOOR = (0.9, 0.0, 1.0, 0.1)  # the game's way to another room
 ROOM_SWITCH = {
@@ -32,13 +44,13 @@ class WhackCase(AppCase):
         super().setUp()
         self.engine = self.client.app.state.runtime.whack
 
-    def connect(self, game: FakeGame) -> dict:
+    def connect(self, game: FakeGame, detector: GameDetector | None = None) -> dict:
         def open_device(serial):
             game.open()
             return game, "fake phone"
 
         self.engine.open_device = open_device
-        self.engine.load_detector = lambda path: GameDetector(game)
+        self.engine.load_detector = lambda path: detector or GameDetector(game)
         self.addCleanup(game.close)
         response = self.client.post("/api/whack/connect", json={})
         self.assertEqual(response.status_code, 200, response.text)
@@ -145,6 +157,20 @@ class SessionCase(WhackCase):
         self.assertEqual(len(window.json()["events"]), len(events))
         self.assertEqual(self.client.get("/api/whack/events", params={"session_id": session, "from_s": 3600})
                          .json()["events"], [])
+
+    def test_a_boss_read_twice_is_tapped_until_knocked_down(self) -> None:
+        # The model reads the standing lion as 狮子 and, surer even, as 狮子打掉 on the same box
+        game = FakeGame(script=[Spawn(0.5, -2, LION, 4)])
+        self.fast()
+        self.connect(game, GameDetector(game, twice={LION: LION_HIT}))
+        session = self.client.post("/api/whack/start").json()["session"]["id"]
+        self.wait_for(lambda status: game.over and status["loop"]["pending"] == 0
+                      and all(slot["state"] in ("empty", "cooldown") for slot in status["slots"]), timeout=15)
+        self.client.post("/api/whack/stop")
+        self.assertEqual([(kill.class_id, kill.taps) for kill in game.kills], [(LION, 4)])
+        [event] = self.events(session)
+        self.assertEqual((event["class_name"], event["outcome"], event["effect_role"], event["effect_class"],
+                          event["clicks"]), ("狮子", "killed", "kill_self", "狮子奖励", 4))
 
     def test_only_one_kind_of_effect(self) -> None:
         response = self.client.get("/api/whack/stats", params={"effect": "kill_other"})

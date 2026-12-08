@@ -243,20 +243,24 @@ class FakeGame(Controller):
 
 
 class GameDetector:
-    """The model, played by the game: what the frame showed."""
+    """The model, played by the game: what the frame showed. twice: classes it also reads as another class on
+    the same box, and surer of that (a standing boss as its 「X打掉」, say)."""
 
     device = "CPU"
 
-    def __init__(self, game: FakeGame, names: dict[int, str] | None = None) -> None:
+    def __init__(self, game: FakeGame, names: dict[int, str] | None = None, twice: dict[int, int] | None = None) -> None:
         self.names = dict(names or NAMES)
         self._game = game
+        self._twice = dict(twice or {})
 
     def detect(self, image: np.ndarray, confidence: float, classes) -> list[Detection]:
         b, g, r = (int(v) for v in image[0, 0])
         number = b | (g << 8) | (r << 16)
         with self._game._lock:
             shown = list(self._game.shown.get(number, []))
-        return [d for d in shown if d.confidence >= confidence and d.class_id in classes]
+        misread = [dataclasses.replace(d, class_id=self._twice[d.class_id], confidence=0.95)
+                   for d in shown if d.class_id in self._twice]
+        return [d for d in shown + misread if d.confidence >= confidence and d.class_id in classes]
 
 
 # Fast enough for tests, strict enough to mean the same
