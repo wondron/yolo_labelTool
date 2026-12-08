@@ -1,8 +1,8 @@
 import type { CSSProperties } from 'react'
 import { ChartColumn, Gift } from 'lucide-react'
 import {
-  HOLE_STATE_LABELS, RESULT_LABELS, reasonLabel, slotLabel, type WhackHoleState, type WhackRecent, type WhackRegion,
-  type WhackSlot, type WhackStatus,
+  HOLE_STATE_LABELS, RESULT_LABELS, forecastTitle, forecastText, reasonLabel, slotLabel, tapsText, type WhackForecast,
+  type WhackHoleState, type WhackRecent, type WhackRegion, type WhackSlot, type WhackStatus,
 } from '../../entities/whack'
 import { around, boardGeometry, type BoardGeometry } from './board'
 
@@ -15,6 +15,9 @@ export const STATE_COLORS: Record<WhackHoleState, string> = {
   ended: '#00aaff',
   cooldown: '#6e6e6e',
 }
+
+/** What the next one of each type will take, by the type's name; a type with too few records has none. */
+export type Forecasts = ReadonlyMap<string, WhackForecast>
 
 /** Something stands in the slot, or is being decided. */
 const OCCUPIED: ReadonlySet<WhackHoleState> = new Set<WhackHoleState>(['confirmed', 'hitting', 'beaten', 'ended'])
@@ -39,15 +42,29 @@ function StateTag({ state }: { state: WhackHoleState }) {
   )
 }
 
-/** Who stands there and how often it has been tapped. */
-function present(slot: WhackSlot): string {
+function forecastOf(slot: WhackSlot, forecasts: Forecasts): WhackForecast | undefined {
+  return slot.className ? forecasts.get(slot.className) : undefined
+}
+
+/** Who stands there, how often it has been tapped and about how many taps its type takes: 「狼人 · 5／约 7 下」. */
+function present(slot: WhackSlot, forecasts: Forecasts): string {
   const name = slot.className ?? '未知'
-  return slot.clicks > 0 ? `${name} · 已点 ${slot.clicks}` : name
+  const forecast = forecastOf(slot, forecasts)
+  if (!forecast) return slot.clicks > 0 ? `${name} · 已点 ${slot.clicks}` : name
+  return slot.clicks > 0 ? `${name} · ${slot.clicks}／约 ${tapsText(forecast.expected)} 下` : `${name} · ${forecastText(forecast)}`
+}
+
+/** The same in a whole sentence, for the tooltip. */
+function presentTitle(slot: WhackSlot, forecasts: Forecasts): string {
+  const name = slot.className ?? '未知'
+  const forecast = forecastOf(slot, forecasts)
+  const tapped = `${name}：已点 ${slot.clicks} 下`
+  return forecast ? `${tapped}。${forecastTitle(name, forecast)}` : tapped
 }
 
 /** Under the state: who stands there now, else how the last one ended. */
-function SlotDetail({ slot }: { slot: WhackSlot | undefined }) {
-  if (slot && OCCUPIED.has(slot.state)) return <p title={present(slot)}>{present(slot)}</p>
+function SlotDetail({ slot, forecasts }: { slot: WhackSlot | undefined; forecasts: Forecasts }) {
+  if (slot && OCCUPIED.has(slot.state)) return <p title={presentTitle(slot, forecasts)}>{present(slot, forecasts)}</p>
   if (!slot?.lastResult) return <p className="wk-muted">—</p>
   const name = slot.lastClassName ?? '未知'
   const clicks = slot.lastClicks !== null ? ` · ${slot.lastClicks} 下` : ''
@@ -58,9 +75,10 @@ function SlotDetail({ slot }: { slot: WhackSlot | undefined }) {
   )
 }
 
-function Cell({ hole, slot, coveredBy, regions, style }: {
+function Cell({ hole, slot, forecasts, coveredBy, regions, style }: {
   hole: number
   slot: WhackSlot | undefined
+  forecasts: Forecasts
   /** The boss standing over this hole: then only the hole's number shows. */
   coveredBy?: WhackSlot
   regions: readonly WhackRegion[]
@@ -74,16 +92,17 @@ function Cell({ hole, slot, coveredBy, regions, style }: {
         <strong>{hole + 1}</strong>
         {!coveredBy && <StateTag state={state} />}
       </div>
-      {!coveredBy && <SlotDetail slot={slot} />}
+      {!coveredBy && <SlotDetail slot={slot} forecasts={forecasts} />}
     </li>
   )
 }
 
 /** The holes as in the game (3-4-3 for the default ones); a boss standing in its place is drawn over its three holes. */
-function Board({ geometry, slots, regions }: {
+function Board({ geometry, slots, regions, forecasts }: {
   geometry: BoardGeometry
   slots: readonly WhackSlot[]
   regions: readonly WhackRegion[]
+  forecasts: Forecasts
 }) {
   const count = geometry.cells.length
   const bySlot = new Map(slots.map(slot => [slot.slot, slot]))
@@ -109,7 +128,8 @@ function Board({ geometry, slots, regions }: {
       </svg>
       <ol className="wk-board-holes" aria-label="各洞">
         {geometry.cells.map((cell, hole) => (
-          <Cell key={hole} hole={hole} slot={bySlot.get(hole)} coveredBy={coveredBy.get(hole)} regions={regions}
+          <Cell key={hole} hole={hole} slot={bySlot.get(hole)} forecasts={forecasts} coveredBy={coveredBy.get(hole)}
+            regions={regions}
             style={{ left: `${cell.x * 100}%`, top: cell.row * ROW_PX, width: `${geometry.width * 100}%` }} />
         ))}
       </ol>
@@ -119,12 +139,12 @@ function Board({ geometry, slots, regions }: {
         const row = cells.reduce((sum, cell) => sum + cell.row, 0) / cells.length
         return (
           <div key={boss.slot} className={`wk-boss-tag wk-tone-${boss.state}`}
-            title={`${slotLabel(boss.slot, regions)}：${present(boss)}`}
+            title={`${slotLabel(boss.slot, regions)}，${presentTitle(boss, forecasts)}`}
             style={{
               left: `${x * 100}%`, top: row * ROW_PX + CELL_PX / 2, maxWidth: `${geometry.width * 150}%`,
               borderColor: STATE_COLORS[boss.state],
             }}>
-            <strong>{boss.className ?? '未知'}{boss.clicks > 0 ? ` ×${boss.clicks}` : ''}</strong>
+            <strong>{present(boss, forecasts)}</strong>
             <StateTag state={boss.state} />
           </div>
         )
@@ -148,10 +168,11 @@ function PlaceMap({ geometry, holes, color }: { geometry: BoardGeometry; holes: 
 }
 
 /** One card per place a boss can stand, in the order of the places (left, middle, right for the default holes). */
-function BossPlaces({ places, geometry, regions }: {
+function BossPlaces({ places, geometry, regions, forecasts }: {
   places: readonly WhackSlot[]
   geometry: BoardGeometry | null
   regions: readonly WhackRegion[]
+  forecasts: Forecasts
 }) {
   return (
     <ol className="wk-places">
@@ -171,7 +192,7 @@ function BossPlaces({ places, geometry, regions }: {
               </div>
               {blocker
                 ? <p className="wk-muted">{slotLabel(blocker.slot, regions)} 占着共用的洞</p>
-                : <SlotDetail slot={place} />}
+                : <SlotDetail slot={place} forecasts={forecasts} />}
             </div>
           </li>
         )
@@ -185,8 +206,15 @@ function resultNote(entry: WhackRecent): string {
   return entry.effectClass ? `特效：${entry.effectClass}` : ''
 }
 
-/** Each hole's state machine laid out as the game shows the holes, the boss places, and what was decided last. */
-export function SlotsSection({ whack, onStats }: { whack: WhackStatus | null; onStats: () => void }) {
+/**
+ * Each hole's state machine laid out as the game shows the holes, the boss places, and what was decided last.
+ * Whoever stands in a hole shows its taps so far against what its type takes (from the records).
+ */
+export function SlotsSection({ whack, forecasts, onStats }: {
+  whack: WhackStatus | null
+  forecasts: Forecasts
+  onStats: () => void
+}) {
   const slots = whack?.slots ?? []
   const regions = whack?.layout?.regions ?? []
   const geometry = whack?.layout ? boardGeometry(whack.layout.points) : null
@@ -212,20 +240,28 @@ export function SlotsSection({ whack, onStats }: { whack: WhackStatus | null; on
               + '大怪一只占三个洞，画在它占的洞上。'}
           </p>
         ) : fits ? (
-          <Board geometry={geometry} slots={slots} regions={regions} />
+          <Board geometry={geometry} slots={slots} regions={regions} forecasts={forecasts} />
         ) : (
           <ol className="wk-slots">
-            {holes.map(slot => <Cell key={slot.slot} hole={slot.slot} slot={slot} regions={regions} />)}
+            {holes.map(slot => (
+              <Cell key={slot.slot} hole={slot.slot} slot={slot} forecasts={forecasts} regions={regions} />
+            ))}
           </ol>
+        )}
+        {slots.length > 0 && forecasts.size > 0 && (
+          <p className="wk-hint">
+            「5／约 7 下」：已经点了 5 下，这一类照最近被打掉的 30 只估，大约 7 下打掉；还没点的只写预计。把鼠标停在上面看常见的范围。
+          </p>
         )}
 
         {places.length > 0 && (
           <>
             <h3 className="wk-subhead">大怪位置</h3>
-            <BossPlaces places={places} geometry={fits ? geometry : null} regions={regions} />
+            <BossPlaces places={places} geometry={fits ? geometry : null} regions={regions} forecasts={forecasts} />
             <p className="wk-hint">
-              {'大怪一只占三个洞，只站在这几个位置；共用洞的两个位置不会同时有大怪。被打倒（出现「X打掉」）后不再点它，'
-                + '等到「X奖励」算打掉，没等到或它的位置上出现别的动物算被抢。'}
+              {'大怪一只占三个洞，只站在这几个位置；共用洞的两个位置不会同时有大怪。大怪倒下离场才算打倒：'
+                + '「X打掉」出现在还站着的大怪身上只是疑似，先停手一会儿，它不见了才不再点；'
+                + '之后等到「X奖励」算打掉，没等到或它的位置上出现别的动物算被抢。判为打倒后又站稳了的撤销、接着点，这一只记为不确定。'}
             </p>
           </>
         )}

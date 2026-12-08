@@ -406,6 +406,8 @@ export type WhackConfigWire = {
   hole_interval_ms: number
   press_ms: number
   max_clicks_per_mole: number
+  /** A boss takes many more taps than a small mole: a limit of its own. */
+  max_clicks_per_boss: number
   appear_frames: number
   appear_ms: number
   vanish_frames: number
@@ -766,11 +768,38 @@ export type WhackHistogramBinWire = {
 /** small: 小怪 (recorded in a hole); boss: 大怪 (recorded in a boss place). */
 export type WhackKindWire = 'small' | 'boss'
 
+/** Where the taps on a type went, by what became of the animal they fell on. */
+export type WhackTapSplitWire = Record<WhackResultWire, number>
+
+/** The latest killed ones against those before them: they took more taps (up), fewer (down), or neither. */
+export type WhackTrendDirectionWire = 'up' | 'down' | 'flat'
+
+/** How many taps the next one of a type will take, from its latest killed ones. */
+export type WhackForecastWire = {
+  /** Their median. */
+  expected: number
+  /** Their middle half. */
+  low: number
+  high: number
+  /** Nine in ten of them took no more. */
+  p90: number
+  /** How many of them (30 at most). */
+  recent: number
+  recent_mean: number
+  /** How many before them they are compared with (90 at most). */
+  before: number
+  before_mean: number | null
+  /** null: too few to tell. */
+  trend: WhackTrendDirectionWire | null
+  p_value: number | null
+}
+
 export type WhackClassStatsWire = {
   class_name: string
   kind: WhackKindWire
   /** Every tap on the type, whatever the outcome. */
   taps: number
+  tap_split: WhackTapSplitWire
   /** Killed and not uncertain: what the numbers below are about. */
   samples: number
   mode: number | null
@@ -781,6 +810,10 @@ export type WhackClassStatsWire = {
   min: number | null
   max: number | null
   histogram: WhackHistogramBinWire[]
+  /** null: fewer than five samples. */
+  forecast: WhackForecastWire | null
+  /** How long the samples were up, first seen to last seen: the median, in seconds. */
+  kill_seconds: number | null
   killed: number
   kill_self: number
   kill_other: number
@@ -797,6 +830,16 @@ export type WhackStatsResponseWire = {
   total_moles: number
   /** Why moles were uncertain: reason → count. */
   reasons: Record<string, number>
+  summary: WhackStatsSummaryWire
+}
+
+export type WhackStatsSummaryWire = {
+  /** Sessions with records in the range. */
+  sessions: number
+  /** How long tapping went on in them. */
+  seconds: number
+  /** From first seen to our first tap on it: the median (uncertain ones left out). */
+  first_tap_ms: number | null
 }
 
 /** timeline: the sessions one after the other, each cut from its start; hour: the hours of the day. */

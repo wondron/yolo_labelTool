@@ -25,7 +25,7 @@ import re
 import sqlite3
 import statistics
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -183,6 +183,72 @@ def _draw(image: np.ndarray, box: Box | None, color: tuple[int, int, int], click
     for click in clicks:
         x, y = int(click.x * width / max(click.width, 1)), int(click.y * height / max(click.height, 1))
         cv2.drawMarker(out, (x, y), (255, 255, 255), cv2.MARKER_TILTED_CROSS, 14, 2)
+    return out
+
+
+# -- what to expect -----------------------------------------------------------------------------
+
+# The latest killed ones of a type say how many taps the next one takes. On the recorded games their median
+# was off by as little as the median of all of them (30 to 50 of them a little less, 10 more), and half of
+# the next ones fell between their quartiles, nine in ten under their ninth decile
+FORECAST_WINDOW = 30
+FORECAST_MIN = 5  # fewer samples than this say nothing
+# Whether the window differs from what came before it: from this many samples before it at most, with at
+# least TREND_MIN in each, and only when chance alone would give a shift this clear less often than TREND_P
+# (one in a hundred: a dozen types are looked at together, and one in twenty would cry wolf every other time)
+TREND_BEFORE = 90
+TREND_MIN = 10
+TREND_P = 0.01
+
+
+def rank_shift(after: Sequence[float], before: Sequence[float]) -> tuple[float, float] | None:
+    """Whether `after` runs higher or lower than `before`, by ranks (the Mann–Whitney U test, ties corrected,
+    normal approximation): how far, -1 … 1 (the share of pairs in which the one of `after` is the greater,
+    less the share in which it is the smaller), and the two-sided p-value. None when either is empty."""
+    n1, n2 = len(after), len(before)
+    if n1 == 0 or n2 == 0:
+        return None
+    pooled = sorted([(value, 0) for value in after] + [(value, 1) for value in before])
+    total = n1 + n2
+    rank_sum = ties = 0.0
+    start = 0
+    while start < total:
+        end = start
+        while end < total and pooled[end][0] == pooled[start][0]:
+            end += 1
+        # Equal values share the mean of the ranks start + 1 … end
+        rank_sum += (start + 1 + end) / 2 * sum(1 for index in range(start, end) if pooled[index][1] == 0)
+        ties += (end - start) ** 3 - (end - start)
+        start = end
+    u = rank_sum - n1 * (n1 + 1) / 2
+    variance = n1 * n2 / 12 * (total + 1 - ties / (total * (total - 1)))
+    if variance <= 0:  # every value the same
+        return 0.0, 1.0
+    z = max(0.0, abs(u - n1 * n2 / 2) - 0.5) / math.sqrt(variance)
+    return 2 * u / (n1 * n2) - 1, math.erfc(z / math.sqrt(2))
+
+
+def forecast(samples: Sequence[int]) -> dict[str, Any] | None:
+    """How many taps the next one of a type will take, from the taps its killed ones took (oldest first): the
+    median of the latest FORECAST_WINDOW of them (expected), their middle half (low … high) and what nine in
+    ten of them stayed under (p90). trend: whether they took more (up) or fewer (down) than those before
+    them, or neither (flat); None when there are too few to tell. None: too few samples for a forecast."""
+    if len(samples) < FORECAST_MIN:
+        return None
+    recent = list(samples[-FORECAST_WINDOW:])
+    before = list(samples[-FORECAST_WINDOW - TREND_BEFORE:-FORECAST_WINDOW])
+    low, expected, high = statistics.quantiles(recent, n=4, method="inclusive")
+    out: dict[str, Any] = {
+        "expected": expected, "low": round(low, 2), "high": round(high, 2),
+        "p90": round(statistics.quantiles(recent, n=10, method="inclusive")[8], 2),
+        "recent": len(recent), "recent_mean": round(statistics.fmean(recent), 2),
+        "before": len(before), "before_mean": None, "trend": None, "p_value": None,
+    }
+    shift = rank_shift(recent, before) if min(len(recent), len(before)) >= TREND_MIN else None
+    if shift is not None:
+        out["before_mean"] = round(statistics.fmean(before), 2)
+        out["p_value"] = round(shift[1], 4)
+        out["trend"] = "flat" if shift[1] >= TREND_P or shift[0] == 0 else ("up" if shift[0] > 0 else "down")
     return out
 
 
@@ -468,26 +534,41 @@ class WhackStore:
 
     def stats(self, *, session_id: int | None = None, effect_role: str | None = None) -> dict[str, Any]:
         """Per type: how many taps knocked it out (the mode, its share, the sample size and the whole
-        distribution), plus how many escaped or stayed uncertain, all the taps it got and whether it is a
-        boss. Uncertain moles are never in a sample."""
+        distribution), how many the next one will take (forecast), how long the killed ones were up, plus
+        how many escaped or stayed uncertain, all the taps it got (and on which results they went) and
+        whether it is a boss. Uncertain moles are never in a sample.
+
+        summary: the sessions with records in the range, how long tapping went on in them, and how long
+        after an animal was first seen our first tap fell on it (the median; uncertain ones left out)."""
         connection = self._reader()
         if connection is None:
-            return {"classes": [], "total_samples": 0, "total_moles": 0, "reasons": {}}
+            return {"classes": [], "total_samples": 0, "total_moles": 0, "reasons": {},
+                    "summary": {"sessions": 0, "seconds": 0.0, "first_tap_ms": None}}
         where, params = "1 = 1", []
         if session_id is not None:
             where, params = "session_id = ?", [session_id]
         try:
             killed = connection.execute(
-                f"SELECT class_name, effect_role, clicks, COUNT(*) AS n FROM mole_events"
-                f" WHERE {where} AND outcome = 'killed' GROUP BY class_name, effect_role, clicks", params,
+                f"SELECT class_name, effect_role, clicks, t_last_seen - t_appear AS up FROM mole_events"
+                f" WHERE {where} AND outcome = 'killed' ORDER BY session_id, t_appear, id", params,
             ).fetchall()
             outcomes = connection.execute(
-                f"SELECT class_name, outcome, COUNT(*) AS n, SUM(clicks) AS taps, SUM(slot < 0) AS bosses"
-                f" FROM mole_events WHERE {where} GROUP BY class_name, outcome", params,
+                f"SELECT class_name, outcome, effect_role, COUNT(*) AS n, SUM(clicks) AS taps,"
+                f" SUM(slot < 0) AS bosses FROM mole_events WHERE {where}"
+                f" GROUP BY class_name, outcome, effect_role", params,
             ).fetchall()
             reasons = connection.execute(
                 f"SELECT reason, COUNT(*) AS n FROM mole_events WHERE {where} AND outcome = 'uncertain'"
                 f" GROUP BY reason", params,
+            ).fetchall()
+            spans = connection.execute(
+                "SELECT s.t_start, s.t_end, MAX(m.t_decided) AS last FROM sessions s"
+                " JOIN mole_events m ON m.session_id = s.id"
+                f" {'WHERE s.id = ?' if session_id is not None else ''} GROUP BY s.id", params,
+            ).fetchall()
+            delays = connection.execute(
+                f"SELECT t_first_click - t_appear FROM mole_events WHERE {where} AND outcome != 'uncertain'"
+                f" AND t_first_click IS NOT NULL", params,
             ).fetchall()
         finally:
             connection.close()
@@ -496,8 +577,9 @@ class WhackStore:
         def entry(name: str | None) -> dict[str, Any]:
             key = name or "?"
             return classes.setdefault(key, {
-                "class_name": key, "histogram": {}, "killed": 0, "escaped": 0, "uncertain": 0,
+                "class_name": key, "samples": [], "ups": [], "killed": 0, "escaped": 0, "uncertain": 0,
                 "kill_self": 0, "kill_other": 0, "taps": 0, "bosses": 0,
+                "tap_split": {"killed": 0, "stolen": 0, "escaped": 0, "uncertain": 0},
             })
 
         for row in outcomes:
@@ -505,24 +587,30 @@ class WhackStore:
             item[row["outcome"]] += row["n"]
             item["taps"] += row["taps"] or 0
             item["bosses"] += row["bosses"] or 0
-        for row in killed:
-            item = entry(row["class_name"])
-            item[row["effect_role"]] = item.get(row["effect_role"], 0) + row["n"]
+            item["tap_split"][_result(row["outcome"], row["effect_role"])] += row["taps"] or 0
+            if row["outcome"] == MoleOutcome.KILLED.value and row["effect_role"] in ("kill_self", "kill_other"):
+                item[row["effect_role"]] += row["n"]
+        for row in killed:  # oldest first: the forecast reads the latest ones
             if effect_role is not None and row["effect_role"] != effect_role:
                 continue
-            item["histogram"][row["clicks"]] = item["histogram"].get(row["clicks"], 0) + row["n"]
-        total = sum(sum(item["histogram"].values()) for item in classes.values())
+            item = entry(row["class_name"])
+            item["samples"].append(row["clicks"])
+            item["ups"].append(row["up"])
+        total = sum(len(item["samples"]) for item in classes.values())
         out = []
         for item in classes.values():
-            histogram: dict[int, int] = item["histogram"]
-            samples = sum(histogram.values())
-            values = [clicks for clicks, count in histogram.items() for _ in range(count)]
+            values: list[int] = item["samples"]
+            histogram: dict[int, int] = {}
+            for clicks in values:
+                histogram[clicks] = histogram.get(clicks, 0) + 1
+            samples = len(values)
             mode = min(histogram, key=lambda clicks: (-histogram[clicks], clicks)) if histogram else None
             moles = item["killed"] + item["escaped"] + item["uncertain"]
             out.append({
                 "class_name": item["class_name"],
                 "kind": KIND_BOSS if item["bosses"] * 2 > moles else KIND_SMALL,
                 "taps": item["taps"],
+                "tap_split": item["tap_split"],
                 "samples": samples,
                 "mode": mode,
                 "mode_share": round(histogram[mode] / samples, 4) if mode is not None else None,
@@ -532,15 +620,25 @@ class WhackStore:
                 "min": min(values) if values else None,
                 "max": max(values) if values else None,
                 "histogram": [{"clicks": clicks, "count": histogram[clicks]} for clicks in sorted(histogram)],
+                "forecast": forecast(values),
+                "kill_seconds": round(statistics.median(item["ups"]), 2) if item["ups"] else None,
                 "killed": item["killed"], "kill_self": item["kill_self"], "kill_other": item["kill_other"],
                 "escaped": item["escaped"], "uncertain": item["uncertain"],
             })
         out.sort(key=lambda item: (-item["samples"], item["class_name"]))
+        # How long each session went on: till it ended, or (never ended: the backend stopped) its last outcome
+        seconds = sum(max([0.0, *(end - row["t_start"] for end in (row["t_end"], row["last"]) if end is not None)])
+                      for row in spans)
+        waits = [row[0] for row in delays if row[0] is not None]
         return {
             "classes": out,
             "total_samples": total,
             "total_moles": sum(item["killed"] + item["escaped"] + item["uncertain"] for item in out),
             "reasons": {row["reason"]: row["n"] for row in reasons},
+            "summary": {
+                "sessions": len(spans), "seconds": round(seconds, 1),
+                "first_tap_ms": round(statistics.median(waits) * 1000) if waits else None,
+            },
         }
 
     def trend(self, *, session_id: int | None = None, effect_role: str | None = None, axis: str = "timeline",

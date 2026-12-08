@@ -14,7 +14,15 @@ import numpy as np
 
 from app.core import errors
 from app.core.enums import ClassRole, MoleOutcome
-from app.services.whack.store import SessionInfo, WhackStore, auto_width, hours_covered, pieces
+from app.services.whack.store import (
+    SessionInfo,
+    WhackStore,
+    auto_width,
+    forecast,
+    hours_covered,
+    pieces,
+    rank_shift,
+)
 from app.services.whack.tracker import Click, Settled
 
 IMAGE = np.zeros((148, 320, 3), np.uint8)
@@ -88,6 +96,39 @@ class StoreCase(unittest.TestCase):
         # every tap on the type counts, escaped and uncertain ones too; all of them were in a hole
         self.assertEqual((mouse["taps"], mole["taps"]), (22, 16))
         self.assertEqual((mouse["kind"], mole["kind"]), ("small", "small"))
+
+    def test_where_the_taps_went_and_how_long_it_took(self) -> None:
+        self.fill()
+        stats = self.store.stats()
+        mouse, mole = stats["classes"]
+        self.assertEqual(mouse["tap_split"], {"killed": 15, "stolen": 7, "escaped": 0, "uncertain": 0})
+        self.assertEqual(mole["tap_split"], {"killed": 2, "stolen": 0, "escaped": 5, "uncertain": 9})
+        self.assertEqual((mouse["kill_seconds"], mole["kill_seconds"]), (2.0, 2.0))  # first seen → last seen
+        # one session of 9 s; the first tap fell 1.2 s after each was first seen (the uncertain one is left out)
+        self.assertEqual(stats["summary"], {"sessions": 1, "seconds": 9.0, "first_tap_ms": 1200})
+        self.assertEqual(self.store.stats(session_id=99)["summary"], {"sessions": 0, "seconds": 0.0, "first_tap_ms": None})
+
+    def test_what_the_next_one_will_take(self) -> None:
+        """The forecast reads the latest ones by when they were seen, not by when they were written."""
+        session = self.store.begin_session(INFO, 0.0)
+        for n in range(30):  # the later ones first: 5 and 6 taps in turn
+            self.store.record(settled(session, "老鼠", 5 + n % 2, at=100.0 + n), keyframes=False)
+        for n in range(40):  # before them: 2 taps each
+            self.store.record(settled(session, "老鼠", 2, at=1.0 + n), keyframes=False)
+        for n in range(4):
+            self.store.record(settled(session, "鼹鼠", 3, at=200.0 + n), keyframes=False)
+        self.store.record(settled(session, "鼹鼠", 9, role=ClassRole.KILL_OTHER, at=210.0), keyframes=False)
+        self.assertTrue(self.store.flush())
+        by_name = {item["class_name"]: item for item in self.store.stats()["classes"]}
+        mouse = by_name["老鼠"]["forecast"]
+        self.assertEqual((mouse["expected"], mouse["low"], mouse["high"], mouse["p90"]), (5.5, 5, 6, 6))
+        self.assertEqual((mouse["recent"], mouse["recent_mean"], mouse["before"], mouse["before_mean"]), (30, 5.5, 40, 2))
+        self.assertEqual(mouse["trend"], "up")
+        self.assertLess(mouse["p_value"], 0.001)
+        self.assertEqual((by_name["鼹鼠"]["forecast"]["expected"], by_name["鼹鼠"]["forecast"]["trend"]), (3, None))
+        # only our own kills: four 鼹鼠 are too few to say anything
+        self.assertIsNone({item["class_name"]: item for item in self.store.stats(effect_role="kill_self")["classes"]}
+                          ["鼹鼠"]["forecast"])
 
     def test_a_boss_is_told_by_its_place(self) -> None:
         session = self.store.begin_session(INFO, 0.0)
@@ -200,6 +241,42 @@ class StoreCase(unittest.TestCase):
         mole = again.record(settled(session, "老鼠", 1), keyframes=False)
         again.flush()
         self.assertEqual((session, mole), (2, 10))
+
+
+class ForecastCase(unittest.TestCase):
+    BEFORE = [2, 3, 3, 4] * 20
+
+    def test_too_few_samples_say_nothing(self) -> None:
+        self.assertIsNone(forecast([3, 3, 4, 2]))
+        few = forecast([3, 3, 4, 2, 9])
+        self.assertEqual((few["expected"], few["low"], few["high"], few["recent"], few["trend"]), (3, 3, 4, 5, None))
+
+    def test_the_latest_thirty_are_what_it_reads(self) -> None:
+        out = forecast([9] * 500 + [1, 2, 3] * 10)
+        self.assertEqual((out["expected"], out["low"], out["high"], out["recent"], out["before"]), (2, 1, 3, 30, 90))
+        self.assertEqual((out["recent_mean"], out["before_mean"], out["trend"]), (2, 9, "down"))
+
+    def test_a_trend_needs_ten_before(self) -> None:
+        self.assertIsNone(forecast([3] * 39)["trend"])
+        same = forecast([3] * 40)
+        self.assertEqual((same["trend"], same["p_value"], same["before"]), ("flat", 1.0, 10))
+
+    def test_a_shift_is_told_from_no_shift(self) -> None:
+        self.assertEqual(forecast(self.BEFORE + [2, 3, 3, 4] * 7 + [3, 3])["trend"], "flat")
+        self.assertEqual(forecast(self.BEFORE + [3, 4, 4, 5] * 7 + [4, 4])["trend"], "up")
+        self.assertEqual(forecast(self.BEFORE + [1, 2, 2, 3] * 7 + [2, 2])["trend"], "down")
+        # a little more on average, as chance gives often enough: no trend
+        self.assertEqual(forecast(self.BEFORE + [2, 3, 3, 4] * 6 + [3, 4, 4, 4, 3, 3])["trend"], "flat")
+
+    def test_ranks(self) -> None:
+        self.assertIsNone(rank_shift([], [1, 2]))
+        self.assertEqual(rank_shift([1, 1], [1, 1, 1]), (0.0, 1.0))
+        effect, p = rank_shift([5, 6, 7], [1, 2, 3])  # every one of the first above every one of the second
+        self.assertEqual(effect, 1.0)
+        self.assertAlmostEqual(p, 0.0809, places=4)  # scipy.stats.mannwhitneyu, asymptotic, with continuity
+        effect, p = rank_shift([1, 2, 2, 3], [2, 3, 3, 4, 4])
+        self.assertAlmostEqual(effect, -0.7, places=6)
+        self.assertAlmostEqual(p, 0.0978, places=4)
 
 
 class PiecesCase(unittest.TestCase):

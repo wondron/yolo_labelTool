@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackClassStats, WhackSessionRow, WhackStats } from '../../entities/whack'
-import { count, decimal, durationText, sessionLabel, sessionNote, sharePercent } from './format'
-import { addOutcomes, groupsOf, molesOf, outcomeSummary, outcomesOf, overviewOf, segmentsOf } from './outcome'
+import { count, decimal, delayParts, delayText, durationText, sessionLabel, sessionNote, sharePercent } from './format'
+import {
+  addOutcomes, decidedOf, groupsOf, killRateOf, molesOf, outcomeSummary, outcomesOf, overviewOf, segmentsOf,
+} from './outcome'
 
 function classStats(over: Partial<WhackClassStats> = {}): WhackClassStats {
   return {
-    className: '老鼠', kind: 'small', taps: 0, samples: 0, mode: null, modeShare: null, shareOfSamples: null,
-    mean: null, median: null, min: null, max: null, histogram: [], killed: 0, killSelf: 0, killOther: 0, escaped: 0,
-    uncertain: 0, ...over,
+    className: '老鼠', kind: 'small', taps: 0, tapSplit: null, forecast: null, killSeconds: null, samples: 0,
+    mode: null, modeShare: null, shareOfSamples: null, mean: null, median: null, min: null, max: null, histogram: [],
+    killed: 0, killSelf: 0, killOther: 0, escaped: 0, uncertain: 0, ...over,
   }
 }
 
@@ -45,6 +47,13 @@ describe('outcomes', () => {
     expect(outcomeSummary({ killed: 0, stolen: 0, escaped: 0, uncertain: 0 })).toBe('没有')
   })
 
+  it('rates 打掉 among the ones a result is known of', () => {
+    const counts = { killed: 6, stolen: 1, escaped: 1, uncertain: 12 }
+    expect(decidedOf(counts)).toBe(8)
+    expect(killRateOf(counts)).toBe(0.75)
+    expect(killRateOf({ killed: 0, stolen: 0, escaped: 0, uncertain: 3 })).toBeNull()
+  })
+
   it('adds counts up', () => {
     expect(addOutcomes([
       { killed: 1, stolen: 2, escaped: 3, uncertain: 4 },
@@ -76,13 +85,45 @@ describe('groups and overview', () => {
   })
 
   it('sums the whole range up', () => {
-    const stats: WhackStats = { sessionId: null, effect: 'all', classes, totalSamples: 15, totalMoles: 25, reasons: [] }
+    const stats: WhackStats = {
+      sessionId: null, effect: 'all', classes, totalSamples: 15, totalMoles: 25, reasons: [], summary: null,
+    }
     const overview = overviewOf(stats)
     expect(overview.moles).toBe(25)
     expect(overview.outcomes).toEqual({ killed: 13, stolen: 2, escaped: 7, uncertain: 3 })
+    expect(overview.decided).toBe(22)
+    expect(overview.killRate).toBeCloseTo(13 / 22)
     expect(overview.taps).toBe(250)
     expect(overview.bossTaps).toBe(200)
+    expect(overview.tapsPerKill).toBeCloseTo(250 / 13)
     expect(overview.samples).toBe(15)
+  })
+
+  it('leaves out what an older backend does not say', () => {
+    const overview = overviewOf({
+      sessionId: null, effect: 'all', classes, totalSamples: 15, totalMoles: 25, reasons: [], summary: null,
+    })
+    expect(overview.tapSplit).toBeNull()
+    expect(overview.sessions).toBeNull()
+    expect(overview.seconds).toBeNull()
+    expect(overview.killsPerMinute).toBeNull()
+    expect(overview.firstTapMs).toBeNull()
+  })
+
+  it('says where the taps went, how fast it killed and how soon it tapped', () => {
+    const split = (killed: number, escaped: number) => ({ killed, stolen: 0, escaped, uncertain: 0 })
+    const overview = overviewOf({
+      sessionId: 3, effect: 'all', totalSamples: 14, totalMoles: 20, reasons: [],
+      classes: [
+        classStats({ killed: 10, killSelf: 10, escaped: 2, taps: 30, tapSplit: split(24, 6) }),
+        classStats({ className: '鼹鼠', killed: 4, killSelf: 4, escaped: 4, taps: 20, tapSplit: split(12, 8) }),
+      ],
+      summary: { sessions: 1, seconds: 120, firstTapMs: 276 },
+    })
+    expect(overview.tapSplit).toEqual({ killed: 36, stolen: 0, escaped: 14, uncertain: 0 })
+    expect(overview.sessions).toBe(1)
+    expect(overview.killsPerMinute).toBe(7)
+    expect(overview.firstTapMs).toBe(276)
   })
 })
 
@@ -95,6 +136,12 @@ describe('format', () => {
     expect(sharePercent(0.6924)).toBe('69%')
     expect(sharePercent(0.003)).toBe('<1%') // not nothing: never a misleading 0%
     expect(sharePercent(0)).toBe('0%')
+  })
+
+  it('says how long a wait was', () => {
+    expect(delayText(276.4)).toBe('276 毫秒')
+    expect(delayText(1240)).toBe('1.2 秒')
+    expect(delayParts(276.4)).toEqual({ value: '276', unit: '毫秒' })
   })
 
   it('says how long, the way people say it', () => {

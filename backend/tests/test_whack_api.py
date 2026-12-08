@@ -117,6 +117,11 @@ class SessionCase(WhackCase):
         self.assertEqual((by_name["小狗"]["samples"], by_name["小狗"]["escaped"]), (0, 1))
         self.assertEqual(stats["total_samples"], 4)
         self.assertEqual(stats["reasons"], {})
+        self.assertEqual(by_name["老鼠"]["tap_split"], {"killed": 6, "stolen": 0, "escaped": 0, "uncertain": 0})
+        self.assertIsNone(by_name["老鼠"]["forecast"])  # two of them say nothing yet
+        self.assertEqual(stats["summary"]["sessions"], 1)
+        self.assertGreater(stats["summary"]["seconds"], 2.0)
+        self.assertGreater(stats["summary"]["first_tap_ms"], 0)
 
         events = self.client.get("/api/whack/events", params={"session_id": session}).json()["events"]
         self.assertEqual(sum(event["clicks"] for event in events), len(game.taps))  # every tap on record

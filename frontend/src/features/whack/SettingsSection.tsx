@@ -22,7 +22,9 @@ const GROUPS: readonly { title: string; open?: boolean; fields: readonly Field[]
       { key: 'tapIntervalMs', label: '两次点击的最短间隔', unit: 'ms', hint: '所有洞合起来算；多只同时在场时轮流点' },
       { key: 'holeIntervalMs', label: '同一个洞两次点击的最短间隔', unit: 'ms', hint: '游戏要一点时间才认这一下' },
       { key: 'pressMs', label: '按下多久再抬起', unit: 'ms' },
-      { key: 'maxClicksPerMole', label: '每只最多点', unit: '下', hint: '点满还没打掉的记为不确定' },
+      { key: 'maxClicksPerMole', label: '每只小怪最多点', unit: '下',
+        hint: '点满就停手；之后到时间回去的照常算超时，停手后才被打掉的记为不确定（要几下说不准）' },
+      { key: 'maxClicksPerBoss', label: '每只大怪最多点', unit: '下', hint: '大怪要打得多，单独一个上限；点满后的记法和小怪一样' },
     ],
   },
   {
@@ -60,7 +62,7 @@ const GROUPS: readonly { title: string; open?: boolean; fields: readonly Field[]
   {
     title: '大怪', fields: [
       { key: 'rewardWaitMs', label: '打倒后最多等奖励', unit: 'ms',
-        hint: '出现「X打掉」就不再点；等到「X奖励」算打掉，等满没有算被抢。白熊只认「白熊被抢」，两样都没有记为不确定' },
+        hint: '等到「X奖励」算打掉，等满没有算被抢。白熊只认「白熊被抢」，两样都没有记为不确定' },
     ],
   },
   {
@@ -265,6 +267,13 @@ export function SettingsSection({ onBanner }: { onBanner: ShowBanner }) {
                   </p>
                 </>
               )
+            )}
+            {group.title === '大怪' && (
+              <p className="wk-hint">
+                {'大怪倒下离场才算打倒：「X打掉」出现在还站着的大怪身上只是疑似，先停手一会儿（最多 1.5 秒），它不见了才不再点、'
+                  + '开始等奖励；一直站着就接着点。判为打倒后又站稳 2 秒、身上也没有「X打掉」的，撤销、接着点，这一只记为不确定。'
+                  + '站满了出场时长才出现的「X打掉」不算打倒，按超时。'}
+              </p>
             )}
             {group.title === '保留数据' && (
               <p className="wk-hint">

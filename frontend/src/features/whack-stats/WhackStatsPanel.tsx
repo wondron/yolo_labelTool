@@ -11,6 +11,7 @@ import { useWorkbench } from '../workbench'
 import { ClassTable } from './ClassTable'
 import { EventsTab } from './EventsTab'
 import { sessionLabel, sessionNote } from './format'
+import type { InsightAction } from './insights'
 import { Overview } from './Overview'
 import { TrendPanel } from './TrendPanel'
 import { loadTrendView, saveTrendView, type TrendView, type TrendWindow } from './trend'
@@ -47,8 +48,9 @@ function saveTab(tab: StatsTab): void {
 }
 
 /**
- * The records of the whack-a-mole loop. One row of filters scopes everything; under it the range in two
- * figures, then three tabs: how many taps each type takes, how that changes over time, and every mole.
+ * The records of the whack-a-mole loop. One row of filters scopes everything; under it the range in a row of
+ * figures with what stands out in it, then three tabs: how many taps each type takes (and what the next one
+ * will take), how that changes over time, and every mole.
  */
 export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
   const { whack } = useWorkbench()
@@ -114,6 +116,34 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
     if (window && className !== undefined) setSelected(className)
   }, [])
 
+  // An insight leads to the tab that shows it, narrowed to what it is about
+  const follow = useCallback((action: InsightAction) => {
+    if (action.tab === 'trend') {
+      if (action.className !== null) setSelected(action.className)
+      // The change it tells of is in how many taps a kill takes, type by type
+      changeView({ group: 'class', metric: 'kill_taps' })
+    } else {
+      setSelected(action.className)
+    }
+    if (action.tab === 'events') {
+      setResult(action.result)
+      setPicked(null)
+    }
+    open(action.tab)
+    // The keyboard goes along, to the tab just opened
+    tabRefs.current[action.tab]?.focus({ preventScroll: true })
+    const behavior = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+    if (action.tab === 'classes' && action.className !== null) {
+      // The type it opens may be far down the table: once its row is drawn, bring it to the middle
+      window.requestAnimationFrame(() => {
+        document.querySelector('.ws-row-open')?.scrollIntoView({ behavior, block: 'center' })
+      })
+    } else {
+      // The tabs sit under the overview: bring them to the top, with what they now show under them
+      document.getElementById('ws-tabs')?.scrollIntoView({ behavior, block: 'start' })
+    }
+  }, [changeView, open])
+
   // Arrow keys move between the tabs, as in any tab list
   const onTabKey = (event: KeyboardEvent<HTMLDivElement>) => {
     const index = TABS.findIndex(entry => entry.key === tab)
@@ -175,10 +205,10 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
       ) : (
         <>
           <div className={`ws-fade-wrap${refreshing}`}>
-            <Overview stats={stats} note={session ? sessionNote(session) : null} />
+            <Overview stats={stats} note={session ? sessionNote(session) : null} onAct={follow} />
           </div>
 
-          <div className="ws-tabs" role="tablist" aria-label="统计内容" onKeyDown={onTabKey}>
+          <div className="ws-tabs" id="ws-tabs" role="tablist" aria-label="统计内容" onKeyDown={onTabKey}>
             {TABS.map(entry => {
               const current = entry.key === tab
               return (

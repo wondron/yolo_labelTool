@@ -2,6 +2,7 @@ import type {
   VideoItemWire, WhackCalibrationStatusWire, WhackCalibrationWire, WhackClassRoleWire, WhackClassStatsWire, WhackClassWire,
   WhackClipResponseWire, WhackClipWire,
   WhackConfigPatchWire, WhackConfigResponseWire, WhackConfigWire, WhackDeviceEntryWire, WhackDeviceInfoWire,
+  WhackForecastWire, WhackStatsSummaryWire, WhackTrendDirectionWire,
   WhackDevicesResponseWire, WhackEffectFilterWire, WhackEffectRoleWire, WhackEngineStateWire, WhackEventDetailWire, WhackEventWire,
   WhackEventsResponseWire, WhackFrameSizeWire, WhackHistogramBinWire, WhackHoleStateWire, WhackHolesResponseWire,
   WhackHolesWire, WhackKeyframeModeWire, WhackKeyframesWire, WhackLayoutWire, WhackLoopInfoWire,
@@ -27,6 +28,7 @@ export type WhackCalibrationStatus = WhackCalibrationStatusWire
 export type WhackKind = WhackKindWire
 /** timeline: the sessions one after the other; hour: the hours of the day. */
 export type WhackTrendAxis = WhackTrendAxisWire
+export type WhackTrendDirection = WhackTrendDirectionWire
 
 /** A place a boss can stand: its slot (-2, -3 …) and the holes it covers (from 0). */
 export interface WhackRegion {
@@ -55,6 +57,7 @@ export const KEYFRAME_MODES: readonly WhackKeyframeMode[] = ['all', 'uncertain',
 export const EFFECT_FILTERS: readonly WhackEffectFilter[] = ['all', 'kill_self', 'kill_other']
 export const KINDS: readonly WhackKind[] = ['small', 'boss']
 export const TREND_AXES: readonly WhackTrendAxis[] = ['timeline', 'hour']
+export const TREND_DIRECTIONS: readonly WhackTrendDirection[] = ['up', 'down', 'flat']
 const ENGINE_STATES: readonly WhackEngineState[] = ['idle', 'connecting', 'connected', 'error']
 const CALIBRATION_STATUSES: readonly WhackCalibrationStatus[] = ['running', 'computing', 'done', 'failed']
 const TRANSPORTS = ['usb', 'tcp'] as const
@@ -120,13 +123,14 @@ export const REASON_LABELS: Record<string, string> = {
   no_clicks: '没点过却被打掉',
   tap_failed: '有点击没发出去',
   tap_blocked: '有一下点在奖励画面上，可能没点到',
-  max_clicks: '点满上限还没打掉',
+  max_clicks: '点满上限、停手之后才被打掉，要几下说不准',
   started_midway: '开始时（或流程换了场景回来时）已经在场',
   stopped: '停止时还在场',
   vanished_early: '没到出场时长就不见了，也没看到击杀特效',
   hidden: '奖励挡住画面时不见了，分不清打掉还是超时',
   reward_block: '大怪奖励出现时还在场（旧记录）',
   boss_unresolved: '大怪打倒后没等到奖励，也没有被抢的迹象',
+  stood_up: '大怪判为打倒后又站了起来（误读，或同类大怪紧接着出现）',
   left: '流程离开了场景（如换房间）时还在场或在等结果',
 }
 
@@ -609,6 +613,8 @@ export interface WhackConfig {
   holeIntervalMs: number
   pressMs: number
   maxClicksPerMole: number
+  /** A boss takes many more taps than a small mole: a limit of its own. */
+  maxClicksPerBoss: number
   appearFrames: number
   appearMs: number
   vanishFrames: number
@@ -664,6 +670,7 @@ export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>
   holeIntervalMs: 'hole_interval_ms',
   pressMs: 'press_ms',
   maxClicksPerMole: 'max_clicks_per_mole',
+  maxClicksPerBoss: 'max_clicks_per_boss',
   appearFrames: 'appear_frames',
   appearMs: 'appear_ms',
   vanishFrames: 'vanish_frames',
@@ -875,11 +882,40 @@ export interface WhackHistogramBin {
   count: number
 }
 
+/** How many taps the next one of a type will take, from its latest killed ones. */
+export interface WhackForecast {
+  /** Their median. */
+  expected: number
+  /** Their middle half. */
+  low: number
+  high: number
+  /** Nine in ten of them took no more. */
+  p90: number
+  /** How many of them it reads (30 at most). */
+  recent: number
+  recentMean: number
+  /** How many before them it compares them with; 0: none. */
+  before: number
+  beforeMean: number | null
+  /** They took more taps than those before (up), fewer (down) or neither (flat); null: too few to tell. */
+  trend: WhackTrendDirection | null
+  pValue: number | null
+}
+
+/** Taps by what became of the animal they fell on. */
+export type WhackTapSplit = Readonly<Record<WhackResult, number>>
+
 export interface WhackClassStats {
   className: string
   kind: WhackKind
   /** Every tap on the type, whatever the outcome. */
   taps: number
+  /** null: the backend did not say (an older one). */
+  tapSplit: WhackTapSplit | null
+  /** null: too few samples. */
+  forecast: WhackForecast | null
+  /** How long the samples were up, first seen to last seen: the median, in seconds. */
+  killSeconds: number | null
   samples: number
   mode: number | null
   modeShare: number | null
@@ -896,6 +932,15 @@ export interface WhackClassStats {
   uncertain: number
 }
 
+export interface WhackStatsSummary {
+  /** Sessions with records in the range. */
+  sessions: number
+  /** How long tapping went on in them, in seconds. */
+  seconds: number
+  /** From first seen to our first tap on it: the median, in ms. */
+  firstTapMs: number | null
+}
+
 export interface WhackStats {
   sessionId: number | null
   effect: WhackEffectFilter
@@ -903,6 +948,46 @@ export interface WhackStats {
   totalSamples: number
   totalMoles: number
   reasons: readonly { reason: string; count: number }[]
+  /** null: the backend did not say (an older one). */
+  summary: WhackStatsSummary | null
+}
+
+function toForecast(value: unknown): WhackForecast | null {
+  const body = untrusted<WhackForecastWire>(value)
+  const expected = asFiniteNumber(body?.expected)
+  const low = asFiniteNumber(body?.low)
+  const high = asFiniteNumber(body?.high)
+  const p90 = asFiniteNumber(body?.p90)
+  const recent = asCount(body?.recent)
+  const recentMean = asFiniteNumber(body?.recent_mean)
+  if (!body || expected === null || low === null || high === null || p90 === null || !recent || recentMean === null) {
+    return null
+  }
+  return {
+    expected, low, high, p90, recent, recentMean,
+    before: asCount(body.before) ?? 0,
+    beforeMean: asFiniteNumber(body.before_mean),
+    trend: asOneOf(body.trend, TREND_DIRECTIONS),
+    pValue: asFiniteNumber(body.p_value),
+  }
+}
+
+function toTapSplit(value: unknown): WhackTapSplit | null {
+  const body = untrusted<Record<WhackResult, number>>(value)
+  const killed = asCount(body?.killed)
+  const stolen = asCount(body?.stolen)
+  const escaped = asCount(body?.escaped)
+  const uncertain = asCount(body?.uncertain)
+  if (killed === null || stolen === null || escaped === null || uncertain === null) return null
+  return { killed, stolen, escaped, uncertain }
+}
+
+function toStatsSummary(value: unknown): WhackStatsSummary | null {
+  const body = untrusted<WhackStatsSummaryWire>(value)
+  const sessions = asCount(body?.sessions)
+  const seconds = asFiniteNumber(body?.seconds)
+  if (!body || sessions === null || seconds === null || seconds < 0) return null
+  return { sessions, seconds, firstTapMs: asFiniteNumber(body.first_tap_ms) }
 }
 
 function toHistogramBin(value: unknown): WhackHistogramBin | null {
@@ -933,6 +1018,9 @@ function toClassStats(value: unknown): WhackClassStats | null {
   }
   return {
     className, kind, taps, samples, histogram, killed, killSelf, killOther, escaped, uncertain,
+    tapSplit: toTapSplit(body.tap_split),
+    forecast: toForecast(body.forecast),
+    killSeconds: asFiniteNumber(body.kill_seconds),
     mode: asCount(body.mode),
     modeShare: asFiniteNumber(body.mode_share),
     shareOfSamples: asFiniteNumber(body.share_of_samples),
@@ -958,7 +1046,10 @@ export function toWhackStats(value: unknown): WhackStats | null {
     }
   }
   reasons.sort((a, b) => b.count - a.count)
-  return { sessionId: asCount(body.session_id), effect, classes, totalSamples, totalMoles, reasons }
+  return {
+    sessionId: asCount(body.session_id), effect, classes, totalSamples, totalMoles, reasons,
+    summary: toStatsSummary(body.summary),
+  }
 }
 
 /** One piece of time: a piece of one session (timeline) or an hour of the day (hour). */

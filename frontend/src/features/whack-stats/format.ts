@@ -17,6 +17,16 @@ export function sharePercent(share: number): string {
   return `${Math.round(share * 100)}%`
 }
 
+/** A wait as a number and its unit: 276 毫秒; 1.2 秒 from a second on. */
+export function delayParts(ms: number): { value: string; unit: string } {
+  return ms < 1000 ? { value: String(Math.round(ms)), unit: '毫秒' } : { value: (ms / 1000).toFixed(1), unit: '秒' }
+}
+
+export function delayText(ms: number): string {
+  const { value, unit } = delayParts(ms)
+  return `${value} ${unit}`
+}
+
 /** 45 秒, 7 分钟, 1 小时 14 分钟. */
 export function durationText(seconds: number): string {
   if (seconds < 60) return `${Math.max(0, Math.round(seconds))} 秒`

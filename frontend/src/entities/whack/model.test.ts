@@ -53,7 +53,7 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
 
 const CONFIG: WhackConfigWire = {
   confidence: 0.35, effect_confidence: 0.3, tap_interval_ms: 150, hole_interval_ms: 350, press_ms: 40,
-  max_clicks_per_mole: 80, appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
+  max_clicks_per_mole: 80, max_clicks_per_boss: 200, appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
   switch_ms: 800, cooldown_ms: 300, effect_wait_ms: 1500, effect_lead_ms: 600, effect_margin: 0.25,
   reward_wait_ms: 3000, life_tolerance_ms: 1000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
   scene_change_ms: 400, keyframes: 'all', preview_fps: 12, clip_seconds: 10, clip_fps: 10,
@@ -228,12 +228,56 @@ describe('whack records', () => {
         mean: 3.667, median: 3, min: 2, max: 7,
         histogram: [{ clicks: 2, count: 1 }, { clicks: 3, count: 3 }, { clicks: 4, count: 1 }, { clicks: 7, count: 1 }],
         killed: 6, kill_self: 5, kill_other: 1, escaped: 0, uncertain: 0,
+        tap_split: { killed: 15, stolen: 7, escaped: 0, uncertain: 0 }, kill_seconds: 1.27,
+        forecast: {
+          expected: 3, low: 2, high: 4, p90: 5, recent: 30, recent_mean: 3.1, before: 90, before_mean: 2.89,
+          trend: 'flat', p_value: 0.274,
+        },
       }],
+      summary: { sessions: 13, seconds: 18478.7, first_tap_ms: 276 },
     })!
     expect(stats.classes[0].mode).toBe(3)
     expect(stats.classes[0].modeShare).toBe(0.5)
     expect([stats.classes[0].kind, stats.classes[0].taps]).toEqual(['small', 22])
     expect(stats.reasons).toEqual([{ reason: 'stopped', count: 3 }, { reason: 'frame_gap', count: 1 }])
+    expect(stats.classes[0].tapSplit).toEqual({ killed: 15, stolen: 7, escaped: 0, uncertain: 0 })
+    expect(stats.classes[0].killSeconds).toBe(1.27)
+    expect(stats.classes[0].forecast).toEqual({
+      expected: 3, low: 2, high: 4, p90: 5, recent: 30, recentMean: 3.1, before: 90, beforeMean: 2.89, trend: 'flat',
+      pValue: 0.274,
+    })
+    expect(stats.summary).toEqual({ sessions: 13, seconds: 18478.7, firstTapMs: 276 })
+  })
+
+  it('reads statistics without a forecast: too few samples, or a backend that has none yet', () => {
+    const entry = {
+      class_name: '白熊', kind: 'boss', taps: 40, samples: 2, mode: 20, mode_share: 1, share_of_samples: 1, mean: 20,
+      median: 20, min: 20, max: 20, histogram: [{ clicks: 20, count: 2 }], killed: 2, kill_self: 2, kill_other: 0,
+      escaped: 0, uncertain: 0,
+    }
+    const few = toWhackStats({
+      ok: true, session_id: 3, effect: 'kill_self', total_samples: 2, total_moles: 2, reasons: {},
+      classes: [{ ...entry, tap_split: { killed: 40, stolen: 0, escaped: 0, uncertain: 0 }, forecast: null, kill_seconds: null }],
+      summary: { sessions: 1, seconds: 60, first_tap_ms: null },
+    })!
+    expect([few.classes[0].forecast, few.classes[0].killSeconds, few.summary?.firstTapMs]).toEqual([null, null, null])
+    const old = toWhackStats({
+      ok: true, session_id: 3, effect: 'kill_self', total_samples: 2, total_moles: 2, reasons: {}, classes: [entry],
+    })!
+    expect([old.classes[0].forecast, old.classes[0].tapSplit, old.summary]).toEqual([null, null, null])
+    // a forecast that is not one is no forecast; a trend that is not one is no trend
+    const odd = toWhackStats({
+      ok: true, session_id: 3, effect: 'kill_self', total_samples: 2, total_moles: 2, reasons: {},
+      classes: [
+        { ...entry, forecast: { expected: 'three' } },
+        { ...entry, class_name: '狮子', forecast: {
+          expected: 3, low: 2, high: 4, p90: 5, recent: 12, recent_mean: 3, before: 0, before_mean: null,
+          trend: 'sideways', p_value: null,
+        } },
+      ],
+    })!
+    expect(odd.classes[0].forecast).toBeNull()
+    expect([odd.classes[1].forecast?.expected, odd.classes[1].forecast?.trend]).toEqual([3, null])
   })
 
   it('maps the trend and checks every series against the pieces', () => {

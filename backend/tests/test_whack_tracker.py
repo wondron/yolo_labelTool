@@ -27,9 +27,11 @@ from app.services.whack.tracker import (
     FRAME_GAP,
     HIDDEN,
     LEFT as LEFT_BOARD,
+    MAX_CLICKS,
     NO_CLICKS,
     SCENE_CHANGE,
     STARTED_MIDWAY,
+    STOOD_UP,
     STOPPED,
     TAP_BLOCKED,
     TYPE_UNCLEAR,
@@ -497,6 +499,67 @@ class TrackerCase(unittest.TestCase):
         self.feed.tap(0)
         self.assertEqual(self.tracker.targets(), [])
 
+    def test_a_boss_has_a_tap_limit_of_its_own(self) -> None:
+        self.tracker.configure(dataclasses.replace(self.config, max_clicks_per_mole=1, max_clicks_per_boss=3))
+        self.tracker.begin_session(1)
+        self.feed.frames(10, boss(LEFT), mouse(9))
+        self.feed.tap(9)
+        self.assertEqual([t.slot for t in self.tracker.targets()], [LEFT])
+        for _ in range(3):
+            self.feed.tap(LEFT)
+        self.assertEqual(self.tracker.targets(), [])
+
+    def test_timed_out_at_the_tap_limit_simply_timed_out(self) -> None:
+        self.tracker.configure(dataclasses.replace(self.config, max_clicks_per_mole=2))
+        self.tracker.begin_session(1)
+        self.feed.frames(10, mouse(0))
+        self.feed.tap(0)
+        self.feed.tap(0)
+        self.feed.seconds(2.5)
+        [mole] = self.feed.settled
+        self.assertEqual((mole.outcome, mole.reason, len(mole.clicks)), (MoleOutcome.ESCAPED, None, 2))
+
+    def test_killed_at_the_tap_limit_is_uncertain(self) -> None:
+        """Knocked out once the taps had stopped: how many it takes is not known."""
+        self.tracker.configure(dataclasses.replace(self.config, max_clicks_per_mole=2))
+        self.tracker.begin_session(1)
+        self.kill(0, taps=2)
+        [mole] = self.feed.settled
+        self.assertEqual((mole.outcome, mole.reason), (MoleOutcome.UNCERTAIN, MAX_CLICKS))
+
+    def test_there_through_the_end_of_a_session_and_the_start_of_the_next(self) -> None:
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, mouse(0))
+        feed.tap(0)
+        [first] = self.tracker.end_session(feed.t)
+        self.tracker.begin_session(2)
+        feed.frames(3, mouse(0))
+        feed.tap(0)
+        feed.seconds(0.4)
+        feed.seconds(0.3, money(0))
+        feed.seconds(1.0)
+        [second] = feed.settled
+        self.assertEqual((first.session_id, first.reason, len(first.clicks)), (1, STOPPED, 1))
+        self.assertEqual((second.session_id, second.reason, len(second.clicks)), (2, STARTED_MIDWAY, 1))
+
+    def test_back_after_its_session_ended_was_still_there(self) -> None:
+        """Not seen for a moment when the session ended (it waited for its outcome), then standing on."""
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(LEFT))
+        feed.tap(LEFT)
+        feed.frames(3, boss(LEFT))
+        feed.seconds(0.4)
+        self.assertEqual(self.tracker.end_session(feed.t), [])
+        feed.frames(5, boss(LEFT))
+        [settled] = feed.settled
+        self.assertEqual((settled.session_id, settled.outcome, settled.reason, len(settled.clicks)),
+                         (1, MoleOutcome.UNCERTAIN, STOPPED, 1))
+        feed.seconds(1.0, boss(LEFT))
+        feed.seconds(4.0)
+        self.assertEqual(feed.settled, [settled])  # never recorded twice
+
 
 class BossCase(TrackerCase):
     def knock_down(self, place: int, *, kind: int = LION, taps: int = 3, hit_class: int = LION_HIT) -> None:
@@ -723,9 +786,146 @@ class BossCase(TrackerCase):
         feed.frames(10, boss(LEFT))
         feed.tap(LEFT)
         feed.frames(3, boss(LEFT))
-        feed.frames(3, hit(LEFT), boss(LEFT, confidence=0.32))  # below the confidence it is followed at
+        feed.seconds(0.5, hit(LEFT), boss(LEFT, confidence=0.32))  # below the confidence it is followed at
         self.assertEqual(feed.state(LEFT), HoleState.BEATEN)
         self.assertEqual(self.tracker.targets(), [])
+
+    def test_a_knock_down_read_on_a_boss_that_stands_on_knocks_nothing_down(self) -> None:
+        """The model reads the standing lion as 狮子打掉 for two frames: it is left alone for a moment (it may
+        be going down), then tapped on, and knocked down when it goes with its 狮子打掉 there indeed."""
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(LEFT))
+        feed.tap(LEFT)
+        feed.frames(3, boss(LEFT))
+        feed.frames(2, hit(LEFT))
+        feed.frame(boss(LEFT))
+        self.assertEqual(feed.state(LEFT), HoleState.HITTING)
+        self.assertEqual(self.tracker.targets(), [])
+        feed.seconds(0.7, boss(LEFT))
+        self.assertEqual([t.slot for t in self.tracker.targets()], [LEFT])
+        feed.tap(LEFT)
+        feed.frames(3, boss(LEFT))
+        feed.seconds(0.5, hit(LEFT))
+        self.assertEqual(feed.state(LEFT), HoleState.BEATEN)
+        feed.seconds(1.0, reward())
+        [settled] = feed.settled
+        self.assertEqual((settled.outcome, settled.effect_role, len(settled.clicks), settled.reason),
+                         (MoleOutcome.KILLED, ClassRole.KILL_SELF, 2, None))
+
+    def test_a_knock_down_read_on_a_boss_coming_up_knocks_nothing_down(self) -> None:
+        """A lion coming up is read as 狮子打掉 in its first frames: it is tapped, not given up."""
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(4, boss(LEFT), detection(LION_HIT, (0.26, 0.32, 0.42, 0.58), 0.8))  # not on the same box
+        feed.seconds(1.0, boss(LEFT))
+        self.assertEqual(feed.state(LEFT), HoleState.CONFIRMED)
+        self.assertEqual([t.slot for t in self.tracker.targets()], [LEFT])
+
+    def test_a_knock_down_that_stays_on_a_standing_boss_stops_the_taps_for_a_moment_only(self) -> None:
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(LEFT))
+        feed.tap(LEFT)
+        for _ in range(15):  # 狮子 and 狮子打掉 in turn, a second long
+            feed.frame(hit(LEFT))
+            feed.frame(boss(LEFT))
+        self.assertEqual(self.tracker.targets(), [])
+        for _ in range(15):
+            feed.frame(hit(LEFT))
+            feed.frame(boss(LEFT))
+        self.assertEqual(feed.state(LEFT), HoleState.HITTING)
+        self.assertEqual([t.slot for t in self.tracker.targets()], [LEFT])
+
+    def test_knocked_down_but_standing_again_was_not_knocked_down(self) -> None:
+        """The lion was not seen for half a second, its 狮子打掉 read where it stands; then it stands there as
+        before (or the next lion came up there). After two seconds it is tapped again; it is not counted."""
+        feed = self.feed
+        self.knock_down(LEFT)
+        self.assertEqual(feed.state(LEFT), HoleState.BEATEN)
+        feed.seconds(1.0, boss(LEFT))
+        self.assertEqual(feed.state(LEFT), HoleState.BEATEN)  # one knocked down may show again for a moment
+        self.assertEqual(self.tracker.targets(), [])
+        feed.seconds(1.2, boss(LEFT))
+        self.assertEqual(feed.state(LEFT), HoleState.HITTING)
+        self.assertEqual([t.slot for t in self.tracker.targets()], [LEFT])
+        feed.tap(LEFT)
+        feed.seconds(4.0)
+        [settled] = feed.settled
+        self.assertEqual((settled.outcome, settled.reason, settled.effect_role, len(settled.clicks)),
+                         (MoleOutcome.UNCERTAIN, STOOD_UP, None, 4))
+
+    def test_a_knock_down_of_another_type_where_it_just_stood_knocks_it_down(self) -> None:
+        feed = self.feed
+        self.knock_down(LEFT, hit_class=BEAR_HIT)  # the sign's type misread
+        self.assertEqual(feed.state(LEFT), HoleState.BEATEN)
+        feed.seconds(3.5)
+        [settled] = feed.settled
+        self.assertEqual((settled.outcome, settled.effect_role, settled.effect_class),
+                         (MoleOutcome.KILLED, ClassRole.KILL_OTHER, "白熊打掉"))
+
+    def test_the_next_boss_coming_up_does_not_knock_down_the_one_gone(self) -> None:
+        """A lion went; most of a second later a bear comes up in its place, read as 白熊打掉 at first. That
+        says nothing about the lion."""
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(LEFT))
+        feed.tap(LEFT)
+        feed.frames(3, boss(LEFT))
+        feed.seconds(0.8)
+        feed.seconds(0.3, hit(LEFT, BEAR_HIT))
+        self.assertEqual(feed.state(LEFT), HoleState.ENDED)
+        feed.seconds(0.5, boss(LEFT, BEAR))
+        [settled] = feed.settled
+        self.assertEqual((settled.class_name, settled.outcome, settled.effect_role), ("狮子", MoleOutcome.ESCAPED, None))
+        self.assertEqual([t.slot for t in self.tracker.targets()], [LEFT])  # the bear
+
+    def test_its_own_knock_down_soon_after_it_went_knocks_it_down(self) -> None:
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(LEFT))
+        feed.tap(LEFT)
+        feed.frames(3, boss(LEFT))
+        feed.seconds(0.8)  # nothing read while it goes down
+        feed.seconds(0.3, hit(LEFT))
+        self.assertEqual(feed.state(LEFT), HoleState.BEATEN)
+        feed.seconds(1.0, reward())
+        [settled] = feed.settled
+        self.assertEqual((settled.outcome, settled.effect_role), (MoleOutcome.KILLED, ClassRole.KILL_SELF))
+
+    def test_the_reward_goes_to_the_one_going_down(self) -> None:
+        """Two lions; the reward shows before the one going down is gone for good."""
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(LEFT), boss(RIGHT))
+        feed.tap(LEFT)
+        feed.tap(RIGHT)
+        feed.frames(3, boss(LEFT), boss(RIGHT))
+        feed.frames(3, hit(LEFT), boss(RIGHT))
+        self.assertEqual(feed.state(LEFT), HoleState.HITTING)  # not gone yet
+        feed.seconds(1.0, reward())
+        feed.seconds(0.5, boss(RIGHT))
+        [settled] = feed.settled
+        self.assertEqual((settled.slot, settled.outcome, settled.effect_role),
+                         (LEFT, MoleOutcome.KILLED, ClassRole.KILL_SELF))
+        self.assertEqual(feed.state(RIGHT), HoleState.HITTING)
+
+    def test_going_down_when_the_session_ends_but_standing_on_was_still_there(self) -> None:
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(LEFT))
+        feed.tap(LEFT)
+        feed.frames(3, boss(LEFT))
+        feed.frames(2, hit(LEFT))  # misread
+        self.assertEqual(self.tracker.end_session(feed.t), [])  # it may get its reward yet
+        feed.seconds(1.9, boss(LEFT))
+        self.assertEqual(feed.settled, [])
+        feed.seconds(0.3, boss(LEFT))
+        [settled] = feed.settled
+        self.assertEqual((settled.session_id, settled.outcome, settled.reason), (1, MoleOutcome.UNCERTAIN, STOPPED))
+        feed.seconds(1.0, boss(LEFT))
+        feed.seconds(4.0)
+        self.assertEqual(feed.settled, [settled])
 
     def test_only_a_bosss_own_knock_down_on_its_box_is_dropped(self) -> None:
         lion, bear = boss(LEFT), boss(RIGHT, BEAR)
@@ -792,6 +992,46 @@ class LifetimeCase(unittest.TestCase):
         feed = self.feed
         feed.frames(10, boss(RIGHT))
         feed.tap(RIGHT)
+        feed.seconds(51.2, boss(RIGHT))
+        feed.seconds(3.5)
+        self.assertEqual(self.outcomes(), [(RIGHT, MoleOutcome.ESCAPED, None)])
+
+    def test_a_boss_whose_time_is_up_is_not_knocked_down_by_its_going(self) -> None:
+        """The lion stood its whole 51.4 s; its going back is read as 狮子打掉. It timed out: nobody robbed it."""
+        feed = self.feed
+        feed.frames(10, boss(RIGHT))
+        feed.tap(RIGHT)
+        feed.seconds(51.2, boss(RIGHT))
+        feed.seconds(0.5, hit(RIGHT))
+        self.assertEqual(feed.state(RIGHT), HoleState.ENDED)
+        feed.seconds(3.5)
+        self.assertEqual(self.outcomes(), [(RIGHT, MoleOutcome.ESCAPED, None)])
+
+    def test_a_boss_whose_time_is_up_and_its_reward_is_ours(self) -> None:
+        feed = self.feed
+        feed.frames(10, boss(RIGHT))
+        feed.tap(RIGHT)
+        feed.seconds(51.2, boss(RIGHT))
+        feed.seconds(0.5, hit(RIGHT))
+        feed.seconds(1.0, reward())
+        self.assertEqual([(m.outcome, m.effect_role) for m in feed.settled], [(MoleOutcome.KILLED, ClassRole.KILL_SELF)])
+
+    def test_a_boss_knocked_down_before_its_time_was_robbed(self) -> None:
+        feed = self.feed
+        feed.frames(10, boss(RIGHT))
+        feed.tap(RIGHT)
+        feed.seconds(20.0, boss(RIGHT))
+        feed.seconds(0.5, hit(RIGHT))
+        feed.seconds(3.5)
+        self.assertEqual([(m.outcome, m.effect_role) for m in feed.settled], [(MoleOutcome.KILLED, ClassRole.KILL_OTHER)])
+
+    def test_a_boss_timed_out_at_the_tap_limit_simply_timed_out(self) -> None:
+        self.tracker.configure(dataclasses.replace(self.config, max_clicks_per_boss=2))
+        feed = self.feed
+        feed.frames(10, boss(RIGHT))
+        feed.tap(RIGHT)
+        feed.tap(RIGHT)
+        self.assertEqual(self.tracker.targets(), [])
         feed.seconds(51.2, boss(RIGHT))
         feed.seconds(3.5)
         self.assertEqual(self.outcomes(), [(RIGHT, MoleOutcome.ESCAPED, None)])

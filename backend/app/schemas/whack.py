@@ -44,7 +44,8 @@ class WhackConfigItem(BaseModel):
     tap_interval_ms: int
     hole_interval_ms: int
     press_ms: int
-    max_clicks_per_mole: int
+    max_clicks_per_mole: int = Field(description="每只小怪最多点几下")
+    max_clicks_per_boss: int = Field(description="每只大怪最多点几下")
     appear_frames: int
     appear_ms: int
     vanish_frames: int
@@ -82,6 +83,7 @@ class WhackConfigPatch(BaseModel):
     hole_interval_ms: _limited("hole_interval_ms", int) = None
     press_ms: _limited("press_ms", int) = None
     max_clicks_per_mole: _limited("max_clicks_per_mole", int) = None
+    max_clicks_per_boss: _limited("max_clicks_per_boss", int) = None
     appear_frames: _limited("appear_frames", int) = None
     appear_ms: _limited("appear_ms", int) = None
     vanish_frames: _limited("vanish_frames", int) = None
@@ -448,10 +450,37 @@ class HistogramBin(BaseModel):
     count: int
 
 
+class WhackTapSplit(BaseModel):
+    """Where the taps on a type went, by what became of the animal they fell on."""
+
+    killed: int = Field(description="点在自己打掉的那些上")
+    stolen: int = Field(description="点在被抢的那些上")
+    escaped: int = Field(description="点在超时的那些上")
+    uncertain: int = Field(description="点在不确定的那些上")
+
+
+class WhackForecast(BaseModel):
+    """How many taps the next one of a type will take, from the latest samples."""
+
+    expected: float = Field(description="预计要几下：最近 recent 个样本的中位数")
+    low: float = Field(description="多数落在的范围：最近样本的下四分位")
+    high: float = Field(description="上四分位")
+    p90: float = Field(description="最近样本里九成不超过这么多下")
+    recent: int = Field(description="用了最近多少个样本（最多 30）")
+    recent_mean: float = Field(description="这些样本的平均下数")
+    before: int = Field(description="拿来对比的、在它们之前的样本数（最多 90）")
+    before_mean: float | None = Field(description="对比样本的平均下数；两边不足 10 个不比较，为 null")
+    trend: Literal["up", "down", "flat"] | None = Field(
+        description="和之前比：up 要打的下数变多了，down 变少了，flat 没有明显变化（秩和检验，p < 0.01 才算变了）；"
+                    "null：样本不够比较")
+    p_value: float | None = Field(description="秩和检验的双侧 p 值；没比较时为 null")
+
+
 class WhackClassStats(BaseModel):
     class_name: str
     kind: KindWire = Field(description="small：小怪（记在洞里）；boss：大怪（记在大怪位置上）")
     taps: int = Field(description="点在这一类上的总下数：打掉、被抢、超时、不确定都算")
+    tap_split: WhackTapSplit = Field(description="这些点击按动物的结果分")
     samples: int = Field(description="计入统计的样本数：被打掉（按 effect 筛选打掉 / 被抢）且不是 uncertain")
     mode: int | None = Field(description="众数：最常见的打掉所需下数")
     mode_share: float | None = Field(description="众数在样本里的占比")
@@ -461,11 +490,19 @@ class WhackClassStats(BaseModel):
     min: int | None
     max: int | None
     histogram: list[HistogramBin]
+    forecast: WhackForecast | None = Field(description="预计下一只要打几下；样本不足 5 个时为 null")
+    kill_seconds: float | None = Field(description="样本从出现到最后一次被看到的秒数：中位数")
     killed: int = Field(description="被打掉的：kill_self（打掉）+ kill_other（被抢）")
     kill_self: int
     kill_other: int
     escaped: int = Field(description="超时")
     uncertain: int
+
+
+class WhackStatsSummary(BaseModel):
+    sessions: int = Field(description="范围里有记录的次数")
+    seconds: float = Field(description="这些次一共点了多少秒；算每分钟多少用它")
+    first_tap_ms: float | None = Field(description="从第一次看到一只到第一下点在它上面：中位数（毫秒）；不确定的不算")
 
 
 class WhackStatsResponse(BaseModel):
@@ -476,6 +513,7 @@ class WhackStatsResponse(BaseModel):
     total_samples: int
     total_moles: int
     reasons: dict[str, int]
+    summary: WhackStatsSummary
 
 
 class WhackTrendBucket(BaseModel):

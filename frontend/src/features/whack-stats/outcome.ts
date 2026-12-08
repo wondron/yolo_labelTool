@@ -89,25 +89,63 @@ export function groupsOf(classes: readonly WhackClassStats[]): ClassGroup[] {
   })
 }
 
+/** The ones a result is known of: all but the uncertain. */
+export function decidedOf(counts: OutcomeCounts): number {
+  return counts.killed + counts.stolen + counts.escaped
+}
+
+/** 打掉 among the ones a result is known of; null when there are none. */
+export function killRateOf(counts: OutcomeCounts): number | null {
+  const decided = decidedOf(counts)
+  return decided > 0 ? counts.killed / decided : null
+}
+
 /** What the top of the page sums up, for the range picked. */
 export interface Overview {
   outcomes: OutcomeCounts
   moles: number
+  /** All but the uncertain ones. */
+  decided: number
+  /** 打掉 among the decided; null: none decided. */
+  killRate: number | null
   taps: number
   /** Taps on the 大怪. */
   bossTaps: number
+  /** The taps by what became of the animal they fell on; null: the backend did not say. */
+  tapSplit: OutcomeCounts | null
+  /** Taps it took, all in all, to knock one out; null: none knocked out. */
+  tapsPerKill: number | null
   /** Killed ones counted for 打掉要几下 (by the effect filter). */
   samples: number
+  /** Sessions with records; null: the backend did not say. */
+  sessions: number | null
+  /** How long tapping went on; null: the backend did not say. */
+  seconds: number | null
+  /** 打掉 per minute of tapping; null: no time known. */
+  killsPerMinute: number | null
+  /** From first seen to the first tap, the median in ms. */
+  firstTapMs: number | null
 }
 
 export function overviewOf(stats: WhackStats): Overview {
   const outcomes = addOutcomes(stats.classes.map(outcomesOf))
+  const taps = stats.classes.reduce((sum, entry) => sum + entry.taps, 0)
+  const splits = stats.classes.flatMap(entry => entry.tapSplit ? [entry.tapSplit] : [])
+  const seconds = stats.summary?.seconds ?? null
   return {
     outcomes,
     moles: molesOf(outcomes),
-    taps: stats.classes.reduce((sum, entry) => sum + entry.taps, 0),
+    decided: decidedOf(outcomes),
+    killRate: killRateOf(outcomes),
+    taps,
     bossTaps: stats.classes.reduce((sum, entry) => sum + (entry.kind === 'boss' ? entry.taps : 0), 0),
+    tapSplit: splits.length === stats.classes.length ? addOutcomes(splits) : null,
+    tapsPerKill: outcomes.killed > 0 ? taps / outcomes.killed : null,
     samples: stats.totalSamples,
+    sessions: stats.summary?.sessions ?? null,
+    seconds,
+    killsPerMinute: seconds !== null && seconds > 0 ? outcomes.killed / (seconds / 60) : null,
+    firstTapMs: stats.summary?.firstTapMs ?? null,
   }
 }
 

@@ -60,6 +60,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "hole_interval_ms": (50, 10000),
     "press_ms": (10, 500),
     "max_clicks_per_mole": (1, 1000),
+    "max_clicks_per_boss": (1, 2000),
     "appear_frames": (1, 30),
     "appear_ms": (0, 3000),
     "vanish_frames": (1, 60),
@@ -92,7 +93,10 @@ class WhackConfig:
     tap_interval_ms: int = 150
     hole_interval_ms: int = 350
     press_ms: int = 40  # finger down → up
-    max_clicks_per_mole: int = 80  # safety: something that never dies is not a mole
+    # Safety: something that never dies is not an animal. A small mole gets this many taps at most, a boss
+    # its own number (it takes many more: at four taps a second, 200 is its whole time up)
+    max_clicks_per_mole: int = 80
+    max_clicks_per_boss: int = 200
     # Debounce: a mole counts once seen in this many consecutive frames spanning this long; gone likewise
     appear_frames: int = 2
     appear_ms: int = 120

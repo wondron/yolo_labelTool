@@ -1,8 +1,9 @@
 import { Fragment, useRef, type KeyboardEvent } from 'react'
-import { ChartLine, ChevronRight, List } from 'lucide-react'
+import { ChartLine, ChevronRight, List, Minus, TrendingDown, TrendingUp } from 'lucide-react'
 import {
-  EFFECT_FILTER_LABELS, KIND_LABELS, RESULTS, RESULT_LABELS, percent, type WhackClassStats, type WhackEffectFilter,
-  type WhackStats,
+  EFFECT_FILTER_LABELS, KIND_LABELS, RESULTS, RESULT_LABELS, forecastComparison, forecastSpread, forecastText,
+  forecastTitle, percent, signed, tapsRange, trendChange, type WhackClassStats, type WhackEffectFilter,
+  type WhackForecast, type WhackStats,
 } from '../../entities/whack'
 import { count, decimal, sharePercent } from './format'
 import { Histogram, columnLabel, columnsOf } from './Histogram'
@@ -19,7 +20,11 @@ interface Layout {
   extra: boolean
   /** The small histogram. */
   dist: boolean
-  /** Smaller histograms and bars. */
+  /** 众数占比. */
+  share: boolean
+  /** 变化. */
+  shift: boolean
+  /** Smaller histograms and bars, less room around the cells. */
   tight: boolean
   /** The detail's parts one under the other. */
   stacked: boolean
@@ -27,15 +32,22 @@ interface Layout {
   narrow: boolean
 }
 
-/** By the panel's width; 0 (not laid out yet) shows everything. */
+/**
+ * By the panel's width; 0 (not laid out yet) shows everything. As it narrows the columns go one after the
+ * other, the ones a type's detail repeats first: 中位数 and 平均, the histogram, 众数占比, 变化. What the next one
+ * will take, the mode, the samples, how many showed up and the taps stay.
+ */
 function layoutFor(width: number): Layout {
   const has = (room: number) => width === 0 || width >= room
-  return { extra: has(1000), dist: has(640), tight: !has(860), stacked: !has(1000), narrow: !has(640) }
+  return {
+    extra: has(1180), dist: has(980), share: has(800), shift: has(700), tight: !has(1040), stacked: !has(1000),
+    narrow: !has(640),
+  }
 }
 
 /** The columns before 出现 · 结果. */
 function leadingColumns(layout: Layout): number {
-  return 4 + (layout.extra ? 2 : 0) + (layout.dist ? 1 : 0)
+  return 4 + (layout.shift ? 1 : 0) + (layout.share ? 1 : 0) + (layout.extra ? 2 : 0) + (layout.dist ? 1 : 0)
 }
 
 function onActivate(action: () => void) {
@@ -44,6 +56,44 @@ function onActivate(action: () => void) {
     event.preventDefault()
     action()
   }
+}
+
+/** What the next one will take, over where about half of the latest ones fell. */
+function NextCell({ entry }: { entry: WhackClassStats }) {
+  const forecast = entry.forecast
+  if (!forecast) return <span className="ws-muted" title="被打掉的样本不到 5 个，还估不出来">—</span>
+  return (
+    <div className="ws-next" title={forecastTitle(entry.className, forecast)}>
+      <strong>{forecastText(forecast)}</strong>
+      <small>常见 {tapsRange(forecast.low, forecast.high)}</small>
+    </div>
+  )
+}
+
+/**
+ * Whether the latest ones took more taps than those before them (变难), fewer (变好打) or neither (平稳). An
+ * icon and a word, never the colour alone; the change in taps follows when there is an honest one.
+ */
+function TrendTag({ forecast }: { forecast: WhackForecast | null }) {
+  if (!forecast || forecast.trend === null) {
+    return <span className="ws-muted" title="最近的和之前的各要有 10 个样本才能比">—</span>
+  }
+  if (forecast.trend === 'flat') {
+    return (
+      <span className="ws-shift ws-shift-flat" title={forecastComparison(forecast)}>
+        <Minus size={14} aria-hidden="true" />平稳
+      </span>
+    )
+  }
+  const harder = forecast.trend === 'up'
+  const change = trendChange(forecast)
+  const Icon = harder ? TrendingUp : TrendingDown
+  return (
+    <span className={`ws-shift ${harder ? 'ws-shift-up' : 'ws-shift-down'}`} title={forecastComparison(forecast)}>
+      <Icon size={14} aria-hidden="true" />{harder ? '变难' : '变好打'}
+      {change !== null && <small>{signed(change)}</small>}
+    </span>
+  )
 }
 
 /** How many showed up, with the thin bar of what became of them. */
@@ -70,8 +120,10 @@ function ClassRow({ entry, layout, open, onToggle }: {
       <th scope="row">
         <span className="ws-name"><ChevronRight size={14} className="ws-caret" aria-hidden="true" />{entry.className}</span>
       </th>
-      <td className="mg-number ws-mode ws-fade">{entry.mode !== null ? `${entry.mode} 下` : '—'}</td>
-      <td className="mg-number ws-fade">{percent(entry.modeShare)}</td>
+      <td className="ws-fade"><NextCell entry={entry} /></td>
+      {layout.shift && <td><TrendTag forecast={entry.forecast} /></td>}
+      <td className="mg-number ws-fade">{entry.mode !== null ? `${entry.mode} 下` : '—'}</td>
+      {layout.share && <td className="mg-number ws-fade">{percent(entry.modeShare)}</td>}
       <td className="mg-number">
         {entry.samples > 0 && few && <small className="ws-few" title="样本还少，众数可能会变">样本少</small>}
         {count(entry.samples)}
@@ -85,7 +137,35 @@ function ClassRow({ entry, layout, open, onToggle }: {
   )
 }
 
-/** One type opened: the whole distribution, what became of it and the taps it took. */
+/** What the next one of the type will take, what that rests on, and whether it has changed. */
+function ForecastNote({ entry }: { entry: WhackClassStats }) {
+  const forecast = entry.forecast
+  if (!forecast) {
+    return (
+      <div className="ws-forecast">
+        <span className="ws-forecast-label">下一只预计</span>
+        <p className="ws-muted">被打掉的样本不到 5 个，还估不出来。</p>
+      </div>
+    )
+  }
+  return (
+    <div className="ws-forecast">
+      <span className="ws-forecast-label">下一只预计</span>
+      <div className="ws-forecast-body">
+        <p className="ws-forecast-main">
+          <strong>{forecastText(forecast)}</strong>
+          <span>{forecastSpread(forecast)}</span>
+        </p>
+        <p className="ws-forecast-basis">
+          <TrendTag forecast={forecast} />
+          <span>照最近被打掉的 {forecast.recent} 只估的；{forecastComparison(forecast)}。</span>
+        </p>
+      </div>
+    </div>
+  )
+}
+
+/** One type opened: what the next one will take, the whole distribution, what became of it and the taps it took. */
 function ClassDetail({ entry, effect, totalTaps, layout, onShowEvents, onShowTrend }: {
   entry: WhackClassStats
   effect: WhackEffectFilter
@@ -97,6 +177,7 @@ function ClassDetail({ entry, effect, totalTaps, layout, onShowEvents, onShowTre
 }) {
   const outcomes = outcomesOf(entry)
   const moles = molesOf(outcomes)
+  const split = entry.tapSplit
   const columns = columnsOf(entry.histogram, entry.mode, 60)
   const binned = columns.reduce((sum, column) => sum + column.count, 0)
   const facts = [
@@ -111,6 +192,7 @@ function ClassDetail({ entry, effect, totalTaps, layout, onShowEvents, onShowTre
       <div className="ws-detail-main">
         <h3>{entry.className}：打掉要几下</h3>
         <p className="ws-subtitle">{facts}</p>
+        <ForecastNote entry={entry} />
         {columns.length === 0 ? <p className="ws-muted ws-detail-empty">还没有被打掉的样本。</p> : (
           <div className={`ws-distribution${layout.narrow ? ' ws-distribution-stacked' : ''}`}>
             <Histogram bins={entry.histogram} mode={entry.mode} size="full" />
@@ -135,20 +217,33 @@ function ClassDetail({ entry, effect, totalTaps, layout, onShowEvents, onShowTre
       <div className="ws-detail-side">
         <h3>出现 {count(moles)} 只</h3>
         <OutcomeBar counts={outcomes} size="thin" label={`${entry.className}出现的 ${count(moles)} 只`} />
-        <ul className="ws-outcome-list">
-          {RESULTS.map(result => (
-            <li key={result}>
-              <i className="ws-swatch" style={{ background: OUTCOME_COLORS[result] }} />
-              <span>{RESULT_LABELS[result]}</span>
-              <strong>{count(outcomes[result])}</strong>
-              <small>{moles > 0 ? sharePercent(outcomes[result] / moles) : '—'}</small>
-            </li>
-          ))}
-        </ul>
+        <table className="ws-outcomes">
+          <thead>
+            <tr>
+              <th scope="col">结果</th><th scope="col" className="ws-num">只</th>
+              <th scope="col" className="ws-num">占比</th>
+              {split && <th scope="col" className="ws-num" title="点在这种结果的那些身上的下数">点击</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {RESULTS.map(result => (
+              <tr key={result}>
+                <th scope="row">
+                  <i className="ws-swatch" style={{ background: OUTCOME_COLORS[result] }} />{RESULT_LABELS[result]}
+                </th>
+                <td className="ws-num"><strong>{count(outcomes[result])}</strong></td>
+                <td className="ws-num">{moles > 0 ? sharePercent(outcomes[result] / moles) : '—'}</td>
+                {split && <td className="ws-num">{count(split[result])}</td>}
+              </tr>
+            ))}
+          </tbody>
+        </table>
         <h3>点击 {count(entry.taps)} 下</h3>
         <p className="ws-subtitle">
           每只平均 {moles > 0 ? decimal(entry.taps / moles) : '—'} 下
           {totalTaps > 0 ? ` · 占全部点击 ${sharePercent(entry.taps / totalTaps)}` : ''}
+          {split && entry.taps > 0 ? ` · 点在打掉的上 ${sharePercent(split.killed / entry.taps)}` : ''}
+          {entry.killSeconds !== null ? ` · 被打掉的那些在场 ${decimal(entry.killSeconds)} 秒（中位数）` : ''}
         </p>
         <div className="ws-detail-actions">
           <button type="button" className="mg-btn mg-small mg-secondary" onClick={onShowEvents}>
@@ -164,8 +259,9 @@ function ClassDetail({ entry, effect, totalTaps, layout, onShowEvents, onShowTre
 }
 
 /**
- * The page's main question: how many taps each type takes (the mode, its share, the sample size), 小怪 and
- * 大怪 apart. Each row also shows how many showed up and what became of them; a row opens in place.
+ * The page's main question: how many taps each type takes. What the next one will take and whether that has
+ * changed lately, then the mode, its share and the sample size, 小怪 and 大怪 apart. Each row also shows how
+ * many showed up and what became of them; a row opens in place.
  */
 export function ClassTable({ stats, effect, selected, onSelect, onShowEvents, onShowTrend }: {
   stats: WhackStats | null
@@ -187,7 +283,7 @@ export function ClassTable({ stats, effect, selected, onSelect, onShowEvents, on
           <h2>每类地鼠要打几下</h2>
           <p className="ws-subtitle">
             样本是被打掉的那些（{EFFECT_FILTER_LABELS[effect]}）{stats ? `，共 ${count(stats.totalSamples)} 个` : ''}；
-            超时和不确定的不算样本。点一行看分布和结果。
+            超时和不确定的不算样本。「下一只预计」照最近被打掉的 30 只估。点一行看分布和结果。
           </p>
         </div>
         <OutcomeLegend />
@@ -198,8 +294,12 @@ export function ClassTable({ stats, effect, selected, onSelect, onShowEvents, on
             <thead>
               <tr>
                 <th scope="col">类型</th>
+                <th scope="col" title="照最近被打掉的 30 只估：取中位数；「常见」是其中一半左右落在的范围">下一只预计</th>
+                {layout.shift && (
+                  <th scope="col" title="最近 30 只和它们之前的（最多 90 只）相比，要打的下数有没有明显变化">变化</th>
+                )}
                 <th scope="col" className="mg-number">众数</th>
-                <th scope="col" className="mg-number">众数占比</th>
+                {layout.share && <th scope="col" className="mg-number">众数占比</th>}
                 <th scope="col" className="mg-number">样本</th>
                 {layout.extra && <th scope="col" className="mg-number">中位数</th>}
                 {layout.extra && <th scope="col" className="mg-number">平均</th>}

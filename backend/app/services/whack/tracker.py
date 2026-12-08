@@ -16,14 +16,23 @@ boss to the one boss slot -1. Every slot runs
       │                                                          ▼                         ▼
     COOLDOWN ◀──────────────(nothing new for cooldown_ms)─────── ENDED (waiting for the outcome)
 
-and a boss knocked down (its 「X打掉」 seen where it stands) is BEATEN: never tapped again, waiting for its
-reward, also while it shows again for a moment. An animal that vanished waits in the pending list for its
-outcome, while its slot may already show the next one; a boss of the same type seen in its place before
-then is that boss back.
+and a boss knocked down is BEATEN: never tapped again, waiting for its reward, also while it shows again
+for a moment. An animal that vanished waits in the pending list for its outcome, while its slot may already
+show the next one; a boss of the same type seen in its place before then is that boss back.
 
-The model may read a standing boss twice, as X and as its 「X打掉」 on nearly the same box. That is X standing,
-not knocked down: the 「X打掉」 is dropped before anything looks at the frame (dedupe), whichever of the two the
-model was surer of. So a boss is knocked down by its 「X打掉」 seen without X on it.
+A boss is knocked down when it is gone with its 「X打掉」 where it stood: seen there (or floating away from
+there) no longer than _FALL_WAIT_S before the boss was seen last, or first seen there soon after. A 「X打掉」
+on a boss that goes on standing knocks nothing down: the model reads a boss coming up, or one standing, as
+its 「X打掉」 now and then (on the recorded games at least 30 of 475 bosses were given up so, 9 of them in
+their first half second). Such a boss is only left alone for a moment (it may be going down: no taps while
+the sign stays, _FALL_WAIT_S at most). One taken for knocked down that stands in its place again for
+_STOOD_UP_S was not, or another of its type came up there at once: it is tapped again, and not counted
+(stood_up). And a 「X打掉」 that first shows when the boss has been up its whole lifetime is the boss going
+back: it timed out.
+
+The model may also read a standing boss twice in one frame, as X and as its 「X打掉」 on nearly the same box.
+That is X standing: the 「X打掉」 is dropped before anything looks at the frame (dedupe), whichever of the two
+the model was surer of.
 
 Every animal of a type stays up the same time (its lifetime, class_life_ms) unless it is knocked out.
 
@@ -35,9 +44,9 @@ Outcomes (killed by us and stolen are both killed, told apart by effect_role: ki
                 escaped   timed out: gone, or another animal in the hole, when its lifetime was up (no
                           earlier than life_tolerance before), and no kill effect by then. Of a type
                           without a lifetime: gone without a kill effect
-    boss        killed    knocked down and its reward (「X奖励」) came: ours. The reward shows big in the
-                          middle of the screen wherever the boss stood, so it goes by type to the boss
-                          waiting for it
+    boss        killed    its reward (「X奖励」) came: ours. The reward shows big in the middle of the screen
+                          wherever the boss stood, so it goes by type to the boss waiting for it: the one
+                          knocked down, else the one that may be going down, else the only one of the type
                 stolen    knocked down, then no reward within reward_wait of the last sign of it (itself,
                           or its 「X打掉」 floating away), or another animal came up in its place first. A
                           boss with a stolen class of its own (「白熊被抢」) is stolen by that class only
@@ -61,12 +70,15 @@ when (started_midway).
 Uncertain, with a reason: frames missing (frame_gap), several holes emptied at once and not back
 (scene_change), evidence between two animals (contested_effect), no clear type (type_unclear), killed
 without a tap of ours (no_clicks), a tap that failed (tap_failed), a tap of ours that fell on a reward and
-was followed by more (tap_blocked), the tap limit reached (max_clicks), there before the session began
-(started_midway; also on a board a flow came to), still there when it ended (stopped), gone before its
-lifetime was up without a kill effect (vanished_early), gone so while the screen was covered, where its kill
-effect may have been hidden too, or of a type without a lifetime (hidden), a boss knocked down that got
-neither its reward nor its own stolen class (boss_unresolved), on the board or waiting for its outcome when
-a flow left it (left). Older records also have reward_block: still there when a reward showed.
+was followed by more (tap_blocked), killed only after the tap limit was reached and the taps stopped, so how
+many it takes is not known (max_clicks; one that timed out at the limit simply timed out), there before the
+session began (started_midway; also on a board a flow came to), still there when it ended (stopped; also one
+that had gone before the end and is back after it), gone before its lifetime was up without a kill effect
+(vanished_early), gone so while the screen was covered, where its kill effect may have been hidden too, or of
+a type without a lifetime (hidden), a boss knocked down that got neither its reward nor its own stolen class
+(boss_unresolved), a boss taken for knocked down that stood in its place again (stood_up), on the board or
+waiting for its outcome when a flow left it (left). Older records also have reward_block: still there when a
+reward showed.
 
 Its type is the class seen in most of its frames. An animal replaced by another one without a gap (the
 hole changed animals) ends once the other one is steady: switch_frames frames over switch_ms.
@@ -102,9 +114,10 @@ VANISHED_EARLY = "vanished_early"
 HIDDEN = "hidden"
 REWARD_BLOCK = "reward_block"  # older records only: still there when a reward showed
 BOSS_UNRESOLVED = "boss_unresolved"
+STOOD_UP = "stood_up"  # a boss taken for knocked down that stood in its place again
 LEFT = "left"  # a flow left the board (switched rooms) while it was there or waiting for its outcome
 REASONS = (FRAME_GAP, SCENE_CHANGE, CONTESTED_EFFECT, TYPE_UNCLEAR, NO_CLICKS, TAP_FAILED, TAP_BLOCKED, MAX_CLICKS,
-           STARTED_MIDWAY, STOPPED, VANISHED_EARLY, HIDDEN, REWARD_BLOCK, BOSS_UNRESOLVED, LEFT)
+           STARTED_MIDWAY, STOPPED, VANISHED_EARLY, HIDDEN, REWARD_BLOCK, BOSS_UNRESOLVED, STOOD_UP, LEFT)
 
 KILL_ROLES = (ClassRole.KILL_SELF, ClassRole.KILL_OTHER)  # a small mole's kill effects
 BOSS_EFFECT_ROLES = (ClassRole.BOSS_HIT, ClassRole.BOSS_REWARD, ClassRole.BOSS_STOLEN)
@@ -126,6 +139,14 @@ _HIT_WIDTH = 0.4
 # A 「X打掉」 and an X seen in the same frame overlapping at least this much (intersection over union) are one
 # boss read twice. Two boss places a boss may stand in at once never overlap this much
 _SAME_BOX = 0.6
+# A boss going down is read as itself for a while yet: 1.2 s at most after its 「X打掉」 first showed, on the
+# recorded games (the false ones stood on for 5 s and more). So a boss gone no later than this after its
+# 「X打掉」 was seen last went down; and a boss is not tapped while the sign is on it, for this long at most:
+# a sign that stays on a standing boss longer is a misreading, and the taps go on
+_FALL_WAIT_S = 1.5
+# A boss taken for knocked down that stands in its place again this long, without its 「X打掉」 on it, was
+# not knocked down: one that was shows again for a moment only
+_STOOD_UP_S = 2.0
 _REPEAT_S = 5.0  # a reward or stolen class seen again within this long after a gap is the same one
 
 
@@ -293,10 +314,13 @@ class Mole:
     switch: _Switch | None = None
     unseen_end: bool = False  # it went while the board could not be seen (between t_last_seen and t_vanish)
     scene: bool = False  # it went in a scene change
-    beaten: Effect | None = None  # a boss: the 「X打掉」 that knocked it down
+    fall: Effect | None = None  # a boss: the 「X打掉」 seen last where it stands; it may be going down
+    t_fall: float = -math.inf  # a boss: since when its 「X打掉」 has been on it without a break
+    beaten: Effect | None = None  # a boss: the 「X打掉」 that knocked it down (it went with that one there)
     verdict: ClassRole | None = None  # a boss: KILL_SELF by its reward, KILL_OTHER by its stolen class
     t_sign: float = -math.inf  # a boss: when its 「X打掉」 was seen last, wherever it floated
     t_held: float = -math.inf  # a boss: when its 「X打掉」 was seen last where it stood
+    t_up: float | None = None  # a boss knocked down: since when it stands there again, no 「X打掉」 on it
 
     def leading(self) -> tuple[int | None, float]:
         """The class seen in most of its frames, and its share of them."""
@@ -479,21 +503,40 @@ class Tracker:
 
     def end_session(self, t: float) -> list[Settled]:
         """Animals still there are settled as uncertain (stopped); those that vanished still get their
-        outcome, and so does a boss knocked down (its reward may still come)."""
+        outcome, and so does a boss knocked down or going down (its reward may still come)."""
         out: list[Settled] = []
         for slot in self._slots.values():
             mole = slot.mole
             if mole is None or mole.session_id is None:
                 continue
-            if mole.beaten is not None or mole.verdict is not None:
+            if mole.beaten is not None or mole.verdict is not None or self._falling(mole):
                 self._end(slot, mole, t, vanished_at=None)
                 continue
-            mole.mark(STOPPED)
-            self._finish(mole, MoleOutcome.UNCERTAIN, t, out)
-            mole.session_id = None  # followed on, never recorded again
-            mole.clicks = []
+            self._let_go(mole, t, out)
         self.session_id = None
         return out
+
+    def _let_go(self, mole: Mole, t: float, out: list[Settled]) -> None:
+        """Still there when its session ended: uncertain (stopped). It is followed on, never recorded again
+        for that session, and is to the next one what any animal is that was there before it began."""
+        mole.mark(STOPPED)
+        self._finish(mole, MoleOutcome.UNCERTAIN, t, out)
+        mole.session_id, mole.clicks, mole.taint = None, [], None
+
+    def _release(self, t: float, out: list[Settled]) -> None:
+        """An animal standing in its slot after its session ended: it had gone and waited for its outcome when
+        the session ended, and is back (a small mole the screen hid, a boss that only seemed to be knocked
+        down). It was still there when the session ended. Not a boss knocked down: that one waits on."""
+        for slot in self._slots.values():
+            mole = slot.mole
+            if mole is None or mole.session_id is None or mole.session_id == self.session_id:
+                continue
+            if mole.beaten is not None or mole.verdict is not None:
+                continue
+            self._let_go(mole, t, out)
+            if self.session_id is not None:  # another session began meanwhile: there before it did
+                mole.session_id = self.session_id
+                mole.mark(STARTED_MIDWAY)
 
     def flush(self, t: float) -> list[Settled]:
         """Everything still open, settled now: the device is going away."""
@@ -574,7 +617,10 @@ class Tracker:
             self._step(slot, seen_in.get(slot.index), t, image, covered)
         self._claim()
         self._claim_boss(t)
-        return self._settle(t)
+        self._stand_up(t)
+        out: list[Settled] = []
+        self._release(t, out)
+        return out + self._settle(t)
 
     @property
     def reward_showing(self) -> bool:
@@ -714,6 +760,12 @@ class Tracker:
             return None
         return mole.t_vanish < mole.t_floor + life - self._life_tol_s
 
+    def _time_up(self, mole: Mole, t: float) -> bool:
+        """It has been up its whole lifetime at t (no earlier than life_tolerance before): going then, it
+        timed out, whatever its going looks like."""
+        life = self._life_of(mole)
+        return life is not None and t >= mole.t_appear + life - self._life_tol_s
+
     def _judge_gone(self, mole: Mole, t0: float, t1: float) -> None:
         """Gone without a sign of being knocked out: it timed out, unless it went before its lifetime was up
         (vanished_early), or while the screen was covered, where its kill effect may have been hidden as
@@ -827,6 +879,8 @@ class Tracker:
         mole.frames += 1
         mole.box, mole.t_last_seen, mole.image_last = seen.box, t, image
         mole.misses, mole.t_first_miss = 0, None
+        if mole.beaten is not None and mole.t_up is None:
+            mole.t_up = t  # standing again: for a moment, or it was not knocked down (_stand_up)
         switch = mole.switch
         if switch is not None and switch.frames >= self.config.switch_frames and t - switch.t_first >= self._switch_s:
             if leading is not None and mole.votes.get(leading, 0) >= self.config.switch_frames:
@@ -869,6 +923,10 @@ class Tracker:
         self._pending.append(mole)
         if mole.boss:  # a boss's end clears the screen by itself: not a scene change
             mole.settle_at = t
+            mole.t_up = None
+            if mole.beaten is None and mole.fall is not None and self._falling(mole) and not self._time_up(
+                    mole, mole.fall.t_first):
+                mole.beaten = mole.fall  # gone with its 「X打掉」 where it stood: knocked down
             return
         mole.settle_at = t + self._scene_s
         mole.deadline = mole.t_vanish + self._effect_wait_s
@@ -983,8 +1041,9 @@ class Tracker:
         return [mole for mole in bosses if mole.verdict is None]
 
     def _claim_boss(self, t: float) -> None:
-        """Boss evidence. A 「X打掉」 where a boss stands knocks it down; seen on (also floating away), it is
-        a sign of that boss for as long. A reward or a stolen class decides the boss waiting for it."""
+        """Boss evidence. A 「X打掉」 where a boss stands says it may be going down, where one just stood that
+        it was knocked down; seen on (also floating away), it is a sign of that boss for as long. A reward
+        or a stolen class decides the boss waiting for it."""
         for effect in self._effects:
             if effect.role not in BOSS_EFFECT_ROLES:
                 continue
@@ -993,47 +1052,87 @@ class Tracker:
                     self._knock_down(effect)
                 else:
                     self._decide(effect, t)
+            if effect.owner is None or effect.t_last != t:
+                continue
             if effect.role is not ClassRole.BOSS_HIT:
-                if effect.owner is not None and effect.t_last == t:
-                    self._given[effect.class_id] = t
-            elif effect.owner is not None and effect.t_last == t:
-                boss = next((m for m in self._bosses() if m.uid == effect.owner), None)
-                if boss is not None:
-                    boss.t_sign = t
-                    x, y = _center(effect.box)
-                    if _inside(x, y, boss.box, self.config.effect_margin):
-                        boss.t_held = t
+                self._given[effect.class_id] = t
+                continue
+            boss = next((m for m in self._bosses() if m.uid == effect.owner), None)
+            if boss is None:
+                continue
+            boss.t_sign = t
+            x, y = _center(effect.box)
+            if _inside(x, y, boss.box, self.config.effect_margin):
+                boss.t_held = t
+                boss.t_up = None  # its 「X打掉」 is on it: not standing up
 
     def _knock_down(self, effect: Effect) -> None:
+        """A new 「X打掉」, given to the boss whose place it shows in, at least _HIT_WIDTH of that boss wide.
+        One still standing may be going down (fall): it is knocked down once it is gone with the sign there
+        (_end). One gone just before was knocked down. A 「X打掉」 in nobody's place is the small one floating
+        away from a boss knocked down."""
         x, y = _center(effect.first_box)
         width = effect.first_box[2] - effect.first_box[0]
         kind = self._boss_of.get(effect.class_id)
         bosses = [m for m in self._bosses() if m.t_appear <= effect.t_first]
-        standing = [m for m in bosses if m.beaten is None and _inside(x, y, m.box, self.config.effect_margin)
-                    and width >= _HIT_WIDTH * (m.box[2] - m.box[0])]
-        hit = [m for m in standing if m.leading()[0] == kind] or standing  # its type misread: where it stands decides
-        if hit:
-            boss = min(hit, key=lambda m: _distance(x, y, m.box))
-            boss.beaten = effect
+        there = [m for m in bosses if m.beaten is None and _inside(x, y, m.box, self.config.effect_margin)
+                 and width >= _HIT_WIDTH * (m.box[2] - m.box[0])]
+        # One gone a while ago is not knocked down by what shows now. And one of another type (its type or
+        # the sign's misread: where it stands decides) only if it went this very moment: later, the sign is
+        # the next boss coming up in its place
+        own = [m for m in there if m.leading()[0] == kind
+               and (m.t_vanish is None or effect.t_first <= m.t_vanish + self._effect_wait_s)]
+        there = own or [m for m in there if m.t_vanish is None or effect.t_first <= m.t_vanish + self._vanish_s]
+        if there:
+            boss = min(there, key=lambda m: _distance(x, y, m.box))
             effect.owner = boss.uid
+            if boss.t_vanish is None:  # still standing
+                if effect.t_first - boss.t_held > _EFFECT_TRACK_S:
+                    boss.t_fall = effect.t_first
+                boss.fall = effect
+            elif not self._time_up(boss, effect.t_first):
+                boss.beaten = effect
             return
         beaten = [m for m in bosses if m.beaten is not None and (kind is None or m.leading()[0] == kind)]
         if beaten:  # the small one floating away from a boss knocked down
             effect.owner = min(beaten, key=lambda m: _distance(x, y, m.box)).uid
 
+    def _falling(self, boss: Mole) -> bool:
+        """Its 「X打掉」 came up where the boss stands and was seen about when the boss itself was seen last,
+        or since: it may be going down. (One seen on standing long after the sign went is not.)"""
+        return boss.fall is not None and boss.t_sign >= boss.t_last_seen - _FALL_WAIT_S
+
+    def _down(self, bosses: list[Mole]) -> list[Mole]:
+        """Those of these bosses that were knocked down; when none was, those that may be going down."""
+        return [m for m in bosses if m.beaten is not None] or [m for m in bosses if self._falling(m)]
+
+    def _stand_up(self, t: float) -> None:
+        """A boss taken for knocked down that stands in its place again, long enough and without its 「X打掉」
+        on it, was not knocked down (the model misread it), or it was and the next boss of its type came up
+        in its place at once. Which of the two cannot be told: it is tapped again, and not counted."""
+        for slot in self._slots.values():
+            boss = slot.mole
+            if (boss is not None and boss.beaten is not None and boss.verdict is None
+                    and boss.t_up is not None and t - boss.t_up >= _STOOD_UP_S):
+                boss.beaten = boss.fall = boss.t_up = None
+                boss.t_sign = boss.t_held = boss.t_fall = -math.inf
+                if boss.session_id == self.session_id:  # else: still there when its session ended (_release)
+                    boss.mark(STOOD_UP)
+
     def _decide(self, effect: Effect, t: float) -> None:
         """A reward (ours) or a stolen class (somebody else's) for the boss of its type: the one knocked
-        down, else (its 「X打掉」 missed) the only one of the type. It shows wherever the boss stood, so
-        where it is says nothing. Two bosses it may be for: neither is counted."""
+        down, else the one that may be going down, else (its 「X打掉」 missed) the only one of the type. It
+        shows wherever the boss stood, so where it is says nothing. Two bosses it may be for: neither is
+        counted."""
         kind = self._boss_of.get(effect.class_id)
         bosses = [m for m in self._bosses() if m.t_appear <= effect.t_first]
         same = [m for m in bosses if kind is not None and m.leading()[0] == kind]
-        chosen = [m for m in same if m.beaten is not None] or same
+        chosen = self._down(same) or same
         if not chosen:
             if t - self._given.get(effect.class_id, -math.inf) <= _REPEAT_S:
                 effect.owner = -1  # the one already given, seen again after a gap
                 return
-            chosen = [m for m in bosses if m.beaten is not None]  # the boss's type misread
+            chosen = self._down(bosses)  # the boss's type misread
         if not chosen:
             return  # nobody's, for now
         if len(chosen) > 1:
@@ -1122,8 +1221,8 @@ class Tracker:
                 reason = TYPE_UNCLEAR
             elif any(click.ok is False for click in mole.clicks):
                 reason = TAP_FAILED
-            elif len(mole.clicks) >= self.config.max_clicks_per_mole:
-                reason = MAX_CLICKS
+            elif outcome is MoleOutcome.KILLED and len(mole.clicks) >= self._tap_limit(mole):
+                reason = MAX_CLICKS  # knocked out after the taps stopped: how many it takes is not known
             elif outcome is MoleOutcome.KILLED and not mole.clicks:
                 reason = NO_CLICKS
             elif outcome is MoleOutcome.KILLED and self._tap_lost(mole):
@@ -1150,8 +1249,12 @@ class Tracker:
 
     # -- what the loop and the page need ------------------------------------------------------
 
+    def _tap_limit(self, mole: Mole) -> int:
+        return self.config.max_clicks_per_boss if mole.boss else self.config.max_clicks_per_mole
+
     def targets(self) -> list[Target]:
-        """Nothing while a reward is on the screen; never a boss knocked down."""
+        """Nothing while a reward is on the screen; never a boss knocked down, nor one that may be going
+        down just now."""
         if self.session_id is None or self.reward_showing:
             return []
         out: list[Target] = []
@@ -1161,7 +1264,10 @@ class Tracker:
                 continue
             if mole.beaten is not None or mole.verdict is not None:
                 continue
-            if len(mole.clicks) >= self.config.max_clicks_per_mole:
+            if (mole.fall is not None and mole.t_last_seen - mole.t_held <= self._effect_lead_s
+                    and mole.t_last_seen - mole.t_fall <= _FALL_WAIT_S):
+                continue  # its 「X打掉」 was on it a moment ago: it may be going down
+            if len(mole.clicks) >= self._tap_limit(mole):
                 continue
             out.append(Target(slot=slot.index, uid=mole.uid, box=seen.box, clicks=len(mole.clicks),
                               t_confirm=mole.t_confirm))

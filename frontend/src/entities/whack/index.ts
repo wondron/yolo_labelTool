@@ -14,8 +14,12 @@ export {
   type WhackFlowTrigger, type WhackFlowStep, type WhackFlow, type WhackFlowRun, type WhackFlowLog,
 } from './flows'
 export {
+  tapsText, tapsRange, signed, forecastText, forecastSpread, forecastComparison, forecastTitle, trendChange,
+} from './forecast'
+export {
   BOSS_SLOT, DEFAULT_REGIONS, CLASS_ROLES, OUTCOMES, EFFECT_ROLES, RESULTS, HOLE_STATES, KEYFRAME_MODES,
-  EFFECT_FILTERS, KINDS, TREND_AXES, NUMBER_KEYS, FRACTION_KEYS, ROLE_LABELS, RESULT_LABELS, HOLE_STATE_LABELS,
+  EFFECT_FILTERS, KINDS, TREND_AXES, TREND_DIRECTIONS, NUMBER_KEYS, FRACTION_KEYS, ROLE_LABELS, RESULT_LABELS,
+  HOLE_STATE_LABELS,
   EFFECT_FILTER_LABELS, KIND_LABELS,
   KEYFRAME_MODE_LABELS, REASON_LABELS, resultOf, reasonLabel, regionHoles, slotLabel, percent, isWhackActive,
   isWhackTapping, deviceLabel, statusTitle,
@@ -33,5 +37,6 @@ export {
   type WhackCalibration, type WhackClip, type WhackKeptClip, type WhackStatus, type WhackDeviceEntry, type WhackDevices, type WhackConfig,
   type WhackNumberKey, type WhackClass, type WhackConfigState, type WhackHolePoint, type WhackHoles,
   type WhackHolesState, type WhackHistogramBin, type WhackClassStats, type WhackStats, type WhackSessionRow,
+  type WhackForecast, type WhackTapSplit, type WhackStatsSummary, type WhackTrendDirection,
   type WhackKeyframes, type WhackEvent, type WhackTap, type WhackEventDetail, type WhackEventsPage,
 } from './model'
