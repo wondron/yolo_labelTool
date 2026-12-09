@@ -1,6 +1,6 @@
 import type {
   VideoItemWire, WhackCalibrationStatusWire, WhackCalibrationWire, WhackClassRoleWire, WhackClassStatsWire, WhackClassWire,
-  WhackClipResponseWire, WhackClipWire,
+  WhackClipResponseWire, WhackClipWire, WhackLowconfWire,
   WhackConfigPatchWire, WhackConfigResponseWire, WhackConfigWire, WhackDeviceEntryWire, WhackDeviceInfoWire,
   WhackForecastWire, WhackStatsSummaryWire, WhackTrendDirectionWire,
   WhackDevicesResponseWire, WhackEffectFilterWire, WhackEffectRoleWire, WhackEngineStateWire, WhackEventDetailWire, WhackEventWire,
@@ -265,6 +265,21 @@ export interface WhackClip {
   fps: number
 }
 
+/** 低置信度截图 of the latest session that kept any (the one under way, else the one before). */
+export interface WhackLowconf {
+  /** null: none kept since the backend started. */
+  sessionId: number | null
+  saved: number
+  /** As many as a session may keep: no more of it. */
+  full: boolean
+  videoKey: string | null
+  videoName: string | null
+  /** Picked but not written: the disk too slow, or no save directory. */
+  dropped: number
+  /** Why the latest one was not written; cleared by the next one that is. */
+  error: string | null
+}
+
 export interface WhackStatus {
   state: WhackEngineState
   error: string | null
@@ -284,6 +299,8 @@ export interface WhackStatus {
   calibration: WhackCalibration | null
   /** null from a backend that keeps nothing in memory. */
   clip: WhackClip | null
+  /** null from a backend that keeps no 低置信度截图. */
+  lowconf: WhackLowconf | null
   /** The flow ordered or running: no mole is tapped meanwhile. */
   flow: WhackFlowRun | null
   /** The flows run lately, newest first. */
@@ -464,6 +481,17 @@ function toClip(value: unknown): WhackClip | null {
   return { frames, seconds, bytes, keepSeconds, fps }
 }
 
+function toLowconf(value: unknown): WhackLowconf | null {
+  const body = untrusted<WhackLowconfWire>(value)
+  const saved = asCount(body?.saved)
+  const dropped = asCount(body?.dropped)
+  if (!body || saved === null || dropped === null || typeof body.full !== 'boolean') return null
+  return {
+    sessionId: asCount(body.session_id), saved, full: body.full, videoKey: asText(body.video_key),
+    videoName: asText(body.video_name), dropped, error: asText(body.error),
+  }
+}
+
 /** 保留数据 done: the frames in memory became this video of the save directory. */
 export interface WhackKeptClip {
   videoKey: string
@@ -497,23 +525,31 @@ export function toWhackStatus(value: unknown): WhackStatus | null {
   const calibration = optional(body.calibration, toCalibration)
   const layout = optional(body.layout, toLayout)
   const clip = optional(body.clip, toClip)
+  const lowconf = optional(body.lowconf, toLowconf)
   const flow = optional(body.flow, toFlowRun)
   const flowRuns = body.flow_runs === undefined ? [] : listOf(body.flow_runs, toFlowLog)  // [] from an older backend
   if (
     device === undefined || model === undefined || loop === undefined || frame === undefined
     || session === undefined || lastSession === undefined || calibration === undefined || layout === undefined
-    || clip === undefined || flow === undefined || !flowRuns
+    || clip === undefined || lowconf === undefined || flow === undefined || !flowRuns
   ) {
     return null
   }
   return {
-    state, device, model, loop, frame, session, lastSession, slots, recent, calibration, layout, clip, flow, flowRuns,
+    state, device, model, loop, frame, session, lastSession, slots, recent, calibration, layout, clip, lowconf, flow,
+    flowRuns,
     rewardShowing: body.reward_showing === true,
     error: asText(body.error),
     notice: asText(body.notice),
     holesMatch: typeof body.holes_match === 'boolean' ? body.holes_match : null,
     storeError: asText(body.store_error),
   }
+}
+
+/** 低置信度截图 of the session under way; null while not tapping, or before it kept any. */
+export function lowconfOfSession(status: WhackStatus): WhackLowconf | null {
+  const lowconf = status.lowconf
+  return lowconf && status.session && lowconf.sessionId === status.session.id ? lowconf : null
 }
 
 /** Connected or connecting: the page and the background pill keep watching. */
@@ -639,13 +675,21 @@ export interface WhackConfig {
   clipSeconds: number
   /** 保留数据: frames kept of each second. */
   clipFps: number
+  /** 低置信度截图: while tapping, frames with a box of confidence lowconfMin up to below lowconfMax are kept. */
+  lowconf: boolean
+  lowconfMin: number
+  lowconfMax: number
+  /** At most one frame every this many seconds. */
+  lowconfGapS: number
+  /** At most this many frames of a session. */
+  lowconfMaxFrames: number
   classRoles: Readonly<Record<string, WhackClassRole>>
   /** By class name: how long an animal of it stays up when nobody knocks it out (ms); missing or 0: not known. */
   classLifeMs: Readonly<Record<string, number>>
 }
 
 /** The numeric tunables, by their name in the page model. */
-export type WhackNumberKey = Exclude<keyof WhackConfig, 'keyframes' | 'classRoles' | 'classLifeMs'>
+export type WhackNumberKey = Exclude<keyof WhackConfig, 'keyframes' | 'lowconf' | 'classRoles' | 'classLifeMs'>
 
 export interface WhackClass {
   id: number
@@ -691,11 +735,15 @@ export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>
   previewFps: 'preview_fps',
   clipSeconds: 'clip_seconds',
   clipFps: 'clip_fps',
+  lowconfMin: 'lowconf_min',
+  lowconfMax: 'lowconf_max',
+  lowconfGapS: 'lowconf_gap_s',
+  lowconfMaxFrames: 'lowconf_max_frames',
 }
 
 /** Fractions (0..1, shown with two decimals); the rest are whole numbers. */
 export const FRACTION_KEYS: ReadonlySet<WhackNumberKey> = new Set<WhackNumberKey>([
-  'confidence', 'effectConfidence', 'effectMargin', 'minVoteShare',
+  'confidence', 'effectConfidence', 'effectMargin', 'minVoteShare', 'lowconfMin', 'lowconfMax',
 ])
 
 function toClassRoles(value: unknown): Record<string, WhackClassRole> | null {
@@ -743,14 +791,14 @@ export function toWhackConfig(value: unknown): WhackConfig | null {
   const keyframes = asOneOf(body?.keyframes, KEYFRAME_MODES)
   const classRoles = toClassRoles(body?.class_roles)
   const classLifeMs = toClassLifeMs(body?.class_life_ms)
-  if (!body || !keyframes || !classRoles || !classLifeMs) return null
+  if (!body || !keyframes || !classRoles || !classLifeMs || typeof body.lowconf !== 'boolean') return null
   const numbers: Partial<Record<WhackNumberKey, number>> = {}
   for (const [key, wireKey] of Object.entries(NUMBER_KEYS) as [WhackNumberKey, keyof WhackConfigWire][]) {
     const number = asFiniteNumber(body[wireKey])
     if (number === null) return null
     numbers[key] = number
   }
-  return { ...(numbers as Record<WhackNumberKey, number>), keyframes, classRoles, classLifeMs }
+  return { ...(numbers as Record<WhackNumberKey, number>), keyframes, lowconf: body.lowconf, classRoles, classLifeMs }
 }
 
 function toLimits(value: unknown): WhackConfigState['limits'] | null {
@@ -794,6 +842,7 @@ export function toConfigPatch(patch: Partial<WhackConfig>): WhackConfigPatchWire
     if (number !== undefined) (body as Record<string, unknown>)[wireKey] = number
   }
   if (patch.keyframes !== undefined) body.keyframes = patch.keyframes
+  if (patch.lowconf !== undefined) body.lowconf = patch.lowconf
   if (patch.classRoles !== undefined) body.class_roles = { ...patch.classRoles }
   if (patch.classLifeMs !== undefined) body.class_life_ms = { ...patch.classLifeMs }
   return body

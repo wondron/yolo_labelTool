@@ -31,7 +31,11 @@ export interface Video {
   suggestedCount: number
   skippedCount: number
   coverIndex: number | null
+  /** whack_lowconf: 打地鼠's 低置信度截图 (a session each), not a video file; null: an imported video. */
+  source: VideoSource | null
 }
+
+export type VideoSource = 'whack_lowconf'
 
 const STATUSES: readonly VideoStatus[] = ['queued', 'extracting', 'ready', 'failed', 'interrupted']
 
@@ -68,7 +72,13 @@ export function toVideo(value: unknown): Video | null {
     suggestedCount: asCount(body.suggested_count) ?? 0,
     skippedCount: asCount(body.skipped_count) ?? 0,
     coverIndex: asCount(body.cover_index),
+    source: body.source === 'whack_lowconf' ? 'whack_lowconf' : null,
   }
+}
+
+/** 打地鼠's 低置信度截图 of one session: pictures, not frames of a video file. */
+export function isLowconfVideo(video: Video): boolean {
+  return video.source === 'whack_lowconf'
 }
 
 export function toVideoList(value: unknown): Video[] | null {

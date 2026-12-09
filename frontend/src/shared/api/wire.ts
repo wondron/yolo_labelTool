@@ -68,6 +68,8 @@ export interface VideoItemWire {
   suggested_count: number
   skipped_count: number
   cover_index: number | null
+  /** whack_lowconf: 打地鼠's 低置信度截图 (a session each; frame numbers count tenths of a second from its start). */
+  source?: 'whack_lowconf' | null
 }
 
 export interface VideoListResponseWire {
@@ -432,6 +434,17 @@ export type WhackConfigWire = {
   clip_seconds: number
   /** 保留数据: how many frames of each second. */
   clip_fps: number
+  /**
+   * 低置信度截图: while tapping, a frame with a box of confidence lowconf_min up to (not including) lowconf_max is
+   * kept in the save directory, a video per session, the model's boxes as suggestions.
+   */
+  lowconf: boolean
+  lowconf_min: number
+  lowconf_max: number
+  /** At most one frame every this many seconds. */
+  lowconf_gap_s: number
+  /** At most this many frames of a session. */
+  lowconf_max_frames: number
   class_roles: Record<string, WhackClassRoleWire>
   /** By class name: how long an animal of it stays up when nobody knocks it out (ms); 0: not known. */
   class_life_ms: Record<string, number>
@@ -631,6 +644,21 @@ export type WhackClipWire = {
   fps: number
 }
 
+/** 低置信度截图 of the latest session that kept any (the one under way, else the one before). */
+export type WhackLowconfWire = {
+  /** null: none kept since the backend started. */
+  session_id: number | null
+  saved: number
+  /** lowconf_max_frames reached: no more of this session. */
+  full: boolean
+  video_key: string | null
+  video_name: string | null
+  /** Picked but not written: the disk too slow, or no save directory. */
+  dropped: number
+  /** Why the latest one was not written; cleared by the next one that is. */
+  error: string | null
+}
+
 /** POST /api/whack/clip: the frames in memory became a video of the save directory. */
 export type WhackClipResponseWire = {
   ok: true
@@ -753,6 +781,7 @@ export type WhackStatusWire = {
   recent: WhackRecentWire[]
   calibration: WhackCalibrationWire | null
   clip: WhackClipWire
+  lowconf: WhackLowconfWire
   /** The flow ordered or running: no mole is tapped meanwhile. */
   flow: WhackFlowRunWire | null
   /** The flows run lately, newest first. */

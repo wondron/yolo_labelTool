@@ -3,8 +3,9 @@
     videos/<key>.json                what is known about the video
     images/<key>/<key>_000123.jpg    frame number 123 of it
 
-A 「video」 may also be a clip kept from whack-a-mole (保留数据, app.services.import_clip): frames without a
-video file, numbered the same way.
+A 「video」 may also be a clip kept from whack-a-mole (保留数据, app.services.import_clip) or the frames of a
+session the model was unsure of (低置信度截图, app.services.keep_hard_frames): frames without a video file,
+numbered the same way.
 """
 
 from __future__ import annotations
@@ -47,6 +48,11 @@ class VideoRecord:
     warning: str | None = None  # something the user should know although it is complete
     # Frames deleted on the page, ascending: importing the same video again does not bring them back
     deleted_frames: tuple[int, ...] = ()
+    # Where its frames came from when not from a video file: SOURCE_LOWCONF; None for the others
+    source: str | None = None
+
+
+SOURCE_LOWCONF = "whack_lowconf"  # 低置信度截图 of whack-a-mole
 
 
 def make_key(name: str, sha256: str) -> str:
@@ -108,6 +114,8 @@ class VideosRepository:
             raise ValueError("not a JSON object")
         # A list in the file; written before frames could be deleted, none at all
         data["deleted_frames"] = tuple(sorted({int(index) for index in data.get("deleted_frames") or ()}))
+        if data.get("source") is not None and not isinstance(data["source"], str):
+            raise ValueError("source is not a string")
         record = VideoRecord(**data)
         if record.key != path.stem:
             raise ValueError(f"key {record.key!r} does not match the file name")

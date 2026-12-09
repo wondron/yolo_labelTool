@@ -143,6 +143,8 @@ export interface WhackEventsQuery {
   fromS?: number | null
   /** Only those first seen before this many seconds after the session started (needs sessionId). */
   toS?: number | null
+  /** Only those with a keyframe kept (自动截图). */
+  keyframes?: boolean
 }
 
 export async function getWhackEvents(params: WhackEventsQuery, signal?: AbortSignal): Promise<WhackEventsPage> {
@@ -154,6 +156,7 @@ export async function getWhackEvents(params: WhackEventsQuery, signal?: AbortSig
   if (params.beforeId) query.set('before_id', String(params.beforeId))
   if (params.sessionId !== null && params.fromS != null) query.set('from_s', String(params.fromS))
   if (params.sessionId !== null && params.toS != null) query.set('to_s', String(params.toS))
+  if (params.keyframes) query.set('keyframes', 'true')
   return checked(toWhackEventsPage(await requestJson(`/api/whack/events?${query}`, { signal, action })), action)
 }
 
@@ -235,6 +238,11 @@ export function whackPreviewUrl(token: string | number): string {
 /** Keyframe links come from the API as paths. */
 export function whackKeyframeUrl(path: string): string {
   return apiUrl(path)
+}
+
+/** The same keyframe small (its long side 320 px), for a grid of them. */
+export function whackKeyframeThumbUrl(path: string): string {
+  return apiUrl(`${path}?thumb=true`)
 }
 
 /** ws:// or wss:// for the status socket, relative to the page when the API is same-origin. */

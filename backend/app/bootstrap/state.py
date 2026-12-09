@@ -16,6 +16,7 @@ from app.services.build_dataset import BuildDatasetUseCase
 from app.services.extract_frames import ExtractFramesUseCase
 from app.services.import_clip import ImportClipUseCase
 from app.services.import_video import ImportVideoUseCase
+from app.services.keep_hard_frames import KeepHardFramesUseCase
 from app.services.train_export import TrainExportEngine, build_engine
 from app.services.video_detect import VideoDetectEngine, build_engine as build_video_detect_engine
 from app.services.whack.engine import WhackEngine, build_engine as build_whack_engine
@@ -36,6 +37,7 @@ class ApplicationState:
     browse_videos: BrowseVideosUseCase
     import_video: ImportVideoUseCase
     import_clip: ImportClipUseCase  # 保留数据 of whack-a-mole
+    keep_hard_frames: KeepHardFramesUseCase  # 低置信度截图 of whack-a-mole
     build_dataset: BuildDatasetUseCase
     auto_label: AutoLabelUseCase
     auto_label_worker: AutoLabelWorker
@@ -72,6 +74,9 @@ def build_state(settings: Settings) -> ApplicationState:
         get_video_detect_busy=video_detect.is_busy,
         jpeg_quality=settings.video.jpeg_quality,  # kept frames become annotation data like extracted ones
     )
+    keep_hard_frames = KeepHardFramesUseCase(videos, labels, classes, settings.video)
+    # 低置信度截图 go into the save directory in use when each of them is written
+    whack.hard.sink = lambda frame: keep_hard_frames.keep(workspaces.require(), frame)
     return ApplicationState(
         settings=settings,
         workspaces=workspaces,
@@ -82,6 +87,7 @@ def build_state(settings: Settings) -> ApplicationState:
         browse_videos=BrowseVideosUseCase(videos, labels, worker),
         import_video=ImportVideoUseCase(videos, worker, settings.video),
         import_clip=ImportClipUseCase(videos, settings.video),
+        keep_hard_frames=keep_hard_frames,
         build_dataset=BuildDatasetUseCase(videos, labels, classes),
         auto_label=auto_label,
         auto_label_worker=auto_label_worker,

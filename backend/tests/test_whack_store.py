@@ -181,6 +181,13 @@ class StoreCase(unittest.TestCase):
         no_frames = self.store.events(class_name="鼹鼠", result="killed")[0]
         self.assertEqual(no_frames["keyframes"], {"appear": None, "last": None, "effect": None})
 
+    def test_only_those_with_keyframes(self) -> None:
+        session = self.fill()
+        events = self.store.events(session_id=session, with_keyframes=True)
+        self.assertEqual(len(events), 7)  # of 9: two were recorded without
+        self.assertTrue(all(any(event["keyframes"].values()) for event in events))
+        self.assertEqual(len(self.store.events(class_name="鼹鼠", with_keyframes=True)), 1)
+
     def test_events_by_result(self) -> None:
         self.fill()
         counts = {result: len(self.store.events(result=result)) for result in ("killed", "stolen", "escaped", "uncertain")}

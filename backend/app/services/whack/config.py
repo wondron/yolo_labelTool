@@ -81,6 +81,10 @@ LIMITS: dict[str, tuple[float, float]] = {
     "preview_fps": (1, 30),
     "clip_seconds": (1, 60),
     "clip_fps": (1, 30),
+    "lowconf_min": (0.01, 0.99),
+    "lowconf_max": (0.02, 1.0),
+    "lowconf_gap_s": (1, 600),
+    "lowconf_max_frames": (1, 5000),
 }
 
 
@@ -130,6 +134,14 @@ class WhackConfig:
     # in memory; 「保留数据」 turns them into a video of the save directory, to be annotated
     clip_seconds: int = 10
     clip_fps: int = 10
+    # 低置信度截图: while tapping, a frame with a box the model was unsure of (confidence lowconf_min to below
+    # lowconf_max) goes into the save directory, to be annotated and trained on: one video per session, at most
+    # one frame every lowconf_gap_s seconds and lowconf_max_frames of a session (app.services.whack.lowconf)
+    lowconf: bool = True
+    lowconf_min: float = 0.15
+    lowconf_max: float = 0.50
+    lowconf_gap_s: int = 2
+    lowconf_max_frames: int = 500
     class_roles: dict[str, ClassRole] = field(default_factory=lambda: dict(DEFAULT_ROLES))
     class_life_ms: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_LIFETIMES_MS))
 
@@ -150,6 +162,13 @@ def _number_ok(name: str, value: Any) -> bool:
     low, high = LIMITS[name]
     return (not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
             and low <= value <= high)
+
+
+def lowconf_problem(config: WhackConfig) -> str | None:
+    """Why the band of 低置信度截图 is no band; None when it is one."""
+    if config.lowconf_min >= config.lowconf_max:
+        return "低置信度截图：置信度的下限要小于上限"
+    return None
 
 
 def with_default_roles(roles: dict[str, ClassRole]) -> dict[str, ClassRole]:
@@ -199,11 +218,20 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
         elif item.name == "keyframes":
             if value in ("all", "uncertain", "none"):
                 changes["keyframes"] = value
+        elif item.name == "lowconf":
+            if isinstance(value, bool):
+                changes["lowconf"] = value
+            else:
+                logger.warning("ignoring lowconf=%r in the whack config", value)
         elif item.name in LIMITS and _number_ok(item.name, value):
             changes[item.name] = float(value) if isinstance(base.__getattribute__(item.name), float) else int(value)
         else:
             logger.warning("ignoring %s=%r in the whack config", item.name, value)
-    return replace(base, **changes)
+    config = replace(base, **changes)
+    if lowconf_problem(config) is not None:  # each in range, but not a band together
+        logger.warning("ignoring the band %s–%s of 低置信度截图", config.lowconf_min, config.lowconf_max)
+        config = replace(config, lowconf_min=base.lowconf_min, lowconf_max=base.lowconf_max)
+    return config
 
 
 @dataclass(frozen=True, slots=True)

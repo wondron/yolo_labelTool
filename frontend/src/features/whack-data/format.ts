@@ -1,5 +1,5 @@
 import type {
-  WhackDataBusy, WhackDataPart, WhackDataPreview, WhackDataSession, WhackTrashEntry,
+  WhackConfig, WhackDataBusy, WhackDataPart, WhackDataPreview, WhackDataSession, WhackKeyframes, WhackTrashEntry,
 } from '../../entities/whack'
 import { formatBytes } from '../../shared/lib'
 import { count, durationText, type OutcomeCounts } from '../whack-stats'
@@ -178,4 +178,38 @@ export function previewText(preview: WhackDataPreview): string | null {
   const whole = preview.wholeSessions === 0 ? ''
     : preview.wholeSessions === preview.sessions ? '，整场移走' : `，其中 ${preview.wholeSessions} 次整场移走`
   return `${recordsPhrase(preview.moles, preview.clicks)}${pictures}，涉及 ${preview.sessions} 次${whole}`
+}
+
+/** The keyframes of a mole: when it was first sure, the last frame it was seen in, and its effect. */
+export type Shot = keyof WhackKeyframes
+
+export const SHOT_LABELS: Readonly<Record<Shot, string>> = { appear: '出现', last: '最后', effect: '特效' }
+
+/** The keyframe of a mole to show: the kind asked for, else the one it has (the last one first). */
+export function shotOf(keyframes: WhackKeyframes, wanted: Shot): { kind: Shot; url: string } | null {
+  for (const kind of [wanted, 'last', 'appear', 'effect'] as const) {
+    const url = keyframes[kind]
+    if (url) return { kind, url }
+  }
+  return null
+}
+
+/** A session in a list to pick from: 第 3 次 · 12/8 11:52. */
+export function sessionText(session: WhackDataSession): string {
+  return `第 ${session.id} 次 · ${momentText(session.startedAt)}`
+}
+
+/** Seconds after a session started, as a clock to the tenth: 1:02.3. */
+export function afterStartText(seconds: number): string {
+  const tenths = Math.max(0, Math.round(seconds * 10))
+  return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`
+}
+
+type LowconfRule = Pick<WhackConfig, 'lowconf' | 'lowconfMin' | 'lowconfMax' | 'lowconfGapS' | 'lowconfMaxFrames'>
+
+/** Which frames 低置信度截图 keeps, in words. */
+export function lowconfRuleText(config: LowconfRule): string {
+  if (!config.lowconf) return '现在是关闭的：点击时不存。'
+  return `点击时自动存：画面里有框的置信度不低于 ${config.lowconfMin.toFixed(2)}、低于 ${config.lowconfMax.toFixed(2)}；`
+    + `两张至少隔 ${config.lowconfGapS} 秒，每次点击最多 ${count(config.lowconfMaxFrames)} 张，同一位置同一类 10 秒内只存一张。`
 }

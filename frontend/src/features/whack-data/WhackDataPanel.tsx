@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
   CalendarClock, Database, HardDrive, Info, LoaderCircle, RefreshCw, Trash2, TriangleAlert, Undo2,
 } from 'lucide-react'
@@ -17,12 +17,42 @@ import {
   busyText, countedSeconds, entrySessions, entrySizeText, entryTitle, momentText, outcomesOfSession, picturesText,
   recordsPhrase, recordsText, spanText, toInputEnd, toInputValue, windowRange,
 } from './format'
+import { KeyframeGallery } from './KeyframeGallery'
+import { LowconfPanel } from './LowconfPanel'
 import { PurgeDialog, type PurgeAsk } from './PurgeDialog'
 import '../../components/management.css'
 import './whack-data.css'
 
 /** While the records cannot be changed (tapping, or tidied from elsewhere), the page reads again this often. */
 const LIVE_REFRESH_MS = 5000
+
+/** The records with the trash; the pictures the loop kept of each mole; the frames the model was unsure of. */
+type DataTab = 'records' | 'keyframes' | 'lowconf'
+
+const TABS: readonly { key: DataTab; label: string }[] = [
+  { key: 'records', label: '记录' },
+  { key: 'keyframes', label: '自动截图' },
+  { key: 'lowconf', label: '低置信度截图' },
+]
+
+const TAB_KEY = 'yolo26-annotation.whack-data-tab'
+
+function loadTab(): DataTab {
+  try {
+    const saved = window.localStorage.getItem(TAB_KEY)
+    return TABS.find(entry => entry.key === saved)?.key ?? 'records'
+  } catch {
+    return 'records'
+  }
+}
+
+function saveTab(tab: DataTab): void {
+  try {
+    window.localStorage.setItem(TAB_KEY, tab)
+  } catch {
+    // Private mode or full storage: the tab is simply not remembered
+  }
+}
 
 /** A piece of a session's timeline, picked on the statistics page, to take out. Seconds from its start. */
 export interface WhackDataRequest {
@@ -87,19 +117,30 @@ function SessionRow({ session, checked, frozen, why, onCheck, onRange, onWhole }
 }
 
 /**
- * 数据管理 of the whack-a-mole records: every session with what it holds and takes on the disk, and the trash.
+ * 打地鼠数据, on three tabs. 记录: every session with what it holds and takes on the disk, and the trash.
  * Records leave by whole sessions or by a stretch of time, always into the trash first: from there they come
  * back as they were, or go for good, which alone frees the disk. Nothing is taken out or brought back while a
- * session is being played.
+ * session is being played. 自动截图: the keyframes of every mole. 低置信度截图: the frames the model was unsure
+ * of, in the save directory, to be annotated and trained on.
  */
-export function WhackDataPanel({ onLive, request = null, onRequestTaken }: {
+export function WhackDataPanel({ onLive, onSettings, onAnnotate, onReview, request = null, onRequestTaken }: {
   onLive: () => void
+  /** To the parameters of 低置信度截图 on the whack page. */
+  onSettings: () => void
+  /** Opens a video in the annotation workbench, at this frame when one is given. */
+  onAnnotate: (videoKey: string, index: number | null) => void
+  /** Opens a video in the annotation workbench with only the frames waiting to be confirmed. */
+  onReview: (videoKey: string) => void
   /** Opens the stretch dialog on this piece once the records are read. */
   request?: WhackDataRequest | null
   onRequestTaken?: () => void
 }) {
   const { whack } = useWorkbench()
   const tapping = isWhackTapping(whack)
+  const [tab, setTab] = useState<DataTab>(loadTab)
+  const tabRefs = useRef<Partial<Record<DataTab, HTMLButtonElement | null>>>({})
+  /** Counts the changes made to the records here: what the other tabs show of them is read again. */
+  const [changed, setChanged] = useState(0)
   const [data, setData] = useState<WhackData | null>(null)
   const [loading, setLoading] = useState(true)
   const [banner, setBanner] = useState<string | null>(null)
@@ -146,22 +187,43 @@ export function WhackDataPanel({ onLive, request = null, onRequestTaken }: {
     if (allRef.current) allRef.current.indeterminate = chosen.length > 0 && !allChosen
   }, [chosen.length, allChosen])
 
+  const open = useCallback((next: DataTab) => {
+    setTab(next)
+    saveTab(next)
+  }, [])
+
+  // Arrow keys move between the tabs, as in any tab list
+  function onTabKey(event: KeyboardEvent<HTMLDivElement>) {
+    const index = TABS.findIndex(entry => entry.key === tab)
+    let next: number
+    if (event.key === 'ArrowRight') next = (index + 1) % TABS.length
+    else if (event.key === 'ArrowLeft') next = (index - 1 + TABS.length) % TABS.length
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = TABS.length - 1
+    else return
+    event.preventDefault()
+    open(TABS[next].key)
+    tabRefs.current[TABS[next].key]?.focus()
+  }
+
   // A piece picked on the statistics page: its stretch, ready to look at
   useEffect(() => {
     if (!request || !data) return
     onRequestTaken?.()
+    open('records')
     const session = data.sessions.find(entry => entry.id === request.sessionId)
     if (!session) {
       setBanner(`第 ${request.sessionId} 次已经不在记录里了。`)
       return
     }
     setPurging({ kind: 'range', ...windowRange(session, request.fromS, request.toS) })
-  }, [request, data, onRequestTaken])
+  }, [request, data, onRequestTaken, open])
 
   /** What the backend answered with is how things are; anything read before it is stale. */
   const adopt = useCallback((next: WhackData) => {
     setData(next)
     setTick(value => value + 1)
+    setChanged(value => value + 1)
   }, [])
 
   const busy: WhackDataBusy | null = tapping ? 'tapping' : data?.busy ?? null
@@ -231,6 +293,7 @@ export function WhackDataPanel({ onLive, request = null, onRequestTaken }: {
   }
 
   const totals = data?.totals ?? null
+  const regions = whack?.layout?.regions ?? []
   const undoable = notice?.undo != null && trash.some(entry => entry.name === notice.undo)
   const partial = discarding !== null && (discarding === 'all' ? trash : [discarding])
     .some(entry => entry.sessionIds.length > entry.wholeSessionIds.length)
@@ -257,175 +320,202 @@ export function WhackDataPanel({ onLive, request = null, onRequestTaken }: {
         </MessageBanner>
       )}
 
-      <div className="mg-page-toolbar wd-toolbar">
-        <button type="button" className="mg-btn mg-small mg-primary" disabled={frozen || sessions.length === 0}
-          title={why} onClick={() => setPurging({ kind: 'range', start: '', end: '' })}>
-          <CalendarClock size={14} />按时间段清理…
-        </button>
-        <button type="button" className="mg-btn mg-small mg-secondary" disabled={loading}
-          onClick={() => setTick(value => value + 1)}>
-          {loading ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}刷新
-        </button>
-        <span className="mg-toolbar-summary">
-          {totals?.firstAt ? `现在的记录从 ${momentText(totals.firstAt)} 到 ${momentText(totals.lastAt)}` : ''}
-          {tapping && `${totals?.firstAt ? ' · ' : ''}正在点击，每 ${LIVE_REFRESH_MS / 1000} 秒自动刷新`}
-        </span>
+      <div className="ws-tabs" role="tablist" aria-label="数据内容" onKeyDown={onTabKey}>
+        {TABS.map(entry => {
+          const current = entry.key === tab
+          return (
+            <button key={entry.key} ref={element => { tabRefs.current[entry.key] = element }} type="button"
+              role="tab" id={`wd-tab-${entry.key}`} aria-selected={current}
+              aria-controls={current ? 'wd-tabpanel' : undefined} tabIndex={current ? 0 : -1}
+              className="ws-tab" onClick={() => open(entry.key)}>
+              {entry.label}
+            </button>
+          )
+        })}
       </div>
 
-      {data === null ? (
-        <section className="mg-panel">
-          {loading
-            ? <div className="loading-state" role="status"><LoaderCircle size={22} className="spin" /><h3>正在读取记录…</h3></div>
-            : <p className="ws-muted wd-none">没有读到记录，点「刷新」再试一次。</p>}
-        </section>
-      ) : sessions.length === 0 && trash.length === 0 ? (
-        <section className="mg-panel">
-          <EmptyState icon={Database} title="还没有记录"
-            description="在「打地鼠」页连接设备并开始点击；每一次的记录会列在这里，可以整场清理，也可以只清理不可靠的那一段时间。">
-            <button type="button" className="mg-btn mg-primary" onClick={onLive}>去打地鼠</button>
-          </EmptyState>
-        </section>
-      ) : (
-        <>
-          <div className="mg-metrics">
-            <Metric label="记录" value={`${count(data.totals.sessions)} 次`} icon={Database}
-              detail={`${count(data.totals.moles)} 只动物 · ${count(data.totals.clicks)} 下点击`} />
-            <Metric label="占用空间" value={formatBytes(data.totals.keyframeBytes + data.totals.dbBytes)} icon={HardDrive}
-              detail={`关键帧 ${count(data.totals.keyframes)} 张 · 数据库 ${formatBytes(data.totals.dbBytes)}`} />
-            <Metric label="回收站" value={`${count(trash.length)} 条`} icon={Trash2}
-              detail={trash.length > 0 ? `占 ${formatBytes(data.trashBytes)}，彻底删除才腾出来` : '空的'} />
+      <div className="wd-tabpanel" role="tabpanel" id="wd-tabpanel" aria-labelledby={`wd-tab-${tab}`}>
+        {tab === 'keyframes' && (
+          <KeyframeGallery sessions={sessions} pictures={data?.totals.keyframes ?? null} regions={regions}
+            changed={changed} onError={setBanner} onLive={onLive} />
+        )}
+        {tab === 'lowconf' && (
+          <LowconfPanel onLive={onLive} onSettings={onSettings} onAnnotate={onAnnotate} onReview={onReview} />
+        )}
+        {tab === 'records' && (
+          <>
+          <div className="mg-page-toolbar wd-toolbar">
+            <button type="button" className="mg-btn mg-small mg-primary" disabled={frozen || sessions.length === 0}
+              title={why} onClick={() => setPurging({ kind: 'range', start: '', end: '' })}>
+              <CalendarClock size={14} />按时间段清理…
+            </button>
+            <button type="button" className="mg-btn mg-small mg-secondary" disabled={loading}
+              onClick={() => setTick(value => value + 1)}>
+              {loading ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}刷新
+            </button>
+            <span className="mg-toolbar-summary">
+              {totals?.firstAt ? `现在的记录从 ${momentText(totals.firstAt)} 到 ${momentText(totals.lastAt)}` : ''}
+              {tapping && `${totals?.firstAt ? ' · ' : ''}正在点击，每 ${LIVE_REFRESH_MS / 1000} 秒自动刷新`}
+            </span>
           </div>
 
-          <section className="mg-panel" aria-label="每一次的记录">
-            <div className="mg-panel-heading">
-              <div>
-                <h2>每一次的记录</h2>
-                <p className="ws-subtitle">勾选几次整场清理，或只清理某一次里的一段时间；清理的都先进回收站</p>
+          {data === null ? (
+            <section className="mg-panel">
+              {loading
+                ? <div className="loading-state" role="status"><LoaderCircle size={22} className="spin" /><h3>正在读取记录…</h3></div>
+                : <p className="ws-muted wd-none">没有读到记录，点「刷新」再试一次。</p>}
+            </section>
+          ) : sessions.length === 0 && trash.length === 0 ? (
+            <section className="mg-panel">
+              <EmptyState icon={Database} title="还没有记录"
+                description="在「打地鼠」页连接设备并开始点击；每一次的记录会列在这里，可以整场清理，也可以只清理不可靠的那一段时间。">
+                <button type="button" className="mg-btn mg-primary" onClick={onLive}>去打地鼠</button>
+              </EmptyState>
+            </section>
+          ) : (
+            <>
+              <div className="mg-metrics">
+                <Metric label="记录" value={`${count(data.totals.sessions)} 次`} icon={Database}
+                  detail={`${count(data.totals.moles)} 只动物 · ${count(data.totals.clicks)} 下点击`} />
+                <Metric label="占用空间" value={formatBytes(data.totals.keyframeBytes + data.totals.dbBytes)} icon={HardDrive}
+                  detail={`关键帧 ${count(data.totals.keyframes)} 张 · 数据库 ${formatBytes(data.totals.dbBytes)}`} />
+                <Metric label="回收站" value={`${count(trash.length)} 条`} icon={Trash2}
+                  detail={trash.length > 0 ? `占 ${formatBytes(data.trashBytes)}，彻底删除才腾出来` : '空的'} />
               </div>
-              <div className="wd-heading-actions">
-                <button type="button" className="mg-btn mg-small mg-primary" disabled={frozen || chosen.length === 0}
-                  title={why} onClick={() => setPurging({ kind: 'sessions', ids: chosen })}>
-                  清理选中的{chosen.length > 0 ? ` ${chosen.length} 次` : ''}…
-                </button>
-                <button type="button" className="mg-btn mg-small mg-secondary" disabled={frozen || sessions.length === 0}
-                  title={why} onClick={() => setPurging({ kind: 'all' })}>
-                  清空全部…
-                </button>
-              </div>
-            </div>
-            {busy !== null && (
-              <div className="mg-warning" role="status"><TriangleAlert size={14} /><span>{busyText(busy)}</span></div>
-            )}
-            {sessions.length === 0 ? (
-              <p className="ws-muted wd-none">现在没有记录。回收站里的可以恢复回来。</p>
-            ) : (
-              <>
-                <div className="wd-legend"><OutcomeLegend /></div>
-                <div className="mg-table-scroll">
-                  <table className="mg-table wd-table">
-                    <thead>
-                      <tr>
-                        <th scope="col" className="wd-check">
-                          <input ref={allRef} type="checkbox" aria-label="全选" checked={allChosen}
-                            disabled={selectable.length === 0}
-                            onChange={event => setSelected(new Set(event.target.checked ? selectable.map(session => session.id) : []))} />
-                        </th>
-                        <th scope="col">场次</th>
-                        <th scope="col">时间</th>
-                        <th scope="col">点击时长</th>
-                        <th scope="col">出现的动物</th>
-                        <th scope="col" className="mg-number">点击</th>
-                        <th scope="col">关键帧</th>
-                        <th scope="col"><span className="sr-only">操作</span></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {sessions.map(session => (
-                        <SessionRow key={session.id} session={session} checked={selected.has(session.id) && !session.running}
-                          frozen={frozen} why={why} onCheck={checked => check(session.id, checked)}
-                          onRange={() => setPurging({
-                            kind: 'range', start: toInputValue(session.startedAt), end: toInputEnd(session.until),
-                          })}
-                          onWhole={() => setPurging({ kind: 'sessions', ids: [session.id] })} />
-                      ))}
-                    </tbody>
-                  </table>
+
+              <section className="mg-panel" aria-label="每一次的记录">
+                <div className="mg-panel-heading">
+                  <div>
+                    <h2>每一次的记录</h2>
+                    <p className="ws-subtitle">勾选几次整场清理，或只清理某一次里的一段时间；清理的都先进回收站</p>
+                  </div>
+                  <div className="wd-heading-actions">
+                    <button type="button" className="mg-btn mg-small mg-primary" disabled={frozen || chosen.length === 0}
+                      title={why} onClick={() => setPurging({ kind: 'sessions', ids: chosen })}>
+                      清理选中的{chosen.length > 0 ? ` ${chosen.length} 次` : ''}…
+                    </button>
+                    <button type="button" className="mg-btn mg-small mg-secondary" disabled={frozen || sessions.length === 0}
+                      title={why} onClick={() => setPurging({ kind: 'all' })}>
+                      清空全部…
+                    </button>
+                  </div>
                 </div>
-              </>
-            )}
-          </section>
+                {busy !== null && (
+                  <div className="mg-warning" role="status"><TriangleAlert size={14} /><span>{busyText(busy)}</span></div>
+                )}
+                {sessions.length === 0 ? (
+                  <p className="ws-muted wd-none">现在没有记录。回收站里的可以恢复回来。</p>
+                ) : (
+                  <>
+                    <div className="wd-legend"><OutcomeLegend /></div>
+                    <div className="mg-table-scroll">
+                      <table className="mg-table wd-table">
+                        <thead>
+                          <tr>
+                            <th scope="col" className="wd-check">
+                              <input ref={allRef} type="checkbox" aria-label="全选" checked={allChosen}
+                                disabled={selectable.length === 0}
+                                onChange={event => setSelected(new Set(event.target.checked ? selectable.map(session => session.id) : []))} />
+                            </th>
+                            <th scope="col">场次</th>
+                            <th scope="col">时间</th>
+                            <th scope="col">点击时长</th>
+                            <th scope="col">出现的动物</th>
+                            <th scope="col" className="mg-number">点击</th>
+                            <th scope="col">关键帧</th>
+                            <th scope="col"><span className="sr-only">操作</span></th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sessions.map(session => (
+                            <SessionRow key={session.id} session={session} checked={selected.has(session.id) && !session.running}
+                              frozen={frozen} why={why} onCheck={checked => check(session.id, checked)}
+                              onRange={() => setPurging({
+                                kind: 'range', start: toInputValue(session.startedAt), end: toInputEnd(session.until),
+                              })}
+                              onWhole={() => setPurging({ kind: 'sessions', ids: [session.id] })} />
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </section>
 
-          <section className="mg-panel" aria-label="回收站">
-            <div className="mg-panel-heading">
-              <div>
-                <h2>回收站</h2>
-                <p className="ws-subtitle">清理掉的记录都在这里：可以原样恢复；彻底删除才真正腾出硬盘空间</p>
-              </div>
-              <button type="button" className="mg-btn mg-small mg-secondary" disabled={trash.length === 0 || discardLocked}
-                onClick={() => { setDiscardError(null); setDiscarding('all') }}>
-                <Trash2 size={14} />清空回收站…
-              </button>
-            </div>
-            {trash.length === 0 ? (
-              <p className="ws-muted wd-none">回收站是空的。</p>
-            ) : (
-              <div className="mg-table-scroll">
-                <table className="mg-table wd-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">清理于</th>
-                      <th scope="col">清理的是</th>
-                      <th scope="col">记录</th>
-                      <th scope="col">占用</th>
-                      <th scope="col"><span className="sr-only">操作</span></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {trash.map(entry => (
-                      <tr key={entry.name}>
-                        <td className="ws-nowrap">{momentText(entry.createdAt)}</td>
-                        <td className="wd-entry">
-                          <strong className="wd-entry-title">{entryTitle(entry)}</strong>
-                          <small className="wd-sub">
-                            {entrySessions(entry)}
-                            {entry.firstAt && ` · 记录的时间 ${spanText(entry.firstAt, entry.lastAt)}`}
-                          </small>
-                          {entry.problem && <small className="wd-sub wd-problem">{entry.problem}</small>}
-                          {entry.leftBehind > 0 && (
-                            <small className="wd-sub wd-problem">有 {count(entry.leftBehind)} 张关键帧当时正被占用，留在了原处</small>
-                          )}
-                        </td>
-                        <td className="ws-nowrap">{recordsText(entry.moles, entry.clicks)}</td>
-                        <td className="ws-nowrap">{entrySizeText(entry)}</td>
-                        <td className="wd-actions">
-                          <button type="button" className="mg-btn mg-small mg-secondary"
-                            disabled={frozen || entry.problem !== null} title={entry.problem ?? why}
-                            onClick={() => void restore(entry.name)}>
-                            {restoring === entry.name ? <LoaderCircle size={14} className="spin" /> : <Undo2 size={14} />}
-                            {restoring === entry.name ? '正在恢复…' : '恢复'}
-                          </button>
-                          <button type="button" className="mg-text-button wd-danger" disabled={discardLocked}
-                            onClick={() => { setDiscardError(null); setDiscarding(entry) }}>
-                            彻底删除…
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
+              <section className="mg-panel" aria-label="回收站">
+                <div className="mg-panel-heading">
+                  <div>
+                    <h2>回收站</h2>
+                    <p className="ws-subtitle">清理掉的记录都在这里：可以原样恢复；彻底删除才真正腾出硬盘空间</p>
+                  </div>
+                  <button type="button" className="mg-btn mg-small mg-secondary" disabled={trash.length === 0 || discardLocked}
+                    onClick={() => { setDiscardError(null); setDiscarding('all') }}>
+                    <Trash2 size={14} />清空回收站…
+                  </button>
+                </div>
+                {trash.length === 0 ? (
+                  <p className="ws-muted wd-none">回收站是空的。</p>
+                ) : (
+                  <div className="mg-table-scroll">
+                    <table className="mg-table wd-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">清理于</th>
+                          <th scope="col">清理的是</th>
+                          <th scope="col">记录</th>
+                          <th scope="col">占用</th>
+                          <th scope="col"><span className="sr-only">操作</span></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {trash.map(entry => (
+                          <tr key={entry.name}>
+                            <td className="ws-nowrap">{momentText(entry.createdAt)}</td>
+                            <td className="wd-entry">
+                              <strong className="wd-entry-title">{entryTitle(entry)}</strong>
+                              <small className="wd-sub">
+                                {entrySessions(entry)}
+                                {entry.firstAt && ` · 记录的时间 ${spanText(entry.firstAt, entry.lastAt)}`}
+                              </small>
+                              {entry.problem && <small className="wd-sub wd-problem">{entry.problem}</small>}
+                              {entry.leftBehind > 0 && (
+                                <small className="wd-sub wd-problem">有 {count(entry.leftBehind)} 张关键帧当时正被占用，留在了原处</small>
+                              )}
+                            </td>
+                            <td className="ws-nowrap">{recordsText(entry.moles, entry.clicks)}</td>
+                            <td className="ws-nowrap">{entrySizeText(entry)}</td>
+                            <td className="wd-actions">
+                              <button type="button" className="mg-btn mg-small mg-secondary"
+                                disabled={frozen || entry.problem !== null} title={entry.problem ?? why}
+                                onClick={() => void restore(entry.name)}>
+                                {restoring === entry.name ? <LoaderCircle size={14} className="spin" /> : <Undo2 size={14} />}
+                                {restoring === entry.name ? '正在恢复…' : '恢复'}
+                              </button>
+                              <button type="button" className="mg-text-button wd-danger" disabled={discardLocked}
+                                onClick={() => { setDiscardError(null); setDiscarding(entry) }}>
+                                彻底删除…
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
 
-          <div className="mg-info">
-            <Info size={14} />
-            <p>
-              {'按时间段清理的是那段时间里第一次出现的动物和打在它们身上的点击，那段时间也不再计入点击时长。'}
-              {'恢复以后和清理前一样；正在点击时不能清理或恢复，先停下再来。'}
-            </p>
-          </div>
-        </>
-      )}
+              <div className="mg-info">
+                <Info size={14} />
+                <p>
+                  {'按时间段清理的是那段时间里第一次出现的动物和打在它们身上的点击，那段时间也不再计入点击时长。'}
+                  {'恢复以后和清理前一样；正在点击时不能清理或恢复，先停下再来。'}
+                </p>
+              </div>
+            </>
+          )}
+          </>
+        )}
+      </div>
 
       {purging && (
         <PurgeDialog ask={purging} sessions={sessions} blocked={why ?? null} onDone={purged}

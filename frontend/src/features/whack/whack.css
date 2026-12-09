@@ -221,6 +221,7 @@
 .wk-param-help strong { font-weight: 600; }
 .wk-param-bad .wk-param-help strong, .wk-class-problem { color: #a1554a; }
 .wk-param-warn .wk-param-help strong { color: #8a5f2c; }
+.wk-param-band { margin: 4px 0 0; font-size: 12px; }
 
 /* The classes, by what they do: one line each, the role and (of an animal) how long it stays up */
 .wk-classes-none { padding-top: 12px; }

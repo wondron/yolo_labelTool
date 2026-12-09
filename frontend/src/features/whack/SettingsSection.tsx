@@ -7,9 +7,9 @@ import {
 import { errorMessage, isAbort } from '../../shared/api'
 import { SettingsClasses } from './SettingsClasses'
 import {
-  NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, buildPatch, firstInvalid, markTabs, paramFieldId, paramStep, settleLife,
-  settleText, shownNumber, totalMark, typedNumber, withDefault, withKeyframes, withLife, withRole, withText,
-  type ParamField, type ParamSection, type SettingsEdits, type SettingsTab, type TypedNumber,
+  NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, buildPatch, firstInvalid, lowconfBandProblem, markTabs, paramFieldId,
+  paramStep, settleLife, settleText, shownNumber, totalMark, typedNumber, withDefault, withKeyframes, withLife,
+  withLowconf, withRole, withText, type ParamField, type ParamSection, type SettingsEdits, type SettingsTab, type TypedNumber,
 } from './settings'
 
 const TAB_KEY = 'yolo26-annotation.whack-settings-tab'
@@ -31,6 +31,11 @@ function saveTab(tab: SettingsTab): void {
   } catch {
     // Private mode or full storage: the page is simply not remembered
   }
+}
+
+/** The page of the parameters panel that opens when it is drawn next (from another page of the app, say). */
+export function showSettingsTab(tab: SettingsTab): void {
+  saveTab(tab)
 }
 
 /** A field that may sit in a group folded shut: opened, then given the keyboard. */
@@ -128,6 +133,31 @@ function KeyframesRow({ state, picked, onPick }: {
   )
 }
 
+function LowconfRow({ state, picked, onPick }: {
+  state: WhackConfigState
+  /** null while untouched. */
+  picked: boolean | null
+  onPick: (on: boolean) => void
+}) {
+  const id = 'wk-param-lowconf'
+  const label = (on: boolean) => on ? '自动存' : '不存'
+  return (
+    <div className={`wk-param${picked === null ? '' : ' wk-param-edited'}`}>
+      <div className="wk-param-row">
+        <span className="wk-param-name"><label htmlFor={id}>点击时</label></span>
+        <select id={id} className="wk-param-select" value={(picked ?? state.config.lowconf) ? 'on' : 'off'}
+          aria-describedby={`${id}-help`} onChange={event => onPick(event.target.value === 'on')}>
+          <option value="on">{label(true)}</option>
+          <option value="off">{label(false)}</option>
+        </select>
+      </div>
+      <p className="wk-param-help" id={`${id}-help`}>
+        模型拿不准的原始画面存进当前保存位置，用来标注、再训练。默认「{label(state.defaults.lowconf)}」
+      </p>
+    </div>
+  )
+}
+
 /** A heading and its numbers; the rules they belong to open from the heading. */
 function Section({ section, children }: { section: ParamSection; children: ReactNode }) {
   return (
@@ -204,6 +234,7 @@ export function SettingsSection({ model }: {
   const current = state
   const marks = markTabs(edits, current)
   const total = totalMark(marks)
+  const band = lowconfBandProblem(edits, current)
 
   function open(next: SettingsTab) {
     setTab(next)
@@ -310,6 +341,10 @@ export function SettingsSection({ model }: {
             />
           ) : PARAM_SECTIONS[tab].map(section => (
             <Section key={section.title} section={section}>
+              {section.lowconf && (
+                <LowconfRow state={current} picked={edits.lowconf}
+                  onPick={on => setEdits(now => withLowconf(now, on, current))} />
+              )}
               {section.fields.map(field => (
                 <ParamRow
                   key={field.key}
@@ -325,13 +360,14 @@ export function SettingsSection({ model }: {
                 <KeyframesRow state={current} picked={edits.keyframes}
                   onPick={mode => setEdits(now => withKeyframes(now, mode, current))} />
               )}
+              {section.lowconf && band !== null && <p className="mg-field-error wk-param-band" role="alert">{band}</p>}
             </Section>
           ))}
         </div>
 
         {asking ? (
           <div className="wk-params-foot wk-params-ask">
-            <p>全部数字、关键帧截图、类别的作用和出场时长都恢复默认？没保存的修改也会丢掉。</p>
+            <p>全部数字、关键帧截图、低置信度截图、类别的作用和出场时长都恢复默认？没保存的修改也会丢掉。</p>
             <span className="wk-params-actions">
               <button type="button" className="mg-btn mg-small mg-secondary" onClick={() => setAsking(false)}>取消</button>
               <button type="button" className="mg-btn mg-small mg-danger" onClick={() => void reset()}>恢复默认</button>

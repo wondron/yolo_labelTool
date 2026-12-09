@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { MessageBanner } from '../../components/MessageBanner'
 import {
-  connectWhack, disconnectWhack, estopWhack, getWhackStats, isWhackTapping, saveWhackClip, startWhack, stopWhack,
-  type WhackStatus,
+  connectWhack, disconnectWhack, estopWhack, getWhackStats, isWhackTapping, lowconfOfSession, saveWhackClip,
+  startWhack, stopWhack, type WhackStatus,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { useWorkbench } from '../workbench'
@@ -53,6 +53,11 @@ export function WhackPanel({ onStats, onAnnotate }: {
 
   // Another tab may have connected or started meanwhile
   useEffect(() => { void refreshWhack() }, [refreshWhack])
+
+  // 低置信度截图 went into a new video of the save directory: the lists of videos show it
+  const lowconfVideo = whack?.lowconf?.videoKey ?? null
+  useEffect(() => { if (lowconfVideo) void refreshVideos() }, [lowconfVideo, refreshVideos])
+  const lowconfError = whack ? lowconfOfSession(whack)?.error ?? null : null
 
   // It sits over the page while it scrolls: what only reports that something worked does not stay there
   useEffect(() => {
@@ -171,6 +176,7 @@ export function WhackPanel({ onStats, onAnnotate }: {
             {whack?.state === 'error' && whack.error && <MessageBanner kind="error">{whack.error}</MessageBanner>}
             {whack?.notice && whack.state !== 'error' && <MessageBanner kind="success">{whack.notice}</MessageBanner>}
             {whack?.storeError && <MessageBanner kind="error">点击记录写入失败：{whack.storeError}</MessageBanner>}
+            {lowconfError && <MessageBanner kind="error">低置信度截图没存成：{lowconfError}</MessageBanner>}
           </div>
           <LiveSection whack={whack} stream={stream} onEditing={setEditingHoles} onStatus={setWhack} onBanner={setBanner} />
           <SlotsSection whack={whack} forecasts={forecasts} onStats={onStats} />

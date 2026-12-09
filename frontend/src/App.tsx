@@ -18,7 +18,7 @@ import { VideoDetectPanel } from './features/video-detect'
 import { SaveLocationDialog } from './features/save-location'
 import { VideoImportPanel, useUploadQueue } from './features/video-import'
 import { VideoLibraryPanel } from './features/video-library'
-import { WhackPanel } from './features/whack'
+import { WhackPanel, showSettingsTab } from './features/whack'
 import { WhackDataPanel, type WhackDataRequest } from './features/whack-data'
 import { WhackStatsPanel } from './features/whack-stats'
 import { useWorkbench } from './features/workbench'
@@ -35,7 +35,7 @@ const NAVIGATION = [
   { key: 'detect' as const, name: '检测展示', icon: Film, description: '上传测试视频，逐帧检测并生成带框成片' },
   { key: 'whack' as const, name: '打地鼠', icon: Hammer, description: '连接安卓设备，实时检测并按洞点击地鼠，记下每只打了几下' },
   { key: 'whack-stats' as const, name: '打地鼠统计', icon: ChartColumn, description: '出现与结果、每类地鼠打掉要几下（众数、占比与样本数）、随时间的变化和每一只的记录' },
-  { key: 'whack-data' as const, name: '打地鼠数据', icon: Database, description: '按场次或时间段清理不可靠的记录；清理的先进回收站，可以恢复，彻底删除才腾出空间' },
+  { key: 'whack-data' as const, name: '打地鼠数据', icon: Database, description: '记录按场次或时间段清理，先进回收站；自动截图；模型拿不准的低置信度截图，拿去标注和训练' },
 ]
 
 /** Where a group of the navigation starts, and its name. */
@@ -115,6 +115,17 @@ export default function App() {
     navigate('annotate')
   }
 
+  /** A video at one of its frames: shown whatever its state, so the filter shows them all. */
+  function annotateFrame(videoKey: string, index: number | null) {
+    if (index === null) {
+      annotate(videoKey)
+      return
+    }
+    setFilter('all')
+    setPlace({ videoKey, index })
+    navigate('annotate')
+  }
+
   function autoLabelWith(modelPath: string) {
     setAutoModelPath(modelPath)
     navigate('auto')
@@ -185,6 +196,7 @@ export default function App() {
         {connection === 'online' && view === 'whack-stats' && <WhackStatsPanel onLive={() => navigate('whack')}
           onPurge={request => { setDataRequest(request); navigate('whack-data') }} />}
         {connection === 'online' && view === 'whack-data' && <WhackDataPanel onLive={() => navigate('whack')}
+          onSettings={() => { showSettingsTab('picture'); navigate('whack') }} onAnnotate={annotateFrame} onReview={review}
           request={dataRequest} onRequestTaken={takeDataRequest} />}
       </main>
     </div>

@@ -51,6 +51,7 @@ from app.services.whack.cleanup import Cleanup, Selection
 from app.services.whack.clip import ClipBuffer, ClipFrame
 from app.services.whack.config import DEFAULT_HOLES, ConfigFiles, Holes, WhackConfig
 from app.services.whack.flows import SURE_S, Flow, FlowStep, FlowWatcher, Sighting
+from app.services.whack.lowconf import HardFrame, HardFrameKeeper, UnsurePicker
 from app.services.whack.render import encode_jpeg, render
 from app.services.whack.scheduler import Scheduler
 from app.services.whack.store import SessionInfo, WhackStore
@@ -237,6 +238,10 @@ class WhackEngine:
         # 保留数据: the last seconds of the screen, as JPEG of the quality the extracted frames have
         self.clip = ClipBuffer()
         self._jpeg_quality = jpeg_quality
+        # 低置信度截图: which frames of a session to keep (the loop's thread picks them, under the lock), and the
+        # thread that writes them (through hard.sink: the application points it at the save directory)
+        self.unsure = UnsurePicker()
+        self.hard = HardFrameKeeper()
         # Replaceable (tests, offline replays): how a device is opened and a model loaded
         self.open_device: OpenDevice = self._open_scrcpy
         self.load_detector: LoadDetector = self._load_onnx
@@ -377,6 +382,7 @@ class WhackEngine:
     def close(self) -> None:
         """At shutdown of the backend."""
         self.disconnect()
+        self.hard.close()
         self.store.close()
 
     def _shutdown(self, run: _Run, *, error: str | None, notice: str | None = None) -> None:
@@ -520,10 +526,18 @@ class WhackEngine:
                     continue
                 last_seq = frame.seq
                 config = self.config
+                # What the tracker follows starts at `floor`. While tapping, 低置信度截图 asks for less sure boxes
+                # as well; they leave the others as they are (no box suppresses a surer one), and only
+                # _look_for_unsure gets them
+                floor = min(config.confidence, config.effect_confidence)
+                low = min(floor, config.lowconf_min) if config.lowconf and self._session is not None else floor
                 started = time.perf_counter()
-                found = run.detector.detect(frame.image, min(config.confidence, config.effect_confidence), run.classes)
+                found = run.detector.detect(frame.image, low, run.classes)
                 done = time.perf_counter()
-                self._step(run, frame, found, done)
+                self._step(run, frame, [item for item in found if item.confidence >= floor] if low < floor else found,
+                           done)
+                if config.lowconf:
+                    self._look_for_unsure(run, frame, found, config)
                 run.detect_ms = (done - started) * 1000 if run.frames <= 1 else run.detect_ms * 0.9 + (done - started) * 100
                 run.frame_age_ms = (done - frame.t) * 1000
                 counted += 1
@@ -573,6 +587,23 @@ class WhackEngine:
                         order = click
         if order is not None:
             run.orders.put(order)
+
+    def _look_for_unsure(self, run: _Run, frame: Frame, found: list[Detection], config: WhackConfig) -> None:
+        """低置信度截图: a frame of the session the model was unsure of something in goes to be kept. Only frames
+        of the board as the tracker sees it: not while the holes do not fit the screen, nor while a flow has
+        left the board."""
+        with self._lock:
+            session, job = self._session, run.flow
+            if (session is None or self._run is not run or not run.holes_match
+                    or (job is not None and job.t_start is not None and job.flow.leaves_board)):
+                return
+            unsure = self.unsure.pick(session.id, frame.t, found, config)
+            if not unsure:
+                return
+            hard = HardFrame(session_id=session.id, session_t0=session.t_start, t=frame.t, width=frame.width,
+                             height=frame.height, image=frame.image, found=tuple(found), unsure=tuple(unsure),
+                             names=run.names)
+        self.hard.offer(hard)
 
     def _tapper(self, run: _Run) -> None:
         while not run.stop.is_set():
@@ -1125,7 +1156,15 @@ class WhackEngine:
                 "flow": self._flow_json(run, now),
                 "flow_runs": list(self._flow_log),
                 "store_error": self.store.error,
+                "lowconf": self._lowconf_json(config),
             }
+
+    def _lowconf_json(self, config: WhackConfig) -> dict[str, Any]:
+        """What became of the 低置信度截图 of the latest session that kept any (under the lock)."""
+        kept = self.hard.status()
+        picker = self.unsure
+        return {**kept, "full": kept["session_id"] is not None and picker.session_id == kept["session_id"]
+                and picker.full(config)}
 
     @staticmethod
     def _flow_json(run: _Run | None, now: float) -> dict[str, Any] | None:

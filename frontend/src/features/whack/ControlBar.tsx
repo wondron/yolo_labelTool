@@ -1,5 +1,5 @@
 import { Archive, CircleStop, LoaderCircle, OctagonX, Play } from 'lucide-react'
-import { isWhackTapping, statusTitle, type WhackClip, type WhackStatus } from '../../entities/whack'
+import { isWhackTapping, lowconfOfSession, statusTitle, type WhackClip, type WhackStatus } from '../../entities/whack'
 import type { WhackCommand } from './WhackPanel'
 
 /** Why 保留数据 cannot be pressed now; undefined when it can. */
@@ -40,9 +40,13 @@ function statusNote(whack: WhackStatus): string | null {
   if (whack.state === 'error') return '在「设备」里重新连接'
   const loop = whack.loop
   if (!loop) return null
+  const kept = lowconfOfSession(whack)
   return `检测 ${loop.fps.toFixed(1)} 帧/秒 · 每帧 ${loop.detectMs.toFixed(0)} ms · 已点 ${loop.taps}`
     + (loop.tapErrors > 0 ? ` · 点击失败 ${loop.tapErrors}` : '')
     + (loop.pending > 0 ? ` · 等判定 ${loop.pending}` : '')
+    + (kept && (kept.saved > 0 || kept.dropped > 0)
+      ? ` · 低置信度截图 ${kept.saved} 张${kept.full ? '（存满了）' : ''}${kept.dropped > 0 ? `，没存成 ${kept.dropped}` : ''}`
+      : '')
 }
 
 /**

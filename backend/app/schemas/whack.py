@@ -70,6 +70,12 @@ class WhackConfigItem(BaseModel):
     preview_fps: int
     clip_seconds: int = Field(description="保留数据：内存里留最近多少秒的画面")
     clip_fps: int = Field(description="保留数据：每秒留几帧")
+    lowconf: bool = Field(description="低置信度截图：点击时，有检测框的置信度在 lowconf_min 到 lowconf_max（不含）之间的画面"
+                                      "自动存进保存位置，每次点击一个视频，模型找到的框是待确认的标注")
+    lowconf_min: float = Field(description="低置信度截图：置信度不低于这个")
+    lowconf_max: float = Field(description="低置信度截图：并且低于这个；要大于 lowconf_min")
+    lowconf_gap_s: int = Field(description="低置信度截图：两张之间至少隔几秒")
+    lowconf_max_frames: int = Field(description="低置信度截图：每次点击最多存几张")
     class_roles: dict[str, ClassRoleWire]
     class_life_ms: dict[str, int] = Field(description="每类的出场时长（毫秒，按类别名）：没被打掉时从出现到不见的时间；0 不知道")
 
@@ -108,6 +114,11 @@ class WhackConfigPatch(BaseModel):
     preview_fps: _limited("preview_fps", int) = None
     clip_seconds: _limited("clip_seconds", int) = None
     clip_fps: _limited("clip_fps", int) = None
+    lowconf: bool | None = None
+    lowconf_min: _limited("lowconf_min", float) = None
+    lowconf_max: _limited("lowconf_max", float) = None
+    lowconf_gap_s: _limited("lowconf_gap_s", int) = None
+    lowconf_max_frames: _limited("lowconf_max_frames", int) = None
     class_roles: dict[Annotated[str, Field(min_length=1, max_length=100)], ClassRoleWire] | None = None
     class_life_ms: dict[Annotated[str, Field(min_length=1, max_length=100)],
                         Annotated[int, Field(ge=0, le=MAX_LIFETIME_MS)]] | None = None
@@ -385,6 +396,18 @@ class WhackClipItem(BaseModel):
     fps: int = Field(description="参数 clip_fps：每秒留几帧")
 
 
+class WhackLowconfItem(BaseModel):
+    """低置信度截图 of the latest session that kept any (the one under way, else the one before)."""
+
+    session_id: int | None = Field(description="下面的数是第几次点击的；这次运行后端以来还没存过时为 null")
+    saved: int = Field(description="存进保存位置的张数")
+    full: bool = Field(description="存满了参数 lowconf_max_frames，这一次不再存")
+    video_key: str | None = Field(description="存成的视频（这一次换过保存位置或画面尺寸时是最新的那个）")
+    video_name: str | None
+    dropped: int = Field(description="挑出来了却没存下的张数：硬盘太慢来不及写，或没有可用的保存位置")
+    error: str | None = Field(description="最近一张没存成的原因；之后存成了一张就清掉")
+
+
 class WhackFlowRunItem(BaseModel):
     """The flow ordered or running."""
 
@@ -433,6 +456,7 @@ class WhackStatusResponse(BaseModel):
     recent: list[WhackRecentItem]
     calibration: WhackCalibrationItem | None
     clip: WhackClipItem
+    lowconf: WhackLowconfItem
     flow: WhackFlowRunItem | None = Field(None, description="正在执行（或等着执行）的流程；执行期间不点地鼠")
     flow_runs: list[WhackFlowLogItem] = Field(default_factory=list, description="最近执行过的流程，新的在前")
     store_error: str | None

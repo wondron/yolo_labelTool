@@ -44,6 +44,8 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
     ],
     calibration: null,
     clip: { frames: 98, seconds: 9.8, bytes: 5_200_000, keep_seconds: 10, fps: 10 },
+    lowconf: { session_id: 3, saved: 12, full: false, video_key: '打地鼠低置信度_第3次_09da66d8',
+      video_name: '打地鼠低置信度 第3次 2026-12-06 10:00:02', dropped: 1, error: null },
     flow: null,
     flow_runs: [],
     store_error: null,
@@ -57,6 +59,7 @@ const CONFIG: WhackConfigWire = {
   switch_ms: 800, cooldown_ms: 300, effect_wait_ms: 1500, effect_lead_ms: 600, effect_margin: 0.25,
   reward_wait_ms: 3000, life_tolerance_ms: 1000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
   scene_change_ms: 400, keyframes: 'all', preview_fps: 12, clip_seconds: 10, clip_fps: 10,
+  lowconf: true, lowconf_min: 0.15, lowconf_max: 0.5, lowconf_gap_s: 2, lowconf_max_frames: 500,
   class_roles: { 小怪打掉: 'kill_self', 小怪被抢: 'kill_other', 龙: 'skip', 狮子打掉: 'boss_hit', 狮子奖励: 'boss_reward',
     钥匙奖励: 'bonus' },
   class_life_ms: { 老鼠: 10600, 狮子: 51400, 狼人: 0 },
@@ -77,6 +80,10 @@ describe('whack status', () => {
     expect(mapped.rewardShowing).toBe(false)
     expect(mapped.layout?.points).toHaveLength(2)
     expect(mapped.clip).toEqual({ frames: 98, seconds: 9.8, bytes: 5_200_000, keepSeconds: 10, fps: 10 })
+    expect(mapped.lowconf).toEqual({
+      sessionId: 3, saved: 12, full: false, videoKey: '打地鼠低置信度_第3次_09da66d8',
+      videoName: '打地鼠低置信度 第3次 2026-12-06 10:00:02', dropped: 1, error: null,
+    })
     expect(isWhackTapping(mapped)).toBe(true)
     expect(statusTitle(mapped)).toBe('正在点击')
   })
@@ -101,11 +108,13 @@ describe('whack status', () => {
     expect(toWhackStatus({ ...status(), layout: { points: [{ x: 2, y: 0 }], regions: [] } })).toBeNull()
     expect(toWhackStatus({ ...status(), layout: { points: [], regions: [{ slot: 2, holes: [] }] } })).toBeNull()
     expect(toWhackStatus({ ...status(), clip: { frames: -1, seconds: 0, bytes: 0, keep_seconds: 10, fps: 10 } })).toBeNull()
+    expect(toWhackStatus({ ...status(), lowconf: { saved: 1, dropped: 0, full: 'no' } })).toBeNull()
   })
 
   it('takes a backend that keeps nothing in memory', () => {
-    const { clip: _, ...older } = status()
+    const { clip: _, lowconf: __, ...older } = status()
     expect(toWhackStatus(older)?.clip).toBeNull()
+    expect(toWhackStatus(older)?.lowconf).toBeNull()
   })
 
   it('reads the video 保留数据 made', () => {
@@ -156,6 +165,14 @@ describe('whack config', () => {
     expect(state.classes[1].role).toBe('kill_self')
     expect(state.classes[2].role).toBe('boss_stolen')
     expect(state.classes.map(entry => entry.lifeMs)).toEqual([10600, 0, 0])
+    expect([state.config.lowconf, state.config.lowconfMin, state.config.lowconfMax, state.config.lowconfGapS,
+      state.config.lowconfMaxFrames]).toEqual([true, 0.15, 0.5, 2, 500])
+  })
+
+  it('rejects 低置信度截图 that is not on or off', () => {
+    expect(toWhackConfigState({
+      ok: true, config: { ...CONFIG, lowconf: 'yes' }, defaults: CONFIG, limits: {}, classes: [],
+    })).toBeNull()
   })
 
   it('sends only what changed, in wire names', () => {
@@ -163,6 +180,9 @@ describe('whack config', () => {
       tap_interval_ms: 120, reward_wait_ms: 2500, class_roles: { 龙: 'mole' },
     })
     expect(toConfigPatch({ clipSeconds: 20, clipFps: 5 })).toEqual({ clip_seconds: 20, clip_fps: 5 })
+    expect(toConfigPatch({ lowconf: false, lowconfMin: 0.2, lowconfMaxFrames: 50 })).toEqual({
+      lowconf: false, lowconf_min: 0.2, lowconf_max_frames: 50,
+    })
     expect(toConfigPatch({ lifeToleranceMs: 800, classLifeMs: { 老鼠: 11000 } })).toEqual({
       life_tolerance_ms: 800, class_life_ms: { 老鼠: 11000 },
     })

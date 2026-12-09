@@ -1,5 +1,7 @@
 """/api/videos: imported videos."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from app.core.enums import VideoStatus
@@ -25,6 +27,9 @@ class VideoItem(BaseModel):
     suggested_count: int = Field(..., description="自动标注了、还没有人确认的帧数")
     skipped_count: int
     cover_index: int | None = Field(..., description="用作封面的帧号；还没有帧时为 null")
+    source: Literal["whack_lowconf"] | None = Field(
+        None, description="whack_lowconf：打地鼠的低置信度截图（每次点击一个，帧号是开始点击后的第几个 0.1 秒）；"
+                          "null：上传的视频，或保留数据存下的画面")
 
 
 class VideoListResponse(BaseModel):

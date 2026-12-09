@@ -18,7 +18,9 @@ from starlette.concurrency import run_in_threadpool
 from app.api.deps import StateDep, WorkspaceDep
 from app.api.v1.videos import video_item
 from app.bootstrap.state import ApplicationState
+from app.clients.video_reader import make_thumbnail
 from app.core import errors
+from app.core.config.constant import THUMB_JPEG_QUALITY, THUMB_LONG_SIDE
 from app.core.enums import ClassRole
 from app.schemas.common import error_statuses
 from app.schemas.whack import (
@@ -61,6 +63,7 @@ from app.services.whack.config import (
     WhackConfig,
     boss_regions_problem,
     default_boss_regions,
+    lowconf_problem,
     with_default_lifetimes,
     with_default_roles,
 )
@@ -71,6 +74,8 @@ router = APIRouter(tags=["whack"])
 
 _STATUS_PUSH_S = 0.25
 _BOUNDARY = "frame"
+# A keyframe is written once under its mole's id, and ids are never handed out twice
+_KEYFRAME_THUMB_CACHE = {"Cache-Control": "private, max-age=86400"}
 
 
 def _status(state: ApplicationState) -> WhackStatusResponse:
@@ -169,7 +174,9 @@ def get_config(state: StateDep) -> WhackConfigResponse:
 
 @router.put("/api/whack/config", response_model=WhackConfigResponse, summary="Change some tunables",
             description="只传要改的项；立即生效（点击中也可以改），并存到数据目录的 config.json。"
-                        "class_roles、class_life_ms 整个替换，没列出的类别用默认的作用和出场时长。")
+                        "class_roles、class_life_ms 整个替换，没列出的类别用默认的作用和出场时长。"
+                        "低置信度截图的下限 lowconf_min 要小于上限 lowconf_max，否则 VALIDATION_ERROR（422）。",
+            responses=error_statuses(422))
 def put_config(state: StateDep, body: WhackConfigPatch) -> WhackConfigResponse:
     changes = body.model_dump(exclude_none=True)
     if "class_roles" in changes:
@@ -181,7 +188,11 @@ def put_config(state: StateDep, body: WhackConfigPatch) -> WhackConfigResponse:
     for name, value in changes.items():
         if isinstance(getattr(current, name), float) and not isinstance(value, float):
             changes[name] = float(value)
-    state.whack.set_config(dataclasses.replace(current, **changes))
+    config = dataclasses.replace(current, **changes)
+    problem = lowconf_problem(config)
+    if problem is not None:
+        raise errors.validation_error(problem)
+    state.whack.set_config(config)
     return _config_response(state)
 
 
@@ -363,11 +374,13 @@ def get_events(
                                  description="只要这一次开始后这么多秒及以后才出现的（要同时给 session_id）"),
     to_s: float | None = Query(None, gt=0, le=10_000_000,
                                description="只要这一次开始后这么多秒以前出现的（要同时给 session_id）"),
+    keyframes: bool = Query(False, description="只要存了关键帧的（自动截图）"),
 ) -> WhackEventsResponse:
     if (from_s is not None or to_s is not None) and session_id is None:
         raise errors.validation_error("按时段筛选要同时给 session_id")
     events = state.whack.store.events(session_id=session_id, class_name=class_name, result=outcome,
-                                      before_id=before_id, limit=limit, from_s=from_s, to_s=to_s)
+                                      before_id=before_id, limit=limit, from_s=from_s, to_s=to_s,
+                                      with_keyframes=keyframes)
     return WhackEventsResponse.model_validate({
         "events": events, "next_before_id": events[-1]["id"] if len(events) == limit else None,
     })
@@ -383,9 +396,19 @@ def get_event(state: StateDep, mole_id: int) -> WhackEventResponse:
 
 
 @router.get("/api/whack/keyframes/{session_id}/{name}", summary="A keyframe (JPEG)", response_class=FileResponse,
+            description="thumb=true 时给缩略图：长边 320 像素，现做（不存盘，浏览器缓存一天）。",
             responses=error_statuses(404))
-def get_keyframe(state: StateDep, session_id: int, name: str) -> FileResponse:
-    return FileResponse(state.whack.store.keyframe(session_id, name), media_type="image/jpeg")
+def get_keyframe(state: StateDep, session_id: int, name: str,
+                 thumb: bool = Query(False, description="要缩略图")) -> Response:
+    path = state.whack.store.keyframe(session_id, name)
+    if not thumb:
+        return FileResponse(path, media_type="image/jpeg")
+    try:
+        jpeg = path.read_bytes()
+    except FileNotFoundError as exc:  # taken out to the trash in between
+        raise errors.keyframe_not_found("没有这张关键帧（可能已被删除）") from exc
+    return Response(make_thumbnail(jpeg, THUMB_LONG_SIDE, THUMB_JPEG_QUALITY), media_type="image/jpeg",
+                    headers=_KEYFRAME_THUMB_CACHE)
 
 
 # -- 数据管理 --------------------------------------------------------------------------------------

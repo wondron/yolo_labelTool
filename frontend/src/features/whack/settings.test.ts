@@ -5,7 +5,7 @@ import {
 import {
   NO_EDITS, PARAM_SECTIONS, buildPatch, firstInvalid, groupClasses, lifeFieldId, markClasses, markTabs, paramFieldId,
   paramStep, settleLife, settleText, shownNumber, totalMark, typedLife, typedNumber, withDefault, withKeyframes,
-  withLife, withRole, withText, type ParamField, type SettingsEdits,
+  lowconfBandProblem, withLife, withLowconf, withRole, withText, type ParamField, type SettingsEdits,
 } from './settings'
 
 const KEYS = Object.keys(NUMBER_KEYS) as WhackNumberKey[]
@@ -14,7 +14,8 @@ function config(patch: Partial<WhackConfig> = {}): WhackConfig {
   const numbers = Object.fromEntries(KEYS.map(key => [key, 1])) as Record<WhackNumberKey, number>
   return {
     ...numbers, confidence: 0.35, effectConfidence: 0.3, tapIntervalMs: 150, holeIntervalMs: 350, pressMs: 40,
-    keyframes: 'all',
+    lowconfMin: 0.15, lowconfMax: 0.5,
+    keyframes: 'all', lowconf: true,
     classRoles: { 狮子: 'boss', 狮子打掉: 'boss_hit', 小怪打掉: 'kill_self', 龙: 'skip' },
     classLifeMs: { 老鼠: 10600, 狮子: 51400 },
     ...patch,
@@ -137,6 +138,29 @@ describe('the choices', () => {
   it('keeps the keyframe mode only while it is not the saved one', () => {
     expect(withKeyframes(NO_EDITS, 'none', STATE).keyframes).toBe('none')
     expect(withKeyframes(edits({ keyframes: 'none' }), 'all', STATE)).toEqual(NO_EDITS)
+  })
+
+  it('keeps 低置信度截图 on or off only while it is not the saved one', () => {
+    expect(withLowconf(NO_EDITS, false, STATE).lowconf).toBe(false)
+    expect(withLowconf(edits({ lowconf: false }), true, STATE)).toEqual(NO_EDITS)
+    expect(markTabs(edits({ lowconf: false }), STATE).picture).toEqual({ changed: 1, invalid: 0 })
+    expect(buildPatch(edits({ lowconf: false }), STATE)).toEqual({ lowconf: false })
+  })
+})
+
+describe('the band of 低置信度截图', () => {
+  it('has its lower end below its upper one, as they would be saved', () => {
+    expect(lowconfBandProblem(NO_EDITS, STATE)).toBeNull()
+    expect(lowconfBandProblem(edits({ texts: { lowconfMin: '0.3', lowconfMax: '0.4' } }), STATE)).toBeNull()
+    expect(lowconfBandProblem(edits({ texts: { lowconfMin: '0.5' } }), STATE)).toBe('置信度的下限要小于上限')
+    expect(lowconfBandProblem(edits({ texts: { lowconfMax: '0.15' } }), STATE)).toBe('置信度的下限要小于上限')
+    expect(lowconfBandProblem(edits({ texts: { lowconfMin: 'abc' } }), STATE)).toBeNull()  // told apart already
+  })
+
+  it('cannot be saved the wrong way round', () => {
+    const swapped = edits({ texts: { lowconfMin: '0.6', lowconfMax: '0.4' } })
+    expect(markTabs(swapped, STATE).picture).toEqual({ changed: 2, invalid: 1 })
+    expect(firstInvalid(swapped, STATE)).toEqual({ tab: 'picture', fieldId: paramFieldId('lowconfMax') })
   })
 })
 

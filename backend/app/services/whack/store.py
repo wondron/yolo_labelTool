@@ -927,9 +927,11 @@ class WhackStore:
 
     def events(self, *, session_id: int | None = None, class_name: str | None = None,
                result: str | None = None, before_id: int | None = None, limit: int = 100,
-               from_s: float | None = None, to_s: float | None = None) -> list[dict[str, Any]]:
+               from_s: float | None = None, to_s: float | None = None,
+               with_keyframes: bool = False) -> list[dict[str, Any]]:
         """result: killed (by us), stolen, escaped or uncertain. from_s / to_s: only those first seen this
-        many seconds after their session started, or later / before that (a piece of the timeline)."""
+        many seconds after their session started, or later / before that (a piece of the timeline).
+        with_keyframes: only those with a keyframe kept (自动截图)."""
         connection = self._reader()
         if connection is None:
             return []
@@ -945,6 +947,8 @@ class WhackStore:
                 conditions.append(
                     f"t_appear {operator} (SELECT t_start FROM sessions s WHERE s.id = mole_events.session_id) + ?")
                 params.append(seconds)
+        if with_keyframes:
+            conditions.append("(keyframe_appear IS NOT NULL OR keyframe_last IS NOT NULL OR keyframe_effect IS NOT NULL)")
         if before_id is not None:
             conditions.append("id < ?")
             params.append(before_id)

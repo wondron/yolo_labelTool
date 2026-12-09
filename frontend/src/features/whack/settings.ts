@@ -26,6 +26,8 @@ export interface ParamSection {
   fields: readonly ParamField[]
   /** 关键帧截图 comes after the numbers here: the one setting that is a choice, not a number. */
   keyframes?: true
+  /** 低置信度截图 on or off comes before the numbers here: they are what it keeps. */
+  lowconf?: true
   /** The rules the numbers belong to, opened from the heading. */
   note?: string
 }
@@ -110,6 +112,21 @@ export const PARAM_SECTIONS: Readonly<Record<ParamTab, readonly ParamSection[]>>
       ],
     },
     {
+      title: '低置信度截图',
+      lowconf: true,
+      fields: [
+        { key: 'lowconfMin', label: '检测框的置信度不低于', hint: '再低多半是误检，存了也没用' },
+        { key: 'lowconfMax', label: '并且低于', hint: '要大于上一项；到了这个数模型已经很有把握，不用存' },
+        { key: 'lowconfGapS', label: '两张之间至少隔', unit: '秒' },
+        { key: 'lowconfMaxFrames', label: '每次点击最多存', unit: '张' },
+      ],
+      note: '点击时，画面里只要有一个框的置信度落在这个区间（模型拿不准），就把原始画面（不带框）存进当前保存位置，'
+        + '每次点击存成一个视频「打地鼠低置信度 第几次 + 时间」，在数据页和标注工作台里都能看到。'
+        + '模型在这一帧找到的框（低到下限的也算）作为待确认的标注，确认或改正后就能拿去训练。'
+        + '同一个位置、同一类的框 10 秒内只存一张；保存位置里没有同名类别的框不写进标注。'
+        + '只影响存图：点哪只照旧只看「点击」页「检测」里的置信度下限。',
+    },
+    {
       title: '保留数据',
       fields: [
         { key: 'clipSeconds', label: '内存里保留最近', unit: '秒', hint: '点「保留数据」时存下的就是这么长' },
@@ -149,13 +166,15 @@ export interface SettingsEdits {
   /** Numbers as typed. */
   texts: Readonly<Partial<Record<WhackNumberKey, string>>>
   keyframes: WhackKeyframeMode | null
+  /** 低置信度截图 on or off; null while untouched. */
+  lowconf: boolean | null
   /** By class name. */
   roles: Readonly<Record<string, WhackClassRole>>
   /** Lifetimes as typed (seconds), by class name. */
   lives: Readonly<Record<string, string>>
 }
 
-export const NO_EDITS: SettingsEdits = { texts: {}, keyframes: null, roles: {}, lives: {} }
+export const NO_EDITS: SettingsEdits = { texts: {}, keyframes: null, lowconf: null, roles: {}, lives: {} }
 
 function without<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> {
   const rest = { ...record }
@@ -214,6 +233,25 @@ export function withKeyframes(edits: SettingsEdits, mode: WhackKeyframeMode, sta
   return { ...edits, keyframes: mode === state.config.keyframes ? null : mode }
 }
 
+export function withLowconf(edits: SettingsEdits, on: boolean, state: WhackConfigState): SettingsEdits {
+  return { ...edits, lowconf: on === state.config.lowconf ? null : on }
+}
+
+/** A number as it would be saved: null while what is typed is no number. */
+function nextNumber(key: WhackNumberKey, edits: SettingsEdits, state: WhackConfigState): number | null {
+  const text = edits.texts[key]
+  if (text === undefined) return state.config[key]
+  const typed = typedNumber(key, text, state)
+  return typed.kind === 'invalid' ? null : typed.kind === 'same' ? state.config[key] : typed.value
+}
+
+/** Why the band of 低置信度截图 would be saved as no band (the backend refuses it); null when it is one. */
+export function lowconfBandProblem(edits: SettingsEdits, state: WhackConfigState): string | null {
+  const low = nextNumber('lowconfMin', edits, state)
+  const high = nextNumber('lowconfMax', edits, state)
+  return low !== null && high !== null && low >= high ? '置信度的下限要小于上限' : null
+}
+
 /** An animal: it has a lifetime. */
 export function isAnimal(role: WhackClassRole): boolean {
   return role === 'mole' || role === 'boss'
@@ -265,6 +303,8 @@ export function markTabs(edits: SettingsEdits, state: WhackConfigState): Record<
     else if (typed.kind !== 'same') marks[tabOf(key)].changed += 1
   }
   if (edits.keyframes !== null && edits.keyframes !== state.config.keyframes) marks.picture.changed += 1
+  if (edits.lowconf !== null && edits.lowconf !== state.config.lowconf) marks.picture.changed += 1
+  if (lowconfBandProblem(edits, state) !== null) marks.picture.invalid += 1
   marks.classes.changed += Object.keys(changedRoles(edits, state)).length
   for (const [name, text] of Object.entries(edits.lives)) {
     const typed = typedLife(name, text, state)
@@ -293,6 +333,7 @@ export function firstInvalid(edits: SettingsEdits, state: WhackConfigState): { t
       }
     }
   }
+  if (lowconfBandProblem(edits, state) !== null) return { tab: 'picture', fieldId: paramFieldId('lowconfMax') }
   for (const entry of state.classes) {
     const text = edits.lives[entry.name]
     if (text !== undefined && typedLife(entry.name, text, state).kind === 'invalid') {
@@ -315,6 +356,7 @@ export function buildPatch(edits: SettingsEdits, state: WhackConfigState): Parti
     }
   }
   if (edits.keyframes !== null && edits.keyframes !== state.config.keyframes) patch.keyframes = edits.keyframes
+  if (edits.lowconf !== null && edits.lowconf !== state.config.lowconf) patch.lowconf = edits.lowconf
   const roles = changedRoles(edits, state)
   if (Object.keys(roles).length > 0) patch.classRoles = { ...state.config.classRoles, ...roles }
   const lives: Record<string, number> = {}

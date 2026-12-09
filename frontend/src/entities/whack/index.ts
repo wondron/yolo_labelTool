@@ -4,7 +4,7 @@ export {
   calibrateWhackHoles, saveWhackClip, getWhackStats, getWhackTrend, getWhackSessions, getWhackEvents, getWhackEvent,
   getWhackFlows, putWhackFlows, runWhackFlow, cancelWhackFlow, operateWhack,
   getWhackData, previewWhackPurge, purgeWhackData, restoreWhackTrash, discardWhackTrash,
-  whackPreviewUrl, whackKeyframeUrl, whackSocketUrl, type WhackEventsQuery, type WhackTrendQuery,
+  whackPreviewUrl, whackKeyframeUrl, whackKeyframeThumbUrl, whackSocketUrl, type WhackEventsQuery, type WhackTrendQuery,
 } from './api'
 export {
   toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, toWhackTrashEntry,
@@ -29,7 +29,7 @@ export {
   HOLE_STATE_LABELS,
   EFFECT_FILTER_LABELS, KIND_LABELS,
   KEYFRAME_MODE_LABELS, REASON_LABELS, resultOf, reasonLabel, regionHoles, slotLabel, percent, isWhackActive,
-  isWhackTapping, deviceLabel, statusTitle,
+  isWhackTapping, lowconfOfSession, deviceLabel, statusTitle,
   isDeviceUsable, deviceEntryLabel, deviceStateLabel, clampTunable, holesForFrame, lifetimeText, parseLifetime,
   MAX_LIFETIME_MS,
   toWhackStatus, toWhackDevices, toWhackConfig, toWhackConfigState, toConfigPatch, toWhackHoles,
@@ -41,7 +41,7 @@ export {
   type WhackLayout, type WhackHoleState, type WhackKeyframeMode, type WhackEffectFilter,
   type WhackEngineState, type WhackCalibrationStatus, type WhackFrameSize, type WhackDeviceInfo,
   type WhackModelInfo, type WhackLoopInfo, type WhackSession, type WhackSlot, type WhackRecent,
-  type WhackCalibration, type WhackClip, type WhackKeptClip, type WhackStatus, type WhackDeviceEntry, type WhackDevices, type WhackConfig,
+  type WhackCalibration, type WhackClip, type WhackLowconf, type WhackKeptClip, type WhackStatus, type WhackDeviceEntry, type WhackDevices, type WhackConfig,
   type WhackNumberKey, type WhackClass, type WhackConfigState, type WhackHolePoint, type WhackHoles,
   type WhackHolesState, type WhackHistogramBin, type WhackClassStats, type WhackStats, type WhackSessionRow,
   type WhackForecast, type WhackTapSplit, type WhackStatsSummary, type WhackTrendDirection,

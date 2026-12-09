@@ -8,6 +8,9 @@ import time
 from datetime import datetime, timedelta
 from unittest import mock
 
+import cv2
+import numpy as np
+
 from app.core.config.settings import AutoLabelSettings, Settings
 from app.core import errors
 from app.services.whack.config import DEFAULT_HOLES
@@ -597,6 +600,34 @@ class ClipCase(WhackCase):
         second = self.keep()["video"]
         self.assertNotEqual(first["key"], second["key"])
         self.assertEqual(len(self.client.get("/api/videos").json()["videos"]), 2)
+
+
+class KeyframeCase(WhackCase):
+    """自动截图 on the data page: the moles with keyframes, and their keyframes small."""
+
+    def test_moles_with_keyframes_and_thumbnails(self) -> None:
+        store = self.engine.store
+        session = store.begin_session(INFO, 0.5)
+        big = np.full((1080, 2400, 3), 120, np.uint8)
+        with_frames = store.record(dataclasses.replace(settled(session, "老鼠", 2), image_last=big), keyframes=True)
+        store.record(settled(session, "鼹鼠", 3), keyframes=False)
+        store.end_session(session, 9.5)
+        self.assertTrue(store.flush())
+        events = self.client.get("/api/whack/events", params={"keyframes": True}).json()["events"]
+        self.assertEqual([event["id"] for event in events], [with_frames])
+        self.assertEqual(len(self.client.get("/api/whack/events").json()["events"]), 2)
+
+        url = events[0]["keyframes"]["last"]
+        full = self.client.get(url)
+        self.assertEqual(full.status_code, 200)
+        thumb = self.client.get(url, params={"thumb": True})
+        self.assertEqual((thumb.status_code, thumb.headers["content-type"]), (200, "image/jpeg"))
+        self.assertIn("max-age", thumb.headers["cache-control"])
+        image = cv2.imdecode(np.frombuffer(thumb.content, np.uint8), cv2.IMREAD_COLOR)
+        self.assertEqual(image.shape[:2], (144, 320))  # the long side 320
+        self.assertLess(len(thumb.content), len(full.content))
+        self.assertFails(self.client.get(f"/api/whack/keyframes/{session}/999_last.jpg", params={"thumb": True}),
+                         404, "KEYFRAME_NOT_FOUND")
 
 
 class DataCase(WhackCase):

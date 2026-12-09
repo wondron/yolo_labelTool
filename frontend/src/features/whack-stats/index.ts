@@ -1,5 +1,6 @@
 export { WhackStatsPanel } from './WhackStatsPanel'
 // What 数据管理 (features/whack-data) shows the same way
 export { OutcomeBar, OutcomeLegend } from './OutcomeBar'
+export { EventDialog } from './EventDialog'
 export { count, durationText } from './format'
-export type { OutcomeCounts } from './outcome'
+export { OUTCOME_COLORS, type OutcomeCounts } from './outcome'

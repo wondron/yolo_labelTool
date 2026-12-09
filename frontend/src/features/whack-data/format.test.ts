@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackDataPart, WhackDataPreview, WhackDataSession, WhackTrashEntry } from '../../entities/whack'
 import {
-  busyText, countedSeconds, entrySessions, entrySizeText, entryTitle, momentText, outcomesOfSession, partText,
-  picturesText, previewText, rangeProblem, recordsPhrase, recordsText, sessionsText, spanText, toInputEnd, toInputValue,
-  toInstant, windowRange,
+  afterStartText, busyText, countedSeconds, entrySessions, entrySizeText, entryTitle, lowconfRuleText, momentText,
+  outcomesOfSession, partText, picturesText, previewText, rangeProblem, recordsPhrase, recordsText, sessionText,
+  sessionsText, shotOf, spanText, toInputEnd, toInputValue, toInstant, windowRange,
 } from './format'
 
 // Moments without a zone are local time, like the page shows them: the tests read the same anywhere
@@ -155,5 +155,36 @@ describe('a preview', () => {
     expect(previewText(preview({ sessions: 3, wholeSessions: 3, moles: 900, clicks: 6300, keyframes: 2700 })))
       .toBe('900 只动物、6,300 下点击、2,700 张关键帧，涉及 3 次，整场移走')
     expect(previewText(preview({ sessions: 0, moles: 0, clicks: 0, keyframes: 0, seconds: 0, parts: [] }))).toBeNull()
+  })
+})
+
+describe('自动截图', () => {
+  const keyframes = { appear: '/api/whack/keyframes/14/7_appear.jpg', last: '/api/whack/keyframes/14/7_last.jpg', effect: null }
+
+  it('shows the kind of keyframe asked for, else the one the mole has', () => {
+    expect(shotOf(keyframes, 'appear')).toEqual({ kind: 'appear', url: keyframes.appear })
+    expect(shotOf(keyframes, 'effect')).toEqual({ kind: 'last', url: keyframes.last })
+    expect(shotOf({ ...keyframes, last: null }, 'effect')?.kind).toBe('appear')
+    expect(shotOf({ appear: null, last: null, effect: null }, 'last')).toBeNull()
+  })
+
+  it('names a session to pick', () => {
+    expect(sessionText(session())).toBe('第 14 次 · 12/8 11:52')
+  })
+})
+
+describe('低置信度截图', () => {
+  it('tells when a picture was taken, from the start of its session', () => {
+    expect(afterStartText(0)).toBe('0:00.0')
+    expect(afterStartText(12.34)).toBe('0:12.3')
+    expect(afterStartText(62.3)).toBe('1:02.3')
+    expect(afterStartText(599.96)).toBe('10:00.0')
+  })
+
+  it('says which frames are kept', () => {
+    const rule = { lowconf: true, lowconfMin: 0.15, lowconfMax: 0.5, lowconfGapS: 2, lowconfMaxFrames: 500 }
+    expect(lowconfRuleText(rule)).toContain('不低于 0.15、低于 0.50')
+    expect(lowconfRuleText(rule)).toContain('至少隔 2 秒，每次点击最多 500 张')
+    expect(lowconfRuleText({ ...rule, lowconf: false })).toBe('现在是关闭的：点击时不存。')
   })
 })
