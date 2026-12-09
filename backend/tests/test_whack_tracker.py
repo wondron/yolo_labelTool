@@ -48,6 +48,7 @@ from tests.whack_support import (
     BEAR_STOLEN,
     BOSS_BOXES,
     DOG,
+    DRAGON,
     KEY,
     KNOCKED,
     LION,
@@ -130,6 +131,11 @@ def reward(class_id: int = LION_REWARD):
 def key():
     """钥匙：随机出现的奖励道具，像奖励一样大且在中间。"""
     return detection(KEY, REWARD_BOX, 0.8)
+
+
+def dragon(confidence: float = 0.8):
+    """「强敌来袭」的横幅（类别「龙」），在画面中间。"""
+    return detection(DRAGON, (0.40, 0.38, 0.62, 0.68), confidence)
 
 
 class TrackerCase(unittest.TestCase):
@@ -693,13 +699,12 @@ class BossCase(TrackerCase):
         self.assertTrue(self.tracker.reward_showing)
         self.assertEqual(self.tracker.targets(), [])
         feed.seconds(1.0, reward())  # 奖励下看不到地鼠
-        feed.seconds(2.0)
+        feed.seconds(2.0, mouse(8))  # 奖励页过去了：棋盘上又看得到动物
         self.assertFalse(self.tracker.reward_showing)
         by_slot = {s.slot: s for s in feed.settled}
         self.assertEqual((by_slot[LEFT].outcome, by_slot[LEFT].effect_role), (MoleOutcome.KILLED, ClassRole.KILL_SELF))
         # 在它下面消失：怎样消失的未知（而且这里它的类型没有存活时长来判断是否超时）
         self.assertEqual((by_slot[9].outcome, by_slot[9].reason), (MoleOutcome.UNCERTAIN, HIDDEN))
-        feed.frames(10, mouse(8))
         self.assertEqual([t.slot for t in self.tracker.targets()], [8])
 
     def test_the_small_one_floating_over_another_boss_does_not_knock_it_down(self) -> None:
@@ -728,7 +733,7 @@ class BossCase(TrackerCase):
         feed.frames(3, boss(LEFT), boss(RIGHT))
         feed.seconds(0.5, hit(LEFT), hit(RIGHT))
         feed.seconds(1.0, reward())
-        feed.seconds(3.5)
+        feed.seconds(3.5, mouse(9))
         self.assertEqual({(s.slot, s.outcome, s.reason) for s in feed.settled},
                          {(LEFT, MoleOutcome.UNCERTAIN, CONTESTED_EFFECT), (RIGHT, MoleOutcome.UNCERTAIN, CONTESTED_EFFECT)})
 
@@ -1066,15 +1071,27 @@ class LifetimeCase(unittest.TestCase):
         feed = self.feed
         feed.seconds(10.0, mouse(0))  # 它的 10.6 s 在奖励下用完了
         feed.seconds(1.5, reward())
-        feed.seconds(2.0)
+        feed.seconds(2.0, mouse(5))
         self.assertEqual(self.outcomes(), [(0, MoleOutcome.ESCAPED, None)])
 
-    def test_gone_under_a_reward_before_its_time_is_not_counted(self) -> None:
+    def test_gone_under_a_reward_before_its_time_was_stolen(self) -> None:
+        """奖励页期间我们点不了：它没到出场时长就不见了，又没有击杀特效，是别人打掉的。"""
+        feed = self.feed
+        feed.frames(10, mouse(0))
+        feed.tap(0)
+        feed.seconds(1.0, mouse(0))
+        feed.seconds(1.5, reward())
+        feed.seconds(2.0, mouse(5))
+        [mole] = feed.settled
+        self.assertEqual((mole.slot, mole.outcome, mole.effect_role, mole.effect_class, mole.reason, len(mole.clicks)),
+                         (0, MoleOutcome.KILLED, ClassRole.KILL_OTHER, None, None, 1))
+
+    def test_gone_under_a_reward_before_its_time_without_our_taps_is_not_counted(self) -> None:
         feed = self.feed
         feed.seconds(1.0, mouse(0))
         feed.seconds(1.5, reward())
-        feed.seconds(2.0)
-        self.assertEqual(self.outcomes(), [(0, MoleOutcome.UNCERTAIN, HIDDEN)])
+        feed.seconds(2.0, mouse(5))
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.UNCERTAIN, NO_CLICKS)])
 
     def test_killed_under_a_reward_by_its_effect(self) -> None:
         feed = self.feed
@@ -1083,7 +1100,7 @@ class LifetimeCase(unittest.TestCase):
         feed.frames(10, mouse(0))
         feed.seconds(1.0, reward())
         feed.seconds(0.3, reward(), money(0))  # 它的击杀特效在奖励旁边显示
-        feed.seconds(2.0)
+        feed.seconds(2.0, mouse(5))
         self.assertEqual(self.outcomes(), [(0, MoleOutcome.KILLED, None)])
 
     def test_first_seen_after_a_reward_it_may_be_older_than_it_looks(self) -> None:
@@ -1108,12 +1125,17 @@ class LifetimeCase(unittest.TestCase):
         self.assertLess(first.t_last_seen, second.t_appear)
 
     def test_several_found_gone_after_a_reward_are_not_a_scene_change(self) -> None:
+        feed = self.feed
         holes = [0, 2, 4, 6, 8]
-        self.feed.seconds(1.0, *(mouse(h) for h in holes))
-        self.feed.seconds(1.5, reward())
-        self.feed.seconds(2.0)
-        self.assertEqual({(outcome, reason) for _, outcome, reason in self.outcomes()}, {(MoleOutcome.UNCERTAIN, HIDDEN)})
-        self.assertEqual(len(self.feed.settled), 5)
+        feed.frames(10, *(mouse(h) for h in holes))
+        for hole in holes:
+            feed.tap(hole)
+        feed.seconds(1.0, *(mouse(h) for h in holes))
+        feed.seconds(1.5, reward())
+        feed.seconds(2.0, mouse(9))
+        self.assertEqual({(m.outcome, m.effect_role, m.reason) for m in feed.settled},
+                         {(MoleOutcome.KILLED, ClassRole.KILL_OTHER, None)})
+        self.assertEqual(len(feed.settled), 5)
 
     def test_a_tap_that_fell_on_a_reward_is_not_counted(self) -> None:
         feed = self.feed
@@ -1139,6 +1161,135 @@ class LifetimeCase(unittest.TestCase):
         self.assertEqual(([t.slot for t in self.tracker.targets()], self.tracker.pending), ([0], 0))
         feed.seconds(2.0, mouse(0))
         self.assertEqual(self.tracker.orphan_effects, 0)  # 奖励道具不属于任何人：不算漏掉一个
+
+    # -- 奖励结算页 -----------------------------------------------------------------------
+
+    def test_the_settlement_after_a_reward_still_covers_the_board(self) -> None:
+        """奖励页的最后一段（压暗的「奖励结算」）模型认不出，也看不到下面的动物：仍算奖励页，
+        不点、不算消失。之后在它位置上的是同一只，接着点、接着数。"""
+        feed = self.feed
+        feed.frames(10, mouse(0))
+        first = feed.tap(0)
+        feed.frames(10, mouse(0))
+        [before] = self.tracker.targets()
+        feed.seconds(1.5, reward())
+        feed.seconds(4.0)  # 结算页：什么都认不出
+        self.assertTrue(self.tracker.reward_showing)
+        self.assertEqual((self.tracker.targets(), feed.state(0), self.tracker.pending), ([], HoleState.HITTING, 0))
+        feed.frames(12, mouse(0))
+        self.assertFalse(self.tracker.reward_showing)
+        self.assertEqual([target.uid for target in self.tracker.targets()], [before.uid])
+        second = feed.tap(0)
+        feed.frames(3, mouse(0))
+        self.kill_after(0)
+        [mole] = feed.settled
+        self.assertEqual((mole.outcome, mole.reason, mole.clicks), (MoleOutcome.KILLED, None, (first, second)))
+
+    def test_once_the_board_shows_again_the_reward_page_is_over(self) -> None:
+        """奖励之后棋盘上又看到了动物，奖励页就结束了：之后棋盘再空，是上面的动物走了。"""
+        feed = self.feed
+        feed.seconds(10.0, mouse(0))
+        feed.seconds(1.0, mouse(0), reward())  # 奖励下面还看得到它
+        feed.frames(3, mouse(0))
+        feed.seconds(1.0)  # 它的时间到了，走了
+        self.assertFalse(self.tracker.reward_showing)
+        feed.seconds(1.0)  # 等满击杀特效
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.ESCAPED, None)])
+
+    def test_an_empty_board_counts_as_the_reward_page_for_a_while_only(self) -> None:
+        feed = self.feed
+        feed.seconds(1.0, reward())
+        feed.seconds(14.5)
+        self.assertTrue(self.tracker.reward_showing)
+        feed.seconds(1.0)
+        self.assertFalse(self.tracker.reward_showing)
+
+    def test_a_boss_there_through_a_reward_page_is_the_same_boss(self) -> None:
+        """第 13 次的牛魔王：另一只大怪的奖励页期间（最后 5.7 s 是认不出的结算页）它一直站着。
+        之后接着点的是同一只；「强敌来袭」之后 5.5 s 它走了：超时，只记一次。"""
+        feed = self.feed
+        feed.frames(10, boss(RIGHT))
+        first = feed.tap(RIGHT)
+        feed.frames(10, boss(RIGHT))
+        [before] = self.tracker.targets()
+        feed.seconds(12.3, reward(BEAR_REWARD))
+        feed.seconds(5.7)  # 结算页
+        feed.frames(12, boss(RIGHT))
+        self.assertEqual(([target.uid for target in self.tracker.targets()], self.tracker.pending), ([before.uid], 0))
+        second = feed.tap(RIGHT)
+        feed.seconds(10.0, boss(RIGHT))
+        feed.seconds(0.5, boss(RIGHT), dragon())  # 强敌来袭：它最多再待 5 s
+        feed.seconds(5.0, boss(RIGHT))
+        feed.seconds(3.5)
+        [settled] = feed.settled
+        self.assertEqual((settled.uid, settled.outcome, settled.reason, settled.clicks),
+                         (before.uid, MoleOutcome.ESCAPED, None, (first, second)))
+
+    def test_a_boss_gone_under_a_reward_page_before_its_time_was_stolen(self) -> None:
+        """奖励页期间不见了，存活时长又没到：我们点不了，是别人打掉的。它自己的奖励可能排在奖励页
+        后面，所以从奖励页结束起等满 reward_wait，其间它的位置上出现的动物也说明不了什么。"""
+        feed = self.feed
+        feed.frames(10, boss(RIGHT))
+        feed.tap(RIGHT)
+        feed.frames(10, boss(RIGHT))
+        feed.seconds(12.3, reward(BEAR_REWARD))
+        feed.seconds(5.7)  # 结算页
+        feed.seconds(2.5, mouse(5))  # 洞 6 在它的位置上
+        self.assertEqual(feed.settled, [])
+        feed.seconds(1.0, mouse(5))
+        [settled] = feed.settled
+        self.assertEqual((settled.slot, settled.outcome, settled.effect_role, settled.effect_class, settled.reason),
+                         (RIGHT, MoleOutcome.KILLED, ClassRole.KILL_OTHER, None, None))
+
+    def test_a_knocked_down_boss_waits_for_its_reward_behind_another_reward(self) -> None:
+        """被打倒后先来了别的奖励页：它自己的奖励排在后面。等奖励从奖励页结束算起，奖励页之后
+        它的位置上出现的动物也不说明它被抢了。"""
+        feed = self.feed
+        feed.frames(10, boss(RIGHT))
+        feed.tap(RIGHT)
+        feed.frames(3, boss(RIGHT))
+        feed.seconds(0.5, hit(RIGHT))
+        feed.seconds(6.0, key())
+        feed.seconds(3.0)  # 结算页
+        feed.seconds(2.0, mouse(5))  # 洞 6 在它的位置上
+        self.assertEqual(feed.settled, [])
+        feed.seconds(1.0, mouse(5), reward())
+        [settled] = [m for m in feed.settled if m.slot == RIGHT]
+        self.assertEqual((settled.outcome, settled.effect_role, settled.effect_class, settled.reason),
+                         (MoleOutcome.KILLED, ClassRole.KILL_SELF, "狮子奖励", None))
+
+    # -- 龙（强敌来袭） ------------------------------------------------------------------------
+
+    def test_the_dragon_cuts_every_stay_to_its_countdown(self) -> None:
+        """「强敌来袭」：场上的动物最多再待 5 s，到点走算超时。只剩不到 5 s 的照旧。"""
+        feed = self.feed
+        feed.seconds(8.0, mouse(0))
+        feed.seconds(1.0, mouse(0), mouse(5))
+        feed.seconds(0.5, mouse(0), mouse(5), dragon())  # 0 还剩 1.1 s，5 还剩 9.6 s
+        feed.seconds(1.1, mouse(0), mouse(5))  # 0 到了它自己的时间
+        feed.seconds(3.6, mouse(5))  # 5 在倒计时结束时走
+        feed.seconds(2.0)
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.ESCAPED, None), (5, MoleOutcome.ESCAPED, None)])
+
+    def test_a_dragon_seen_once_or_unsurely_changes_nothing(self) -> None:
+        feed = self.feed
+        feed.seconds(1.0, mouse(0))
+        feed.frame(mouse(0), dragon())  # 只有一帧：误读
+        feed.seconds(1.5, mouse(0), dragon(0.2))  # 太不确定
+        feed.frame(mouse(0), dragon())  # 隔了一会儿又一帧：另一次，也只有一帧
+        feed.seconds(4.0, mouse(0))
+        feed.seconds(2.0)
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.UNCERTAIN, VANISHED_EARLY)])
+
+    def test_leaving_the_board_forgets_the_dragon(self) -> None:
+        feed = self.feed
+        feed.seconds(0.5, mouse(0), dragon())
+        feed.settled += self.tracker.leave(feed.t)
+        feed.frame(mouse(9), gap=0.4)  # 下一个房间：先显示的那只本来就在
+        feed.seconds(0.5, mouse(9))
+        feed.seconds(6.0, mouse(9), mouse(5))  # 新出来的：上一个房间的倒计时管不到它
+        feed.seconds(2.0, mouse(9))
+        self.assertEqual(self.outcomes(), [(0, MoleOutcome.UNCERTAIN, LEFT_BOARD), (5, MoleOutcome.UNCERTAIN, VANISHED_EARLY)])
 
     # -- 场景切换 -------------------------------------------------------------------------
 
@@ -1316,6 +1467,11 @@ class ConfigCase(unittest.TestCase):
         self.assertEqual([config.life_ms(name) for name in ("老鼠", "鼹鼠", "狼人", "新怪", "狮子", "小怪打掉")],
                          [5000, 10600, 0, 7000, 51400, 0])
         self.assertEqual(config_from_json(config.to_json()), config)
+
+    def test_the_dragon_countdown(self) -> None:
+        self.assertEqual(config_from_json({"dragon_stay_ms": 3000}).dragon_stay_ms, 3000)
+        self.assertEqual(config_from_json({"dragon_stay_ms": 10}).dragon_stay_ms, WhackConfig().dragon_stay_ms)
+        self.assertEqual(WhackConfig().role("龙"), ClassRole.SKIP)  # 横幅打不到
 
     def test_boss_places_of_the_holes(self) -> None:
         saved = DEFAULT_HOLES.to_json()

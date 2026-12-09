@@ -1,7 +1,8 @@
 import type { CSSProperties } from 'react'
 import { ChartColumn, Gift } from 'lucide-react'
 import {
-  HOLE_STATE_LABELS, RESULT_LABELS, forecastTitle, forecastText, reasonLabel, slotLabel, tapsText, type WhackForecast,
+  HOLE_STATE_LABELS, RESULT_LABELS, evidenceNote, forecastTitle, forecastText, reasonLabel, slotLabel, tapsText,
+  type WhackForecast,
   type WhackHoleState, type WhackRecent, type WhackRegion, type WhackSlot, type WhackStatus,
 } from '../../entities/whack'
 import { around, boardGeometry, type BoardGeometry } from './board'
@@ -203,7 +204,7 @@ function BossPlaces({ places, geometry, regions, forecasts }: {
 
 function resultNote(entry: WhackRecent): string {
   if (entry.result === 'uncertain') return reasonLabel(entry.reason)
-  return entry.effectClass ? `特效：${entry.effectClass}` : ''
+  return evidenceNote(entry.result, entry.effectClass)
 }
 
 /**
@@ -263,7 +264,8 @@ export function SlotsSection({ whack, forecasts, onStats }: {
               <p className="wk-hint">
                 {'大怪一只占三个洞，只站在这几个位置；共用洞的两个位置不会同时有大怪。大怪倒下离场才算打倒：'
                   + '「X打掉」出现在还站着的大怪身上只是疑似，先停手一会儿，它不见了才不再点；'
-                  + '之后等到「X奖励」算打掉，没等到或它的位置上出现别的动物算被抢。判为打倒后又站稳了的撤销、接着点，这一只记为不确定。'}
+                  + '之后等到「X奖励」算打掉，没等到或它的位置上出现别的动物算被抢（中间来了别的奖励页的，从奖励页结束算起）。'
+                  + '判为打倒后又站稳了的撤销、接着点，这一只记为不确定。'}
               </p>
             </details>
           </>

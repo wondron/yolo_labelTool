@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { LoaderCircle, X } from 'lucide-react'
 import {
-  KINDS, KIND_LABELS, RESULTS, RESULT_LABELS, getWhackEvents, reasonLabel, slotLabel, type WhackClassStats,
+  KINDS, KIND_LABELS, RESULTS, RESULT_LABELS, evidenceNote, getWhackEvents, reasonLabel, slotLabel, type WhackClassStats,
   type WhackEvent, type WhackKind, type WhackRegion, type WhackResult,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
@@ -14,7 +14,7 @@ const PAGE = 50
 
 function eventNote(event: WhackEvent): string {
   if (event.result === 'uncertain') return reasonLabel(event.reason)
-  return event.effectClass ? `特效：${event.effectClass}` : ''
+  return evidenceNote(event.result, event.effectClass)
 }
 
 function clockOf(text: string): string {

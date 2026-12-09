@@ -438,6 +438,8 @@ export type WhackConfigWire = {
   reward_wait_ms: number
   /** Gone no earlier than this before its lifetime is up, and no kill effect: timed out. */
   life_tolerance_ms: number
+  /** 「龙」（强敌来袭）出现后，场上的动物最多再停留这么久；本来剩得更少的照旧。 */
+  dragon_stay_ms: number
   min_vote_share: number
   max_frame_gap_ms: number
   stale_frame_ms: number

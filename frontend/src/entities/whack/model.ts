@@ -130,7 +130,7 @@ export const REASON_LABELS: Record<string, string> = {
   started_midway: '开始时（或动作换了场景回来时）已经在场',
   stopped: '停止时还在场',
   vanished_early: '没到出场时长就不见了，也没看到击杀特效',
-  hidden: '奖励挡住画面时不见了，分不清打掉还是超时',
+  hidden: '画面被挡住时不见了（或击杀特效可能被挡住），分不清打掉还是超时',
   reward_block: '大怪奖励出现时还在场（旧记录）',
   boss_unresolved: '大怪打倒后没等到奖励，也没有被抢的迹象',
   stood_up: '大怪判为打倒后又站了起来（误读，或同类大怪紧接着出现）',
@@ -140,6 +140,15 @@ export const REASON_LABELS: Record<string, string> = {
 export function reasonLabel(reason: string | null): string {
   if (!reason) return ''
   return REASON_LABELS[reason] ?? reason
+}
+
+/** 被抢却没有证据类别的：奖励页挡住棋盘时不见了，出场时长又没到（奖励页期间我们点不了，是别人打掉的）。 */
+export const STOLEN_UNSEEN = '奖励页期间不见了，没到出场时长'
+
+/** 结果凭的是什么：它的特效；没有特效的被抢是它在奖励页期间不见了。 */
+export function evidenceNote(result: WhackResult, effectClass: string | null): string {
+  if (effectClass) return `特效：${effectClass}`
+  return result === 'stolen' ? STOLEN_UNSEEN : ''
 }
 
 /** The holes of a boss place as the page numbers them (from 1): 「1·4·5」. */
@@ -674,6 +683,8 @@ export interface WhackConfig {
   rewardWaitMs: number
   /** Gone no earlier than this before its lifetime is up, and no kill effect: timed out. */
   lifeToleranceMs: number
+  /** 「龙」（强敌来袭）出现后，场上的动物最多再停留这么久；本来剩得更少的照旧。 */
+  dragonStayMs: number
   minVoteShare: number
   maxFrameGapMs: number
   staleFrameMs: number
@@ -749,6 +760,7 @@ export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>
   effectMargin: 'effect_margin',
   rewardWaitMs: 'reward_wait_ms',
   lifeToleranceMs: 'life_tolerance_ms',
+  dragonStayMs: 'dragon_stay_ms',
   minVoteShare: 'min_vote_share',
   maxFrameGapMs: 'max_frame_gap_ms',
   staleFrameMs: 'stale_frame_ms',

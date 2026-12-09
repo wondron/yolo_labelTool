@@ -30,6 +30,10 @@ STAKE_METHODS: tuple[StakeMethod, ...] = ("arrows", "panel")
 
 BOSSES = ("白熊", "龙龟", "狮子", "牛魔王", "火焰鸟", "腾蛇")
 
+# 「龙」是「强敌来袭」的横幅，打不到。它一出现，场上每只动物头上挂一个倒计时，最多 dragon_stay_ms
+# 之后离场（本来剩得更少的照旧）。跟踪器凭这个名字认出它，不管它的作用是什么
+DRAGON = "龙"
+
 # 大怪自己的类别以它命名：「狮子打掉」是狮子被打倒，「狮子奖励」是它的奖励，
 # 「白熊被抢」是白熊被别人打掉。跟踪器凭这些结尾找到某个类别所属的大怪。
 BOSS_SUFFIXES: dict[ClassRole, str] = {
@@ -42,7 +46,7 @@ BOSS_SUFFIXES: dict[ClassRole, str] = {
 DEFAULT_ROLES: dict[str, ClassRole] = {
     "小怪打掉": ClassRole.KILL_SELF,
     "小怪被抢": ClassRole.KILL_OTHER,
-    "龙": ClassRole.SKIP,  # 全屏的龙：从不标注，打不到
+    DRAGON: ClassRole.SKIP,  # 「强敌来袭」的横幅：打不到，见 dragon_stay_ms
     **{boss: ClassRole.BOSS for boss in BOSSES},
     **{boss + BOSS_SUFFIXES[ClassRole.BOSS_HIT]: ClassRole.BOSS_HIT for boss in BOSSES},
     **{boss + BOSS_SUFFIXES[ClassRole.BOSS_REWARD]: ClassRole.BOSS_REWARD for boss in BOSSES},
@@ -80,6 +84,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "effect_margin": (0.0, 2.0),
     "reward_wait_ms": (500, 30000),
     "life_tolerance_ms": (100, 10000),
+    "dragon_stay_ms": (1000, 60000),
     "min_vote_share": (0.0, 1.0),
     "max_frame_gap_ms": (50, 10000),
     "stale_frame_ms": (30, 5000),
@@ -130,6 +135,9 @@ class WhackConfig:
     # 除非它被打掉。消失时间不早于那之前 life_tolerance_ms 且没有击杀特效：超时。
     # 早得多就消失且没有特效：未被看到就被打掉，不计入
     life_tolerance_ms: int = 1000
+    # 「龙」（强敌来袭）出现后，场上的大怪小怪最多再停留这么久（游戏给每只挂上倒计时，到点离场）；
+    # 本来剩得更少的照旧。它们的出场时长到这里为止
+    dragon_stay_ms: int = 5000
     min_vote_share: float = 0.5  # 投票选出的类型必须至少占这么大比例的帧
     max_frame_gap_ms: int = 500  # 帧间隔大于这个值：中间发生了什么未知
     stale_frame_ms: int = 300  # 不对早于这个时间的帧点击

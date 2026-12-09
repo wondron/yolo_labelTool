@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackConfigWire, WhackStakeWire, WhackStatusWire } from '../../shared/api'
 import {
-  clampTunable, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, reasonLabel, resultOf,
+  clampTunable, evidenceNote, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, reasonLabel,
+  resultOf,
   slotLabel, statusTitle,
   toConfigPatch, toHolesBody, toWhackConfigState, toWhackEventDetail, toWhackHolesState, toWhackSessions,
   toWhackKeptClip, toWhackStats, toWhackStatus, toWhackTrend,
@@ -67,7 +68,7 @@ const CONFIG: WhackConfigWire = {
   confidence: 0.35, effect_confidence: 0.3, tap_interval_ms: 150, hole_interval_ms: 350, press_ms: 40,
   max_clicks_per_mole: 80, max_clicks_per_boss: 200, appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
   switch_ms: 800, cooldown_ms: 300, effect_wait_ms: 1500, effect_lead_ms: 600, effect_margin: 0.25,
-  reward_wait_ms: 3000, life_tolerance_ms: 1000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
+  reward_wait_ms: 3000, life_tolerance_ms: 1000, dragon_stay_ms: 5000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
   scene_change_ms: 400, keyframes: 'all', preview_fps: 12, clip_seconds: 10, clip_fps: 10,
   lowconf: true, lowconf_min: 0.15, lowconf_max: 0.5, lowconf_gap_s: 2, lowconf_max_frames: 500,
   stake_auto: false, stake_low: 100, stake_boss: 1000, stake_bankroll: 500, stake_method: 'arrows',
@@ -172,6 +173,14 @@ describe('whack status', () => {
     expect(reasonLabel('something_new')).toBe('something_new')
     expect(reasonLabel(null)).toBe('')
   })
+
+  it('says what a result went by: its effect, or for 被抢 without one that it went under a reward page', () => {
+    expect(evidenceNote('killed', '小怪打掉')).toBe('特效：小怪打掉')
+    expect(evidenceNote('stolen', '狮子打掉')).toBe('特效：狮子打掉')
+    expect(evidenceNote('stolen', null)).toBe('奖励页期间不见了，没到出场时长')
+    expect(evidenceNote('killed', null)).toBe('')
+    expect(evidenceNote('escaped', null)).toBe('')
+  })
 })
 
 describe('whack config', () => {
@@ -190,6 +199,7 @@ describe('whack config', () => {
     expect(state.config.classRoles['狮子奖励']).toBe('boss_reward')
     expect(state.config.rewardWaitMs).toBe(3000)
     expect(state.config.lifeToleranceMs).toBe(1000)
+    expect(state.config.dragonStayMs).toBe(5000)
     expect(state.config.classRoles['钥匙奖励']).toBe('bonus')
     expect(state.config.classLifeMs).toEqual({ 老鼠: 10600, 狮子: 51400, 狼人: 0 })
     expect(state.classes[1].role).toBe('kill_self')
@@ -224,8 +234,8 @@ describe('whack config', () => {
     expect(toConfigPatch({ lowconf: false, lowconfMin: 0.2, lowconfMaxFrames: 50 })).toEqual({
       lowconf: false, lowconf_min: 0.2, lowconf_max_frames: 50,
     })
-    expect(toConfigPatch({ lifeToleranceMs: 800, classLifeMs: { 老鼠: 11000 } })).toEqual({
-      life_tolerance_ms: 800, class_life_ms: { 老鼠: 11000 },
+    expect(toConfigPatch({ lifeToleranceMs: 800, dragonStayMs: 4000, classLifeMs: { 老鼠: 11000 } })).toEqual({
+      life_tolerance_ms: 800, dragon_stay_ms: 4000, class_life_ms: { 老鼠: 11000 },
     })
     expect(toConfigPatch({ stakeAuto: true, stakeBoss: 10000, stakeBankroll: 300, stakeMethod: 'panel' })).toEqual({
       stake_auto: true, stake_boss: 10000, stake_bankroll: 300, stake_method: 'panel',

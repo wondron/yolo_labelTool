@@ -67,6 +67,7 @@ class WhackConfigItem(BaseModel):
     effect_margin: float
     reward_wait_ms: int
     life_tolerance_ms: int = Field(description="出场时长的容差：比出场时长早不到这么多就不见了算超时")
+    dragon_stay_ms: int = Field(description="「龙」（强敌来袭）出现后，场上的动物最多再停留多久；本来剩得更少的照旧")
     min_vote_share: float
     max_frame_gap_ms: int
     stale_frame_ms: int
@@ -118,6 +119,7 @@ class WhackConfigPatch(BaseModel):
     effect_margin: _limited("effect_margin", float) = None
     reward_wait_ms: _limited("reward_wait_ms", int) = None
     life_tolerance_ms: _limited("life_tolerance_ms", int) = None
+    dragon_stay_ms: _limited("dragon_stay_ms", int) = None
     min_vote_share: _limited("min_vote_share", float) = None
     max_frame_gap_ms: _limited("max_frame_gap_ms", int) = None
     stale_frame_ms: _limited("stale_frame_ms", int) = None

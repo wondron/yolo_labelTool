@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import { Dialog } from '../../components/Dialog'
 import {
-  RESULT_LABELS, getWhackEvent, reasonLabel, slotLabel, stakeText, whackKeyframeUrl, type WhackEventDetail,
+  RESULT_LABELS, STOLEN_UNSEEN, getWhackEvent, reasonLabel, slotLabel, stakeText, whackKeyframeUrl,
+  type WhackEventDetail,
   type WhackRegion,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
@@ -58,7 +59,9 @@ export function EventDialog({ id, regions, onClose }: {
             <dl className="ws-facts">
               <div><dt>结果</dt><dd>{RESULT_LABELS[event.result]}{event.reason ? `：${reasonLabel(event.reason)}` : ''}</dd></div>
               <div><dt>点了</dt><dd>{event.clicks} 下</dd></div>
-              <div><dt>特效</dt><dd>{event.effectClass ?? '—'}</dd></div>
+              <div><dt>特效</dt><dd>
+                {event.effectClass ?? (event.result === 'stolen' ? `没有（${STOLEN_UNSEEN}）` : '—')}
+              </dd></div>
               <div><dt>类型投票</dt><dd>
                 {event.votes.map(vote => `${vote.name} ${vote.frames} 帧`).join(' · ') || '—'}
                 <small>（{event.className ?? '未知'} 占 {Math.round(event.voteShare * 100)}%，共 {event.frames} 帧）</small>
