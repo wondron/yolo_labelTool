@@ -1,4 +1,4 @@
-"""Boxes, frame states and classes: what the API answers and what ends up in the files."""
+"""框、帧状态和类别：API 返回什么，以及文件中最终是什么。"""
 
 import unittest
 
@@ -11,7 +11,7 @@ class AnnotationTest(AppCase):
     def setUp(self):
         super().setUp()
         self.add_classes("锅", "铲子")
-        self.key = self.import_video(frames=30, fps=10)["key"]  # frames 0, 10, 20
+        self.key = self.import_video(frames=30, fps=10)["key"]  # 帧 0, 10, 20
         self.label = self.save_dir / "labels" / self.key / f"{self.key}_000010.txt"
         self.skip = self.label.with_suffix(".skip")
         self.url = f"/api/videos/{self.key}/frames/10/annotation"
@@ -58,10 +58,10 @@ class AnnotationTest(AppCase):
 
     def test_a_save_never_overwrites_someone_elses(self):
         loaded = self.client.get(self.url).json()["version"]
-        self.assertEqual(self.put(loaded, boxes=[box()]).status_code, 200)  # another tab
+        self.assertEqual(self.put(loaded, boxes=[box()]).status_code, 200)  # 另一个标签页
         self.assertFails(self.put(loaded, boxes=[]), 409, "FRAME_CONFLICT")
         current = self.client.get(self.url).json()["version"]
-        self.label.write_text("1 0.5 0.5 0.1 0.1\n", "utf-8")  # another tool
+        self.label.write_text("1 0.5 0.5 0.1 0.1\n", "utf-8")  # 另一个工具
         self.assertFails(self.put(current, boxes=[]), 409, "FRAME_CONFLICT")
         self.assertEqual(self.label.read_text("utf-8"), "1 0.5 0.5 0.1 0.1\n")
 
@@ -76,7 +76,7 @@ class AnnotationTest(AppCase):
 
     def test_foreign_label_content_is_reported_not_lost(self):
         self.label.parent.mkdir(parents=True, exist_ok=True)
-        polygon = "0 0.1 0.1 0.2 0.1 0.2 0.2\n"  # a segmentation label
+        polygon = "0 0.1 0.1 0.2 0.1 0.2 0.2\n"  # 一个分割标注
         self.label.write_text(polygon, "utf-8")
         body = self.assertFails(self.client.get(self.url), 409, "LABEL_FILE_INVALID")
         self.assertIn("第 1 行", body["detail"])
@@ -106,11 +106,11 @@ class ClassesTest(AppCase):
         self.add_classes("person", " 锅 ", "cup")
         self.assertEqual((self.save_dir / "classes.txt").read_text("utf-8"), "person\n锅\ncup\n")
         self.assertFails(self.client.post("/api/classes", json={"name": "Person"}), 409, "CLASS_NAME_EXISTS")
-        renamed = self.client.patch("/api/classes/0", json={"name": "Person"})  # only the case changes
+        renamed = self.client.patch("/api/classes/0", json={"name": "Person"})  # 只改变了大小写
         self.assertEqual(renamed.json()["classes"][0], {"id": 0, "name": "Person"})
         self.assertFails(self.client.patch("/api/classes/1", json={"name": "CUP"}), 409, "CLASS_NAME_EXISTS")
         self.assertFails(self.client.patch("/api/classes/9", json={"name": "x"}), 404, "CLASS_NOT_FOUND")
-        self.assertFails(self.client.delete("/api/classes/0"), 409, "CLASS_IN_USE")  # would shift 锅 and cup
+        self.assertFails(self.client.delete("/api/classes/0"), 409, "CLASS_IN_USE")  # 会使 锅 和 cup 偏移
         self.assertEqual(self.client.delete("/api/classes/2").status_code, 200)
         self.assertEqual(self.names(), ["Person", "锅"])
         for name in ("", "  ", "a\nb", "a b", "x" * 65):
@@ -128,7 +128,7 @@ class ClassesTest(AppCase):
 
     def test_hand_edited_file(self):
         file = self.save_dir / "classes.txt"
-        file.write_bytes("﻿person\r\n锅\r\n\r\n".encode("utf-8"))  # Notepad: BOM, CRLF, blank end
+        file.write_bytes("﻿person\r\n锅\r\n\r\n".encode("utf-8"))  # 记事本：BOM、CRLF、末尾空行
         self.assertEqual(self.names(), ["person", "锅"])
         file.write_bytes("a\n\nb\n".encode())
         self.assertIn("第 2 行", self.assertFails(self.client.get("/api/classes"), 409, "CLASSES_FILE_INVALID")["detail"])

@@ -1,4 +1,4 @@
-"""Automatic flows: their JSON, and which flow is due frame by frame (pure logic)."""
+"""自动操作流程：它们的 JSON，以及逐帧判断哪个流程到期（纯逻辑）。"""
 
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ class JsonCase(unittest.TestCase):
     def test_what_cannot_be(self) -> None:
         bad = [
             minimal(id="有中文"), minimal(id=""), minimal(name="   "), minimal(steps=[]),
-            minimal(trigger={"kind": "seen", "classes": []}),  # seen what?
+            minimal(trigger={"kind": "seen", "classes": []}),  # 看到了什么？
             minimal(trigger={"kind": "sometimes", "classes": ["龙"]}),
             minimal(trigger={"kind": "seen", "classes": ["龙"], "confidence": 1.5}),
             minimal(steps=[{"kind": "jump"}]), minimal(steps=[{"kind": "tap", "x": 0.5}]),
@@ -75,7 +75,7 @@ class JsonCase(unittest.TestCase):
             with self.subTest(data=data), self.assertRaises(FlowError):
                 flow_from_json(data)
         with self.assertRaises(FlowError):
-            check_flows([flow_from_json(minimal()), flow_from_json(minimal(name="另一个"))])  # the same id
+            check_flows([flow_from_json(minimal()), flow_from_json(minimal(name="另一个"))])  # 同一个 id
 
     def test_absent_and_manual_need_no_classes(self) -> None:
         self.assertEqual(flow_from_json(minimal(trigger={"kind": "absent", "hold_ms": 30000})).trigger.classes, ())
@@ -85,7 +85,7 @@ class JsonCase(unittest.TestCase):
         with mock.patch("app.services.whack.flows.logger") as logger:
             flows = flows_from_json({"flows": [minimal(), {"id": "x"}, minimal(name="重复"), minimal(id="f2", name="二")]})
         self.assertEqual([(flow.id, flow.name) for flow in flows], [("f1", "流程"), ("f2", "二")])
-        self.assertEqual(logger.warning.call_count, 2)  # what was left out
+        self.assertEqual(logger.warning.call_count, 2)  # 被略过的内容
         self.assertEqual(flows_from_json(None), [])
         self.assertEqual(flows_from_json({"flows": "all"}), [])
 
@@ -94,7 +94,7 @@ def seen(name: str, confidence: float = 0.9, animal: bool = False) -> Sighting:
     return Sighting(name, confidence, animal)
 
 
-DT = 0.0625  # frames 1/16 s apart: the sums are exact
+DT = 0.0625  # 帧间隔 1/16 s：累加是精确的
 
 
 class WatcherCase(unittest.TestCase):
@@ -103,7 +103,7 @@ class WatcherCase(unittest.TestCase):
         self.frame = 0
 
     def run_frames(self, flows: list[Flow], count: int, *found: Sighting) -> list[tuple[int, str]]:
-        """count frames; in which frame (numbered from 1 on) which flow was due."""
+        """count 帧；在哪一帧（从 1 开始编号）哪个流程到期。"""
         due = []
         for _ in range(count):
             self.frame += 1
@@ -113,18 +113,18 @@ class WatcherCase(unittest.TestCase):
         return due
 
     def test_seen_long_enough(self) -> None:
-        self.assertEqual(self.run_frames([DRAGON], 16, seen("龙"))[0], (9, "dragon"))  # 0.5 s after frame 1
+        self.assertEqual(self.run_frames([DRAGON], 16, seen("龙"))[0], (9, "dragon"))  # 第 1 帧之后 0.5 s
 
     def test_a_short_gap_does_not_start_over(self) -> None:
         self.run_frames([DRAGON], 5, seen("龙"))
-        self.run_frames([DRAGON], 3)  # 0.25 s from the last frame it was seen in to the next one
+        self.run_frames([DRAGON], 3)  # 从它最后被看到的那一帧到下一帧 0.25 s
         self.assertLessEqual(4 * DT, GAP_S)
         self.assertEqual(self.run_frames([DRAGON], 2, seen("龙")), [(9, "dragon"), (10, "dragon")])
 
     def test_a_long_gap_does(self) -> None:
         self.run_frames([DRAGON], 5, seen("龙"))
         self.run_frames([DRAGON], 5)  # 0.375 s
-        self.assertEqual(self.run_frames([DRAGON], 8, seen("龙")), [])  # from frame 11 on
+        self.assertEqual(self.run_frames([DRAGON], 8, seen("龙")), [])  # 从第 11 帧起
         self.assertEqual(self.run_frames([DRAGON], 1, seen("龙")), [(19, "dragon")])
 
     def test_unsure_and_other_classes_do_not_count(self) -> None:
@@ -134,8 +134,8 @@ class WatcherCase(unittest.TestCase):
         idle = Flow(id="idle", name="没有动物", trigger=FlowTrigger(kind="absent", hold_ms=2000),
                     steps=(FlowStep(kind="back"),))
         self.assertEqual(self.run_frames([idle], 48, seen("老鼠", animal=True)), [])
-        self.assertEqual(self.run_frames([idle], 40, seen("小怪打掉"))[0], (81, "idle"))  # an effect is no animal
-        self.assertEqual(self.run_frames([idle], 1, seen("老鼠", 0.3, animal=True)), [(89, "idle")])  # unsure
+        self.assertEqual(self.run_frames([idle], 40, seen("小怪打掉"))[0], (81, "idle"))  # 特效不是动物
+        self.assertEqual(self.run_frames([idle], 1, seen("老鼠", 0.3, animal=True)), [(89, "idle")])  # 不确定
 
     def test_manual_and_disabled_flows_never_come_by_themselves(self) -> None:
         manual = Flow(id="m", name="手动", trigger=FlowTrigger(kind="manual"), steps=(FlowStep(kind="back"),))
@@ -154,7 +154,7 @@ class WatcherCase(unittest.TestCase):
         self.watcher.reset()
         self.assertEqual(self.run_frames([DRAGON], 40, seen("龙"))[0], (48, "dragon"))
         self.watcher.reset()
-        self.assertEqual(self.run_frames([DRAGON], 9, seen("龙"))[-1], (65, "dragon"))  # 0.5 s again from frame 57
+        self.assertEqual(self.run_frames([DRAGON], 9, seen("龙"))[-1], (65, "dragon"))  # 从第 57 帧起又是 0.5 s
 
 
 if __name__ == "__main__":

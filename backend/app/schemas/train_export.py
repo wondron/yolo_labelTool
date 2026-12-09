@@ -1,4 +1,4 @@
-"""/api/train-export: train YOLO26, export ONNX, apply default model."""
+"""/api/train-export：训练 YOLO26、导出 ONNX、应用默认模型。"""
 
 from typing import Annotated
 
@@ -59,7 +59,7 @@ class StartTrainRequest(BaseModel):
     )
     imgsz: int = Field(640, ge=1)
     batch: int | None = Field(None, ge=1, description="省略/null = 不传给脚本")
-    # Kept for old clients; server ignores and forces runs/train + exist_ok.
+    # 为旧客户端保留；服务器忽略它，并强制使用 runs/train + exist_ok。
     name: str = Field("train", min_length=1, max_length=200)
     project: str | None = Field(None, max_length=1000)
     exist_ok: bool = False

@@ -1,4 +1,4 @@
-"""/api/video-detect: test-video ONNX detect + overlay demo video."""
+"""/api/video-detect：测试视频 ONNX 检测 + 叠框演示视频。"""
 
 from typing import Annotated, Literal
 

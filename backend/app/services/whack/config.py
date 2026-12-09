@@ -1,7 +1,7 @@
-"""What can be tuned on the page, and where the holes are. Both are JSON files in the data directory.
+"""页面上可以调节的内容，以及洞在哪里。两者都是数据目录中的 JSON 文件。
 
-Durations are milliseconds here and on the wire; the tracker works in seconds of time.perf_counter().
-Stakes (倍率: what a tap costs) are the game's own coins.
+时长在这里和通信中都以毫秒计；跟踪器用 time.perf_counter() 的秒。
+倍率（倍率：一次点击的花费）是游戏自身的金币。
 """
 
 from __future__ import annotations
@@ -22,35 +22,35 @@ from app.services.whack.hud import DEFAULT_HUD, STAKES, Hud, hud_from_json
 logger = logging.getLogger("whack")
 
 KeyframeMode = Literal["all", "uncertain", "none"]
-# How the loop changes the stake: by the arrows beside the number (one stake a tap), or by the panel a tap on
-# the number opens (any stake in two taps)
+# 循环如何更改倍率：用数字旁边的箭头（一次点击一档），或用点击
+# 数字后打开的面板（两次点击可选任意倍率）
 StakeMethod = Literal["arrows", "panel"]
 STAKE_METHODS: tuple[StakeMethod, ...] = ("arrows", "panel")
 
 BOSSES = ("白熊", "龙龟", "狮子", "牛魔王", "火焰鸟", "腾蛇")
 
-# A boss's own classes are named after it: 「狮子打掉」 is the lion knocked down, 「狮子奖励」 its reward,
-# 「白熊被抢」 the white bear killed by somebody else. The tracker finds a class's boss by these endings.
+# 大怪自己的类别以它命名：「狮子打掉」是狮子被打倒，「狮子奖励」是它的奖励，
+# 「白熊被抢」是白熊被别人打掉。跟踪器凭这些结尾找到某个类别所属的大怪。
 BOSS_SUFFIXES: dict[ClassRole, str] = {
     ClassRole.BOSS_HIT: "打掉",
     ClassRole.BOSS_REWARD: "奖励",
     ClassRole.BOSS_STOLEN: "被抢",
 }
 
-# What each class does, by name: names survive retraining, ids may not. Unlisted classes are moles.
+# 每个类别的作用，按名字：名字在重新训练后仍然有效，id 则未必。未列出的类别是地鼠。
 DEFAULT_ROLES: dict[str, ClassRole] = {
     "小怪打掉": ClassRole.KILL_SELF,
     "小怪被抢": ClassRole.KILL_OTHER,
-    "龙": ClassRole.SKIP,  # the full-screen dragon: never labelled, cannot be hit
+    "龙": ClassRole.SKIP,  # 全屏的龙：从不标注，打不到
     **{boss: ClassRole.BOSS for boss in BOSSES},
     **{boss + BOSS_SUFFIXES[ClassRole.BOSS_HIT]: ClassRole.BOSS_HIT for boss in BOSSES},
     **{boss + BOSS_SUFFIXES[ClassRole.BOSS_REWARD]: ClassRole.BOSS_REWARD for boss in BOSSES},
-    "白熊被抢": ClassRole.BOSS_STOLEN,  # only the white bear shows who stole it
-    "钥匙奖励": ClassRole.BONUS,  # comes at random: no taps until it is gone
+    "白熊被抢": ClassRole.BOSS_STOLEN,  # 只有白熊会显示是谁抢走的
+    "钥匙奖励": ClassRole.BONUS,  # 随机出现：在它消失之前不点击
 }
 
-# How long an animal of each type stays up when nobody knocks it out, first seen → gone, by name. Measured on
-# the recorded games: the escapes of a type all last this long, give or take 0.3 s. 0 or unlisted: not known.
+# 没人打掉时，每个类型的动物在场上停留多久，首次出现 → 消失，按名字。根据
+# 录制的游戏测量：同一类型的逃脱都持续这么久，上下浮动 0.3 s。0 或未列出：未知。
 DEFAULT_LIFETIMES_MS: dict[str, int] = {
     "老鼠": 10600, "鼹鼠": 10600, "小狗": 15600, "野猪": 15600, "猫头鹰": 18600, "狼人": 18600,
     "白头鹰": 20600, "牛战士": 25600,
@@ -58,7 +58,7 @@ DEFAULT_LIFETIMES_MS: dict[str, int] = {
 }
 MAX_LIFETIME_MS = 600_000
 
-# (lowest, highest) of every number; the API and the JSON file are checked against the same table
+# 每个数字的 (最低, 最高)；API 和 JSON 文件都对照同一张表检查
 LIMITS: dict[str, tuple[float, float]] = {
     "confidence": (0.01, 0.99),
     "effect_confidence": (0.01, 0.99),
@@ -97,63 +97,63 @@ LIMITS: dict[str, tuple[float, float]] = {
 
 @dataclass(frozen=True, slots=True)
 class WhackConfig:
-    # Detections below these are dropped: moles and bosses / the small kill-effect texts
+    # 低于这些值的检测会被丢弃：地鼠和大怪 / 小的击杀特效文字
     confidence: float = 0.35
     effect_confidence: float = 0.30
-    # Between any two taps, and between two taps on the same hole (the game needs time to register a hit)
+    # 任意两次点击之间，以及同一洞上两次点击之间（游戏需要时间来登记一次击中）
     tap_interval_ms: int = 150
     hole_interval_ms: int = 350
-    press_ms: int = 40  # finger down → up
-    # Safety: something that never dies is not an animal. A small mole gets this many taps at most, a boss
-    # its own number (it takes many more: at four taps a second, 200 is its whole time up)
+    press_ms: int = 40  # 手指按下 → 抬起
+    # 安全：永远不死的东西不是动物。小怪最多得到这么多次点击，大怪
+    # 有自己的数量（它需要多得多：每秒四次点击时，200 就是它在场上的全部时间）
     max_clicks_per_mole: int = 80
     max_clicks_per_boss: int = 200
-    # Debounce: a mole counts once seen in this many consecutive frames spanning this long; gone likewise
+    # 去抖：地鼠在这么多连续帧中被看到且跨越这么长时间才算出现；消失同理
     appear_frames: int = 2
     appear_ms: int = 120
     vanish_frames: int = 3
     vanish_ms: int = 250
-    # Another animal in the same hole without a gap: that long, and the old one was steady before
+    # 同一洞中没有间隔地出现另一只动物：持续这么久，并且旧的之前是稳定的
     switch_frames: int = 6
     switch_ms: int = 800
-    cooldown_ms: int = 300  # after an outcome, the hole ignores what it shows for this long
-    # Kill evidence of a small mole: its effect inside its last box (widened by effect_margin of its size),
-    # first seen between effect_lead_ms before the mole was last seen and effect_wait_ms after it vanished
+    cooldown_ms: int = 300  # 得出结果之后，洞在这么长时间内忽略它显示的内容
+    # 小怪的击杀证据：它的特效在它最后一个框内（框按其大小的 effect_margin 放大），
+    # 首次出现在地鼠最后被看到之前 effect_lead_ms 到它消失之后 effect_wait_ms 之间
     effect_wait_ms: int = 1500
     effect_lead_ms: int = 600
     effect_margin: float = 0.25
-    # A boss knocked down whose reward has not come this long after the last sign of it (itself, or its
-    # 「X打掉」 floating away) was stolen; one gone without being knocked down timed out after as long
+    # 被打倒的大怪，若在关于它的最后一个迹象（它自己，或它飘走的
+    # 「X打掉」）之后这么久奖励还没来，就算被抢；没有被打倒就消失的，过同样久算超时
     reward_wait_ms: int = 3000
-    # Every animal stays up the same time as the others of its type (class_life_ms, by name; 0: not known)
-    # unless it is knocked out. Gone no earlier than life_tolerance_ms before that and no kill effect: timed
-    # out. Gone well before without one: knocked out unseen, not counted
+    # 每只动物在场上停留的时间与同类型的其他动物相同（class_life_ms，按名字；0：未知）
+    # 除非它被打掉。消失时间不早于那之前 life_tolerance_ms 且没有击杀特效：超时。
+    # 早得多就消失且没有特效：未被看到就被打掉，不计入
     life_tolerance_ms: int = 1000
-    min_vote_share: float = 0.5  # the voted type must have at least this share of the frames
-    max_frame_gap_ms: int = 500  # frames further apart than this: what happened in between is unknown
-    stale_frame_ms: int = 300  # no taps on a frame older than this
-    # This many holes emptying within scene_change_ms of each other is a scene change, not escapes
+    min_vote_share: float = 0.5  # 投票选出的类型必须至少占这么大比例的帧
+    max_frame_gap_ms: int = 500  # 帧间隔大于这个值：中间发生了什么未知
+    stale_frame_ms: int = 300  # 不对早于这个时间的帧点击
+    # 这么多个洞在彼此 scene_change_ms 之内变空，是场景切换，不是逃脱
     scene_change_holes: int = 4
     scene_change_ms: int = 400
     keyframes: KeyframeMode = "all"
     preview_fps: int = 12
-    # 保留数据: while a device is connected the last clip_seconds of the screen, clip_fps frames a second, stay
-    # in memory; 「保留数据」 turns them into a video of the save directory, to be annotated
+    # 保留数据：设备连接期间，屏幕最近 clip_seconds 秒的画面，每秒 clip_fps 帧，保留在
+    # 内存中；「保留数据」把它们变成保存位置中的一个视频，以便标注
     clip_seconds: int = 10
     clip_fps: int = 10
-    # 低置信度截图: while tapping, a frame with a box the model was unsure of (confidence lowconf_min to below
-    # lowconf_max) goes into the save directory, to be annotated and trained on: one video per session, at most
-    # one frame every lowconf_gap_s seconds and lowconf_max_frames of a session (app.services.whack.lowconf)
+    # 低置信度截图：点击期间，带有模型不确定的框（置信度从 lowconf_min 到低于
+    # lowconf_max）的帧进入保存位置，以便标注和训练：每个场次一个视频，最多
+    # 每 lowconf_gap_s 秒一帧，一个场次 lowconf_max_frames 帧（app.services.whack.lowconf）
     lowconf: bool = True
     lowconf_min: float = 0.15
     lowconf_max: float = 0.50
     lowconf_gap_s: int = 2
     lowconf_max_frames: int = 500
-    # 自动倍率 (app.services.whack.hud): the loop sets what a tap costs by itself, from what the game's own
-    # controls show. Alone at the table with a boss to hit it plays at stake_boss, as far as the balance
-    # allows: the balance must be at least stake_bankroll times the stake. Otherwise at stake_low: always
-    # while another player is at the table, or while that cannot be told. At more than stake_low only bosses
-    # are tapped; while the stake cannot be read, nothing is. stake_method: how the stake is changed
+    # 自动倍率 (app.services.whack.hud)：循环根据游戏自身
+    # 控件显示的内容。独自在桌上且有大怪可打时，以 stake_boss 进行，只要余额
+    # 允许：余额必须至少是倍率的 stake_bankroll 倍。否则以 stake_low 进行：只要
+    # 桌上有其他玩家，或无法判断时，总是如此。高于 stake_low 时只点击
+    # 大怪；倍率无法读取时，什么都不点。stake_method：如何更改倍率
     stake_auto: bool = False
     stake_low: int = STAKES[0]
     stake_boss: int = STAKES[1]
@@ -166,7 +166,7 @@ class WhackConfig:
         return self.class_roles.get(name or "", ClassRole.MOLE)
 
     def life_ms(self, name: str | None) -> int:
-        """How long an animal of this type stays up; 0: not known."""
+        """这个类型的动物在场上停留多久；0：未知。"""
         return self.class_life_ms.get(name or "", 0)
 
     def to_json(self) -> dict[str, Any]:
@@ -182,14 +182,14 @@ def _number_ok(name: str, value: Any) -> bool:
 
 
 def lowconf_problem(config: WhackConfig) -> str | None:
-    """Why the band of 低置信度截图 is no band; None when it is one."""
+    """低置信度截图 的区间为何不是一个区间；是的时候为 None。"""
     if config.lowconf_min >= config.lowconf_max:
         return "低置信度截图：置信度的下限要小于上限"
     return None
 
 
 def stake_problem(config: WhackConfig) -> str | None:
-    """Why the stakes of 自动倍率 do not go together; None when they do."""
+    """自动倍率 的各个倍率为何不能搭配；可以的时候为 None。"""
     if config.stake_low not in STAKES or config.stake_boss not in STAKES:
         return "自动倍率：倍率只能是 " + "、".join(f"{stake:,}" for stake in STAKES)
     if config.stake_boss < config.stake_low:
@@ -198,18 +198,18 @@ def stake_problem(config: WhackConfig) -> str | None:
 
 
 def config_problem(config: WhackConfig) -> str | None:
-    """Why these tunables cannot be saved together; None when they can."""
+    """这些可调参数为何不能一起保存；可以时为 None。"""
     return lowconf_problem(config) or stake_problem(config)
 
 
 def with_default_roles(roles: dict[str, ClassRole]) -> dict[str, ClassRole]:
-    """The roles given, and the default role of every class they do not name (a class the model gained
-    after the roles were saved)."""
+    """给出的作用，以及它们没有列出的每个类别的默认作用（在作用保存之后模型
+    新增的类别）。"""
     return {**DEFAULT_ROLES, **roles}
 
 
 def with_default_lifetimes(lifetimes: dict[str, int]) -> dict[str, int]:
-    """The lifetimes given (0 among them: not known), and the default one of every type they do not name."""
+    """给出的存活时长（其中 0：未知），以及它们没有列出的每个类型的默认存活时长。"""
     return {**DEFAULT_LIFETIMES_MS, **lifetimes}
 
 
@@ -219,7 +219,7 @@ def lifetime_ok(value: Any) -> bool:
 
 
 def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
-    """A config from a parsed JSON object; values that are missing or out of range keep base's."""
+    """从解析后的 JSON 对象得到的配置；缺失或超出范围的值保留 base 的。"""
     base = base or WhackConfig()
     if not isinstance(data, dict):
         return base
@@ -269,10 +269,10 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
         else:
             logger.warning("ignoring %s=%r in the whack config", item.name, value)
     config = replace(base, **changes)
-    if lowconf_problem(config) is not None:  # each in range, but not a band together
+    if lowconf_problem(config) is not None:  # 各自在范围内，但合起来不是一个区间
         logger.warning("ignoring the band %s–%s of 低置信度截图", config.lowconf_min, config.lowconf_max)
         config = replace(config, lowconf_min=base.lowconf_min, lowconf_max=base.lowconf_max)
-    if stake_problem(config) is not None:  # each a stake, but the boss one below the usual one
+    if stake_problem(config) is not None:  # 各自是一个倍率，但大怪的那个低于通常的那个
         logger.warning("ignoring the stakes %s and %s of 自动倍率", config.stake_low, config.stake_boss)
         config = replace(config, stake_low=base.stake_low, stake_boss=base.stake_boss)
     return config
@@ -280,7 +280,7 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
 
 @dataclass(frozen=True, slots=True)
 class Hole:
-    """Where the bottom middle of a mole standing in this hole is, as fractions of the frame."""
+    """站在这个洞里的地鼠的底部中央在哪里，以帧的比例表示。"""
 
     x: float
     y: float
@@ -288,21 +288,21 @@ class Hole:
 
 BossRegions = tuple[tuple[int, ...], ...]
 
-# Where a boss can stand on the 3-4-3 board, as the holes it covers (from 0; holes 1·4·5, 2·5·6 and 3·6·7
-# on the page): left, middle, right. The middle one shares a hole with each side, so a boss there stands
-# alone; one on the left and one on the right can stand at the same time.
+# 大怪在 3-4-3 棋盘上可以站的位置，以它覆盖的洞表示（从 0 开始；页面上的洞 1·4·5、2·5·6 和 3·6·7
+# ）：左、中、右。中间的与两侧各共享一个洞，因此那里的大怪
+# 只能单独站；左边一个和右边一个可以同时站。
 DEFAULT_BOSS_REGIONS: BossRegions = ((0, 3, 4), (1, 4, 5), (2, 5, 6))
 MAX_BOSS_REGIONS = 8
 
 
 def default_boss_regions(holes: int) -> BossRegions:
-    """The boss regions of a board of this many holes: the 3-4-3 ones for ten holes, else none (every boss
-    then goes to one boss slot)."""
+    """有这么多个洞的棋盘的大怪区域：十个洞时为 3-4-3 的那些，否则没有（那时每只大怪
+    都归到一个大怪槽位）。"""
     return DEFAULT_BOSS_REGIONS if holes == len(DEFAULT_HOLE_POINTS) else ()
 
 
 def boss_regions_problem(regions: Any, holes: int) -> str | None:
-    """Why these boss regions do not fit a board of this many holes; None when they do."""
+    """这些大怪区域为何不适合有这么多个洞的棋盘；适合时为 None。"""
     if not isinstance(regions, (list, tuple)) or len(regions) > MAX_BOSS_REGIONS:
         return f"大怪位置最多 {MAX_BOSS_REGIONS} 个"
     for region in regions:
@@ -317,11 +317,11 @@ def boss_regions_problem(regions: Any, holes: int) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class Holes:
-    frame_width: int  # the frame they were calibrated on; another shape of screen needs a new calibration
+    frame_width: int  # 校准时所用的帧；另一种形状的屏幕需要重新校准
     frame_height: int
-    radius: float  # in frame heights: a mole belongs to the nearest hole within this distance
+    radius: float  # 以帧高为单位：地鼠属于这个距离内最近的洞
     points: tuple[Hole, ...]
-    boss_regions: BossRegions = ()  # the holes each place a boss can stand in covers
+    boss_regions: BossRegions = ()  # 大怪可以站的每个位置所覆盖的洞
 
     def aspect_matches(self, width: int, height: int, tolerance: float = 0.03) -> bool:
         if width <= 0 or height <= 0:
@@ -348,7 +348,7 @@ def holes_from_json(data: Any) -> Holes | None:
     if not all(0 <= p.x <= 1 and 0 <= p.y <= 1 for p in points):
         return None
     regions = data.get("boss_regions") if isinstance(data, dict) else None
-    if regions is None:  # written before there were boss regions
+    if regions is None:  # 在有大怪区域之前写出的
         return replace(holes, boss_regions=default_boss_regions(len(points)))
     problem = boss_regions_problem(regions, len(points))
     if problem is not None:
@@ -357,7 +357,7 @@ def holes_from_json(data: Any) -> Holes | None:
     return replace(holes, boss_regions=tuple(tuple(region) for region in regions))
 
 
-# The game as recorded in the training videos (2340 × 1080 phone, 3-4-3 holes); calibrate for other screens
+# 训练视频中录制的游戏（2340 × 1080 手机，3-4-3 洞）；其他屏幕需要校准
 DEFAULT_HOLE_POINTS = (
     Hole(0.3203, 0.3699), Hole(0.5023, 0.3666), Hole(0.6859, 0.3666),
     Hole(0.2445, 0.5574), Hole(0.4141, 0.5557), Hole(0.5914, 0.5557), Hole(0.7617, 0.5557),
@@ -368,9 +368,9 @@ DEFAULT_HOLES = Holes(frame_width=1280, frame_height=592, radius=0.09, points=DE
 
 
 class ConfigFiles:
-    """config.json, holes.json and flows.json in the data directory; written whole, then renamed (never
-    half-written). hud.json, when somebody put one there, says where the game's controls are on a screen of
-    another shape (see app.services.whack.hud); it is only read."""
+    """数据目录中的 config.json、holes.json 和 flows.json；整体写入，然后重命名（绝不会
+    写一半）。hud.json，如果有人放了一个在那里，说明在另一种形状的屏幕上游戏的控件在哪里
+    （见 app.services.whack.hud）；它只被读取。"""
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory

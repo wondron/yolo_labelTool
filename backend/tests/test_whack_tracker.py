@@ -1,4 +1,4 @@
-"""The hole state machines, the tap scheduler and hole calibration: pure logic, fed frame by frame."""
+"""洞的状态机、点击调度器和洞校准：纯逻辑，逐帧喂入。"""
 
 from __future__ import annotations
 
@@ -64,11 +64,11 @@ from tests.whack_support import (
 )
 
 WIDTH, HEIGHT = 1280, 592
-LEFT, MIDDLE, RIGHT = region_slot(0), region_slot(1), region_slot(2)  # holes 1·4·5, 2·5·6, 3·6·7
+LEFT, MIDDLE, RIGHT = region_slot(0), region_slot(1), region_slot(2)  # 洞 1·4·5, 2·5·6, 3·6·7
 
 
 class Feed:
-    """Frames at a steady rate, the settled moles collected."""
+    """以稳定速率的帧，收集已判定的地鼠。"""
 
     def __init__(self, tracker: Tracker, fps: float = 30.0) -> None:
         self.tracker = tracker
@@ -94,7 +94,7 @@ class Feed:
         self.assertTrue(self.tracker.add_click(target.uid, click))
         return click
 
-    def assertTrue(self, value) -> None:  # noqa: N802 - unittest style
+    def assertTrue(self, value) -> None:  # noqa: N802 - unittest 风格
         assert value
 
     def state(self, slot: int) -> HoleState:
@@ -114,12 +114,12 @@ def boss(place: int, class_id: int = LION, confidence: float = 0.9):
 
 
 def hit(place: int, class_id: int = LION_HIT):
-    """A boss knocked down: its 「X打掉」 where it stood."""
+    """被打倒的大怪：它的「X打掉」在它所站的位置。"""
     return detection(class_id, BOSS_BOXES[place], 0.8)
 
 
 def soul(x: float, class_id: int = LION_HIT):
-    """The small 「X打掉」 floating away afterwards."""
+    """之后飘走的那个小的「X打掉」。"""
     return detection(class_id, (x, 0.30, x + 0.05, 0.36), 0.8)
 
 
@@ -128,19 +128,19 @@ def reward(class_id: int = LION_REWARD):
 
 
 def key():
-    """The key: a bonus that comes at random, big in the middle like a reward."""
+    """钥匙：随机出现的奖励道具，像奖励一样大且在中间。"""
     return detection(KEY, REWARD_BOX, 0.8)
 
 
 class TrackerCase(unittest.TestCase):
     def setUp(self) -> None:
-        # No lifetimes: gone without a kill effect is escaped, whenever it goes (LifetimeCase has them)
+        # 没有存活时长：没有击杀特效就消失算逃脱，无论何时消失（LifetimeCase 有存活时长）
         self.config = WhackConfig(class_life_ms={})
         self.tracker = Tracker(self.config, DEFAULT_HOLES, NAMES)
         self.feed = Feed(self.tracker)
 
     def kill(self, hole: int, taps: int, *, effect_after: float = 0.4, effect: int = KNOCKED) -> None:
-        """A mole in hole seen 10 frames, tapped, gone, and its effect after effect_after seconds."""
+        """洞里的地鼠被看到 10 帧、被点击、消失，以及在 effect_after 秒后出现它的特效。"""
         feed = self.feed
         feed.frames(10, mouse(hole))
         for _ in range(taps):
@@ -150,7 +150,7 @@ class TrackerCase(unittest.TestCase):
         feed.seconds(0.3, money(hole, effect))
         feed.seconds(1.0)
 
-    # -- appearing and vanishing --------------------------------------------------------------
+    # -- 出现与消失 --------------------------------------------------------------
 
     def test_a_flicker_is_not_a_mole(self) -> None:
         self.feed.frames(2, mouse(0))
@@ -160,7 +160,7 @@ class TrackerCase(unittest.TestCase):
 
     def test_appear_needs_time_as_well_as_frames(self) -> None:
         feed = Feed(self.tracker, fps=120.0)
-        feed.frames(10, mouse(0))  # 10 frames in 83 ms < 120 ms
+        feed.frames(10, mouse(0))  # 83 ms 内 10 帧 < 120 ms
         self.assertEqual(feed.state(0), HoleState.EMPTY)
         feed.frames(6, mouse(0))
         self.assertEqual(feed.state(0), HoleState.CONFIRMED)
@@ -191,12 +191,12 @@ class TrackerCase(unittest.TestCase):
     def test_cooldown_ignores_what_shows_right_after(self) -> None:
         feed = self.feed
         feed.frames(10, mouse(0))
-        feed.seconds(0.3)  # vanished
+        feed.seconds(0.3)  # 已消失
         feed.frames(1, mouse(0))
         self.assertIn(feed.state(0), (HoleState.COOLDOWN, HoleState.ENDED))
         self.assertIsNone(next(v for v in self.tracker.view(feed.t) if v.slot == 0).mole_uid)
 
-    # -- outcomes -----------------------------------------------------------------------------
+    # -- 结果 -----------------------------------------------------------------------------
 
     def test_killed_with_its_taps_and_type(self) -> None:
         self.tracker.begin_session(7)
@@ -226,7 +226,7 @@ class TrackerCase(unittest.TestCase):
         feed.frames(10, mouse(5))
         feed.tap(5)
         feed.seconds(1.0)
-        self.assertEqual(feed.settled, [])  # still waiting for an effect
+        self.assertEqual(feed.settled, [])  # 仍在等待特效
         feed.seconds(1.0)
         [mole] = feed.settled
         self.assertEqual(mole.outcome, MoleOutcome.ESCAPED)
@@ -237,7 +237,7 @@ class TrackerCase(unittest.TestCase):
         self.tracker.begin_session(1)
         feed.frames(10, mouse(1))
         feed.tap(1)
-        feed.frames(4, mouse(1), money(1))  # the effect while the mole is still seen
+        feed.frames(4, mouse(1), money(1))  # 地鼠仍被看到时的特效
         feed.seconds(1.0, money(1))
         feed.seconds(1.0)
         [mole] = feed.settled
@@ -250,7 +250,7 @@ class TrackerCase(unittest.TestCase):
         feed.tap(0)
         feed.seconds(0.4)
         feed.seconds(0.3, money(9))
-        feed.seconds(3.5)  # long enough for the stray effect to be given up
+        feed.seconds(3.5)  # 足够长，让游离的特效被放弃
         [mole] = feed.settled
         self.assertEqual(mole.outcome, MoleOutcome.ESCAPED)
         self.assertEqual(self.tracker.orphan_effects, 1)
@@ -261,7 +261,7 @@ class TrackerCase(unittest.TestCase):
         feed.frames(10, mouse(0))
         feed.tap(0)
         feed.seconds(0.3)
-        feed.seconds(1.6)  # past effect_wait
+        feed.seconds(1.6)  # 超过 effect_wait
         feed.seconds(0.3, money(0))
         feed.seconds(1.0)
         self.assertEqual([m.outcome for m in feed.settled], [MoleOutcome.ESCAPED])
@@ -276,7 +276,7 @@ class TrackerCase(unittest.TestCase):
         self.kill(0, 0)
         self.assertEqual(self.feed.settled, [])
 
-    # -- the type ------------------------------------------------------------------------------
+    # -- 类型 ------------------------------------------------------------------------------
 
     def test_the_type_is_the_class_seen_most(self) -> None:
         feed = self.feed
@@ -296,7 +296,7 @@ class TrackerCase(unittest.TestCase):
     def test_no_clear_type_is_uncertain(self) -> None:
         feed = self.feed
         self.tracker.begin_session(1)
-        for _ in range(4):  # three classes in turn: none above half
+        for _ in range(4):  # 三个类别轮流：没有一个超过一半
             feed.frame(mouse(0, MOUSE))
             feed.frame(mouse(0, MOLE))
             feed.frame(mouse(0, DOG))
@@ -313,7 +313,7 @@ class TrackerCase(unittest.TestCase):
         feed.frames(20, mouse(6, MOUSE))
         first = feed.tap(6)
         feed.frames(3, mouse(6, MOUSE))
-        feed.seconds(1.0, mouse(6, DOG))  # the hole changed animals, no gap
+        feed.seconds(1.0, mouse(6, DOG))  # 洞换了动物，没有间隔
         second = feed.tap(6)
         feed.frames(3, mouse(6, DOG))
         feed.seconds(2.0)
@@ -326,7 +326,7 @@ class TrackerCase(unittest.TestCase):
     def test_a_steady_different_class_from_the_start_is_one_mole(self) -> None:
         feed = self.feed
         self.tracker.begin_session(1)
-        feed.frames(4, mouse(6, MOUSE))  # not steady yet
+        feed.frames(4, mouse(6, MOUSE))  # 还不稳定
         feed.seconds(1.0, mouse(6, DOG))
         feed.tap(6)
         feed.seconds(0.4)
@@ -335,7 +335,7 @@ class TrackerCase(unittest.TestCase):
         [mole] = feed.settled
         self.assertEqual((mole.class_name, mole.outcome), ("小狗", MoleOutcome.KILLED))
 
-    # -- what makes it uncertain ---------------------------------------------------------------
+    # -- 使它不确定的原因 ---------------------------------------------------------------
 
     def test_a_frame_gap_makes_it_uncertain(self) -> None:
         feed = self.feed
@@ -383,7 +383,7 @@ class TrackerCase(unittest.TestCase):
         feed.tap(0)
         feed.tap(1)
         feed.seconds(0.4)
-        feed.seconds(0.3, detection(KNOCKED, (0.46, 0.33, 0.50, 0.38), 0.8))  # right between them
+        feed.seconds(0.3, detection(KNOCKED, (0.46, 0.33, 0.50, 0.38), 0.8))  # 正好在它们中间
         feed.seconds(2.0)
         self.assertEqual({(m.outcome, m.reason) for m in feed.settled}, {(MoleOutcome.UNCERTAIN, CONTESTED_EFFECT)})
 
@@ -422,7 +422,7 @@ class TrackerCase(unittest.TestCase):
         self.assertEqual((mole.outcome, mole.reason), (MoleOutcome.UNCERTAIN, STOPPED))
         self.assertEqual(self.tracker.targets(), [])
         feed.seconds(2.0)
-        self.assertEqual(feed.settled, [])  # never recorded twice
+        self.assertEqual(feed.settled, [])  # 从不记录两次
 
     def test_vanished_before_the_end_still_gets_its_outcome(self) -> None:
         feed = self.feed
@@ -442,11 +442,11 @@ class TrackerCase(unittest.TestCase):
         feed.frames(10, mouse(0), mouse(1))
         feed.tap(0)
         feed.tap(1)
-        feed.frames(10, mouse(1))  # 0 vanished, 1 still there
+        feed.frames(10, mouse(1))  # 0 已消失，1 仍在场
         settled = self.tracker.flush(feed.t)
         self.assertEqual(sorted((m.slot, m.reason) for m in settled), [(0, STOPPED), (1, STOPPED)])
 
-    # -- slots ---------------------------------------------------------------------------------
+    # -- 槽位 ---------------------------------------------------------------------------------
 
     def test_bosses_go_to_their_place(self) -> None:
         self.tracker.begin_session(1)
@@ -459,7 +459,7 @@ class TrackerCase(unittest.TestCase):
     def test_the_middle_place_holds_one_boss_alone(self) -> None:
         self.tracker.begin_session(1)
         self.feed.frames(10, boss(LEFT))
-        self.feed.frames(10, boss(LEFT), boss(MIDDLE, BEAR))  # two cannot stand there: the left one seen twice
+        self.feed.frames(10, boss(LEFT), boss(MIDDLE, BEAR))  # 那里不能站两只：左边那只被看到两次
         self.assertEqual([t.slot for t in self.tracker.targets()], [LEFT])
 
     def test_without_boss_places_every_boss_goes_to_one_slot(self) -> None:
@@ -471,7 +471,7 @@ class TrackerCase(unittest.TestCase):
     def test_moles_under_a_boss_are_not_followed(self) -> None:
         self.tracker.begin_session(1)
         self.feed.frames(10, boss(LEFT))
-        self.feed.frames(10, boss(LEFT), mouse(4), mouse(9))  # hole 5 is under the left boss
+        self.feed.frames(10, boss(LEFT), mouse(4), mouse(9))  # 洞 5 在左边大怪下面
         self.assertEqual({t.slot for t in self.tracker.targets()}, {LEFT, 9})
 
     def test_a_mole_far_from_every_hole_is_not_followed(self) -> None:
@@ -520,7 +520,7 @@ class TrackerCase(unittest.TestCase):
         self.assertEqual((mole.outcome, mole.reason, len(mole.clicks)), (MoleOutcome.ESCAPED, None, 2))
 
     def test_killed_at_the_tap_limit_is_uncertain(self) -> None:
-        """Knocked out once the taps had stopped: how many it takes is not known."""
+        """点击停止之后才被打掉：它需要多少次未知。"""
         self.tracker.configure(dataclasses.replace(self.config, max_clicks_per_mole=2))
         self.tracker.begin_session(1)
         self.kill(0, taps=2)
@@ -544,7 +544,7 @@ class TrackerCase(unittest.TestCase):
         self.assertEqual((second.session_id, second.reason, len(second.clicks)), (2, STARTED_MIDWAY, 1))
 
     def test_back_after_its_session_ended_was_still_there(self) -> None:
-        """Not seen for a moment when the session ended (it waited for its outcome), then standing on."""
+        """场次结束时有一会儿没被看到（它在等待结果），然后继续站着。"""
         feed = self.feed
         self.tracker.begin_session(1)
         feed.frames(10, boss(LEFT))
@@ -558,12 +558,12 @@ class TrackerCase(unittest.TestCase):
                          (1, MoleOutcome.UNCERTAIN, STOPPED, 1))
         feed.seconds(1.0, boss(LEFT))
         feed.seconds(4.0)
-        self.assertEqual(feed.settled, [settled])  # never recorded twice
+        self.assertEqual(feed.settled, [settled])  # 从不记录两次
 
 
 class BossCase(TrackerCase):
     def knock_down(self, place: int, *, kind: int = LION, taps: int = 3, hit_class: int = LION_HIT) -> None:
-        """A boss seen, tapped, then its 「X打掉」 where it stood for half a second (it is gone meanwhile)."""
+        """看到一只大怪，点击它，然后它的「X打掉」在它所站的位置持续半秒（期间它已经消失）。"""
         feed = self.feed
         self.tracker.begin_session(1)
         feed.frames(10, boss(place, kind))
@@ -576,13 +576,13 @@ class BossCase(TrackerCase):
         feed = self.feed
         self.knock_down(LEFT)
         self.assertEqual(feed.state(LEFT), HoleState.BEATEN)
-        self.assertEqual(self.tracker.targets(), [])  # never tapped again
-        for step in range(36):  # the small one floating away
+        self.assertEqual(self.tracker.targets(), [])  # 从不再次点击
+        for step in range(36):  # 飘走的小的那个
             feed.frame(soul(0.30 + 0.01 * step))
-        feed.frames(3, boss(LEFT))  # the boss shows again for a moment
-        feed.seconds(0.9)  # and nothing
+        feed.frames(3, boss(LEFT))  # 大怪再出现一会儿
+        feed.seconds(0.9)  # 并且什么都没有
         self.assertEqual(feed.settled, [])
-        feed.seconds(1.0, reward())  # in the middle, though the boss stood on the left
+        feed.seconds(1.0, reward())  # 在中间，尽管大怪站在左边
         [settled] = feed.settled
         self.assertEqual((settled.outcome, settled.effect_role, settled.effect_class, settled.slot, len(settled.clicks)),
                          (MoleOutcome.KILLED, ClassRole.KILL_SELF, "狮子奖励", LEFT, 3))
@@ -592,7 +592,7 @@ class BossCase(TrackerCase):
         feed = self.feed
         self.knock_down(RIGHT)
         feed.seconds(2.5)
-        self.assertEqual(feed.settled, [])  # the reward may still come
+        self.assertEqual(feed.settled, [])  # 奖励可能还会来
         feed.seconds(1.0)
         [settled] = feed.settled
         self.assertEqual((settled.outcome, settled.effect_role, settled.effect_class),
@@ -601,14 +601,14 @@ class BossCase(TrackerCase):
     def test_knocked_down_then_another_animal_in_its_place_was_stolen(self) -> None:
         feed = self.feed
         self.knock_down(LEFT)
-        feed.frames(10, mouse(3))  # hole 4 is one of the left place's
+        feed.frames(10, mouse(3))  # 洞 4 是左边位置的一个
         [settled] = [s for s in feed.settled if s.slot == LEFT]
         self.assertEqual((settled.outcome, settled.effect_role), (MoleOutcome.KILLED, ClassRole.KILL_OTHER))
 
     def test_another_animal_beside_its_place_says_nothing(self) -> None:
         feed = self.feed
         self.knock_down(LEFT)
-        feed.frames(10, mouse(6), boss(RIGHT, BEAR))  # the right place shares no hole with the left one
+        feed.frames(10, mouse(6), boss(RIGHT, BEAR))  # 右边位置与左边位置不共享洞
         feed.frame()
         feed.seconds(1.0, reward())
         [settled] = [s for s in feed.settled if s.slot == LEFT]
@@ -622,7 +622,7 @@ class BossCase(TrackerCase):
         feed.frames(3, boss(MIDDLE))
         feed.seconds(0.5)
         self.assertEqual(feed.state(MIDDLE), HoleState.ENDED)
-        feed.frames(10, mouse(5))  # hole 6 is one of the middle place's
+        feed.frames(10, mouse(5))  # 洞 6 是中间位置的一个
         [settled] = [s for s in feed.settled if s.slot == MIDDLE]
         self.assertEqual((settled.outcome, settled.effect_role), (MoleOutcome.ESCAPED, None))
 
@@ -643,7 +643,7 @@ class BossCase(TrackerCase):
         feed.frames(10, boss(RIGHT))
         first = feed.tap(RIGHT)
         feed.frames(3, boss(RIGHT))
-        feed.seconds(0.4)  # not seen for a moment
+        feed.seconds(0.4)  # 有一会儿没被看到
         feed.frames(5, boss(RIGHT))
         second = feed.tap(RIGHT)
         self.assertEqual(self.tracker.pending, 0)
@@ -656,7 +656,7 @@ class BossCase(TrackerCase):
     def test_the_white_bear_is_stolen_by_its_own_class(self) -> None:
         feed = self.feed
         self.knock_down(MIDDLE, kind=BEAR, taps=1, hit_class=BEAR_HIT)
-        feed.frames(4, boss(MIDDLE, BEAR))  # shows again for a moment
+        feed.frames(4, boss(MIDDLE, BEAR))  # 再出现一会儿
         self.assertEqual(feed.state(MIDDLE), HoleState.BEATEN)
         self.assertEqual(self.tracker.targets(), [])
         feed.seconds(0.3, hit(MIDDLE, BEAR_HIT))
@@ -675,7 +675,7 @@ class BossCase(TrackerCase):
     def test_the_white_bear_with_neither_is_uncertain(self) -> None:
         feed = self.feed
         self.knock_down(LEFT, kind=BEAR, hit_class=BEAR_HIT)
-        feed.frames(10, mouse(3))  # another animal in its place does not say it was stolen
+        feed.frames(10, mouse(3))  # 它的位置上出现另一只动物不能说明它被抢了
         self.assertEqual([s for s in feed.settled if s.slot == LEFT], [])
         feed.seconds(3.5)
         [settled] = [s for s in feed.settled if s.slot == LEFT]
@@ -692,12 +692,12 @@ class BossCase(TrackerCase):
         feed.frames(3, reward(), mouse(9))
         self.assertTrue(self.tracker.reward_showing)
         self.assertEqual(self.tracker.targets(), [])
-        feed.seconds(1.0, reward())  # the mole is not seen under the reward
+        feed.seconds(1.0, reward())  # 奖励下看不到地鼠
         feed.seconds(2.0)
         self.assertFalse(self.tracker.reward_showing)
         by_slot = {s.slot: s for s in feed.settled}
         self.assertEqual((by_slot[LEFT].outcome, by_slot[LEFT].effect_role), (MoleOutcome.KILLED, ClassRole.KILL_SELF))
-        # gone under it: how is not known (and its type has no lifetime here to tell a time-out)
+        # 在它下面消失：怎样消失的未知（而且这里它的类型没有存活时长来判断是否超时）
         self.assertEqual((by_slot[9].outcome, by_slot[9].reason), (MoleOutcome.UNCERTAIN, HIDDEN))
         feed.frames(10, mouse(8))
         self.assertEqual([t.slot for t in self.tracker.targets()], [8])
@@ -705,13 +705,13 @@ class BossCase(TrackerCase):
     def test_the_small_one_floating_over_another_boss_does_not_knock_it_down(self) -> None:
         feed = self.feed
         self.tracker.begin_session(1)
-        feed.frames(10, boss(LEFT), boss(RIGHT))  # two lions
+        feed.frames(10, boss(LEFT), boss(RIGHT))  # 两只狮子
         feed.tap(LEFT)
         feed.tap(RIGHT)
         feed.frames(3, boss(LEFT), boss(RIGHT))
         feed.seconds(0.5, hit(LEFT), boss(RIGHT))
         feed.frame(boss(RIGHT))
-        feed.seconds(1.0, boss(RIGHT), soul(0.66))  # over the right lion
+        feed.seconds(1.0, boss(RIGHT), soul(0.66))  # 在右边的狮子上方
         self.assertEqual(feed.state(RIGHT), HoleState.HITTING)
         self.assertEqual([t.slot for t in self.tracker.targets()], [RIGHT])
         feed.seconds(1.0, boss(RIGHT), reward())
@@ -742,7 +742,7 @@ class BossCase(TrackerCase):
         feed.seconds(0.5, hit(LEFT), hit(RIGHT, BEAR_HIT))
         feed.seconds(0.5, reward())
         feed.seconds(0.8)
-        feed.seconds(0.5, reward())  # the lion's reward again, not the bear's
+        feed.seconds(0.5, reward())  # 又是狮子的奖励，不是熊的
         feed.seconds(1.0, reward(BEAR_REWARD))
         self.assertEqual({(s.slot, s.outcome, s.effect_class) for s in feed.settled},
                          {(LEFT, MoleOutcome.KILLED, "狮子奖励"), (RIGHT, MoleOutcome.KILLED, "白熊奖励")})
@@ -753,7 +753,7 @@ class BossCase(TrackerCase):
         feed.frames(10, boss(LEFT))
         feed.tap(LEFT)
         feed.frames(3, boss(LEFT))
-        feed.frames(2, hit(LEFT))  # knocked down, not gone yet
+        feed.frames(2, hit(LEFT))  # 被打倒，还没消失
         self.assertEqual(self.tracker.end_session(feed.t), [])
         feed.seconds(0.5, hit(LEFT))
         feed.seconds(1.0, reward())
@@ -761,8 +761,8 @@ class BossCase(TrackerCase):
         self.assertEqual((settled.outcome, settled.session_id), (MoleOutcome.KILLED, 1))
 
     def test_a_boss_read_twice_is_not_knocked_down(self) -> None:
-        """The model reads the standing lion as 狮子 and, surer even, as 狮子打掉 on the same box: it is the lion
-        standing, tapped on until it is knocked down indeed (狮子打掉 alone where it stood)."""
+        """模型把站着的狮子读成 狮子，并且在同一个框上更确定地读成 狮子打掉：它是站着的
+        狮子，继续被点击，直到它确实被打倒（它所站的位置只剩 狮子打掉）。"""
         feed = self.feed
         self.tracker.begin_session(1)
         twice = (boss(LEFT), detection(LION_HIT, BOSS_BOXES[LEFT], 0.95))
@@ -786,13 +786,13 @@ class BossCase(TrackerCase):
         feed.frames(10, boss(LEFT))
         feed.tap(LEFT)
         feed.frames(3, boss(LEFT))
-        feed.seconds(0.5, hit(LEFT), boss(LEFT, confidence=0.32))  # below the confidence it is followed at
+        feed.seconds(0.5, hit(LEFT), boss(LEFT, confidence=0.32))  # 低于它被跟踪的置信度
         self.assertEqual(feed.state(LEFT), HoleState.BEATEN)
         self.assertEqual(self.tracker.targets(), [])
 
     def test_a_knock_down_read_on_a_boss_that_stands_on_knocks_nothing_down(self) -> None:
-        """The model reads the standing lion as 狮子打掉 for two frames: it is left alone for a moment (it may
-        be going down), then tapped on, and knocked down when it goes with its 狮子打掉 there indeed."""
+        """模型连续两帧把站着的狮子读成 狮子打掉：它暂时不被理会（它可能
+        正在倒下），然后继续被点击，当它消失时它的 狮子打掉 确实在那里，就算被打倒。"""
         feed = self.feed
         self.tracker.begin_session(1)
         feed.frames(10, boss(LEFT))
@@ -814,10 +814,10 @@ class BossCase(TrackerCase):
                          (MoleOutcome.KILLED, ClassRole.KILL_SELF, 2, None))
 
     def test_a_knock_down_read_on_a_boss_coming_up_knocks_nothing_down(self) -> None:
-        """A lion coming up is read as 狮子打掉 in its first frames: it is tapped, not given up."""
+        """正在出现的狮子在它的最初几帧被读成 狮子打掉：它会被点击，不会被放弃。"""
         feed = self.feed
         self.tracker.begin_session(1)
-        feed.frames(4, boss(LEFT), detection(LION_HIT, (0.26, 0.32, 0.42, 0.58), 0.8))  # not on the same box
+        feed.frames(4, boss(LEFT), detection(LION_HIT, (0.26, 0.32, 0.42, 0.58), 0.8))  # 不在同一个框上
         feed.seconds(1.0, boss(LEFT))
         self.assertEqual(feed.state(LEFT), HoleState.CONFIRMED)
         self.assertEqual([t.slot for t in self.tracker.targets()], [LEFT])
@@ -827,7 +827,7 @@ class BossCase(TrackerCase):
         self.tracker.begin_session(1)
         feed.frames(10, boss(LEFT))
         feed.tap(LEFT)
-        for _ in range(15):  # 狮子 and 狮子打掉 in turn, a second long
+        for _ in range(15):  # 狮子 和 狮子打掉 轮流出现，各持续一秒
             feed.frame(hit(LEFT))
             feed.frame(boss(LEFT))
         self.assertEqual(self.tracker.targets(), [])
@@ -838,13 +838,13 @@ class BossCase(TrackerCase):
         self.assertEqual([t.slot for t in self.tracker.targets()], [LEFT])
 
     def test_knocked_down_but_standing_again_was_not_knocked_down(self) -> None:
-        """The lion was not seen for half a second, its 狮子打掉 read where it stands; then it stands there as
-        before (or the next lion came up there). After two seconds it is tapped again; it is not counted."""
+        """狮子有半秒没被看到，在它所站的位置读到了它的 狮子打掉；然后它像之前一样
+        站在那里（或者下一只狮子出现在那里）。两秒之后它再次被点击；它不计入。"""
         feed = self.feed
         self.knock_down(LEFT)
         self.assertEqual(feed.state(LEFT), HoleState.BEATEN)
         feed.seconds(1.0, boss(LEFT))
-        self.assertEqual(feed.state(LEFT), HoleState.BEATEN)  # one knocked down may show again for a moment
+        self.assertEqual(feed.state(LEFT), HoleState.BEATEN)  # 被打倒的可能再出现一会儿
         self.assertEqual(self.tracker.targets(), [])
         feed.seconds(1.2, boss(LEFT))
         self.assertEqual(feed.state(LEFT), HoleState.HITTING)
@@ -857,7 +857,7 @@ class BossCase(TrackerCase):
 
     def test_a_knock_down_of_another_type_where_it_just_stood_knocks_it_down(self) -> None:
         feed = self.feed
-        self.knock_down(LEFT, hit_class=BEAR_HIT)  # the sign's type misread
+        self.knock_down(LEFT, hit_class=BEAR_HIT)  # 迹象的类型被误读
         self.assertEqual(feed.state(LEFT), HoleState.BEATEN)
         feed.seconds(3.5)
         [settled] = feed.settled
@@ -865,8 +865,8 @@ class BossCase(TrackerCase):
                          (MoleOutcome.KILLED, ClassRole.KILL_OTHER, "白熊打掉"))
 
     def test_the_next_boss_coming_up_does_not_knock_down_the_one_gone(self) -> None:
-        """A lion went; most of a second later a bear comes up in its place, read as 白熊打掉 at first. That
-        says nothing about the lion."""
+        """一只狮子消失了；不到一秒之后一只熊出现在它的位置上，起初被读成 白熊打掉。这
+        说明不了关于狮子的任何事情。"""
         feed = self.feed
         self.tracker.begin_session(1)
         feed.frames(10, boss(LEFT))
@@ -878,7 +878,7 @@ class BossCase(TrackerCase):
         feed.seconds(0.5, boss(LEFT, BEAR))
         [settled] = feed.settled
         self.assertEqual((settled.class_name, settled.outcome, settled.effect_role), ("狮子", MoleOutcome.ESCAPED, None))
-        self.assertEqual([t.slot for t in self.tracker.targets()], [LEFT])  # the bear
+        self.assertEqual([t.slot for t in self.tracker.targets()], [LEFT])  # 熊
 
     def test_its_own_knock_down_soon_after_it_went_knocks_it_down(self) -> None:
         feed = self.feed
@@ -886,7 +886,7 @@ class BossCase(TrackerCase):
         feed.frames(10, boss(LEFT))
         feed.tap(LEFT)
         feed.frames(3, boss(LEFT))
-        feed.seconds(0.8)  # nothing read while it goes down
+        feed.seconds(0.8)  # 它倒下时什么都没读到
         feed.seconds(0.3, hit(LEFT))
         self.assertEqual(feed.state(LEFT), HoleState.BEATEN)
         feed.seconds(1.0, reward())
@@ -894,7 +894,7 @@ class BossCase(TrackerCase):
         self.assertEqual((settled.outcome, settled.effect_role), (MoleOutcome.KILLED, ClassRole.KILL_SELF))
 
     def test_the_reward_goes_to_the_one_going_down(self) -> None:
-        """Two lions; the reward shows before the one going down is gone for good."""
+        """两只狮子；正在倒下的那只彻底消失之前，奖励就出现了。"""
         feed = self.feed
         self.tracker.begin_session(1)
         feed.frames(10, boss(LEFT), boss(RIGHT))
@@ -902,7 +902,7 @@ class BossCase(TrackerCase):
         feed.tap(RIGHT)
         feed.frames(3, boss(LEFT), boss(RIGHT))
         feed.frames(3, hit(LEFT), boss(RIGHT))
-        self.assertEqual(feed.state(LEFT), HoleState.HITTING)  # not gone yet
+        self.assertEqual(feed.state(LEFT), HoleState.HITTING)  # 还没消失
         feed.seconds(1.0, reward())
         feed.seconds(0.5, boss(RIGHT))
         [settled] = feed.settled
@@ -916,8 +916,8 @@ class BossCase(TrackerCase):
         feed.frames(10, boss(LEFT))
         feed.tap(LEFT)
         feed.frames(3, boss(LEFT))
-        feed.frames(2, hit(LEFT))  # misread
-        self.assertEqual(self.tracker.end_session(feed.t), [])  # it may get its reward yet
+        feed.frames(2, hit(LEFT))  # 误读
+        self.assertEqual(self.tracker.end_session(feed.t), [])  # 它可能还会得到它的奖励
         feed.seconds(1.9, boss(LEFT))
         self.assertEqual(feed.settled, [])
         feed.seconds(0.3, boss(LEFT))
@@ -929,8 +929,8 @@ class BossCase(TrackerCase):
 
     def test_only_a_bosss_own_knock_down_on_its_box_is_dropped(self) -> None:
         lion, bear = boss(LEFT), boss(RIGHT, BEAR)
-        nearly = detection(LION_HIT, (0.23, 0.24, 0.45, 0.59), 0.6)  # the lion's box, a little off
-        kept = [lion, bear, hit(RIGHT), hit(LEFT, BEAR_HIT), soul(0.30)]  # another boss's, or not on its box
+        nearly = detection(LION_HIT, (0.23, 0.24, 0.45, 0.59), 0.6)  # 狮子的框，稍微偏一点
+        kept = [lion, bear, hit(RIGHT), hit(LEFT, BEAR_HIT), soul(0.30)]  # 另一只大怪的，或不在它的框上
         self.assertEqual(self.tracker.dedupe([hit(LEFT), lion, nearly, bear, hit(RIGHT), hit(LEFT, BEAR_HIT),
                                               soul(0.30), hit(RIGHT, BEAR_HIT)]), kept)
         unsure = [boss(LEFT, confidence=0.32), hit(LEFT)]
@@ -938,8 +938,8 @@ class BossCase(TrackerCase):
 
 
 class LifetimeCase(unittest.TestCase):
-    """Every animal of a type stays up the same time unless it is knocked out: the default lifetimes,
-    10.6 s for 老鼠 and 51.4 s for 狮子, 1 s tolerance."""
+    """同一类型的每只动物在场上停留的时间相同，除非它被打掉：默认存活时长，
+    老鼠 为 10.6 s，狮子 为 51.4 s，容差 1 s。"""
 
     def setUp(self) -> None:
         self.config = WhackConfig()
@@ -951,13 +951,13 @@ class LifetimeCase(unittest.TestCase):
         return [(m.slot, m.outcome, m.reason) for m in sorted(self.feed.settled, key=lambda m: (m.t_appear, m.slot))]
 
     def kill_after(self, hole: int, *others) -> None:
-        """The mole in hole gone and its kill effect after; the others stay meanwhile."""
+        """洞里的地鼠消失，之后出现它的击杀特效；期间其他的留着。"""
         feed = self.feed
         feed.seconds(0.4, *others)
         feed.seconds(0.3, money(hole), *others)
         feed.seconds(1.0, *others)
 
-    # -- timing out ----------------------------------------------------------------------------
+    # -- 超时 ----------------------------------------------------------------------------
 
     def test_gone_when_its_time_is_up_timed_out(self) -> None:
         feed = self.feed
@@ -969,8 +969,8 @@ class LifetimeCase(unittest.TestCase):
 
     def test_gone_well_before_its_time_without_a_kill_effect_is_not_counted(self) -> None:
         feed = self.feed
-        feed.seconds(9.1, mouse(0), mouse(9))  # 1.5 s short of its time
-        feed.seconds(0.7, mouse(9))  # 0.8 s short: within the tolerance
+        feed.seconds(9.1, mouse(0), mouse(9))  # 比它的时间少 1.5 s
+        feed.seconds(0.7, mouse(9))  # 少 0.8 s：在容差之内
         feed.seconds(2.0)
         self.assertEqual(self.outcomes(), [(0, MoleOutcome.UNCERTAIN, VANISHED_EARLY), (9, MoleOutcome.ESCAPED, None)])
 
@@ -997,7 +997,7 @@ class LifetimeCase(unittest.TestCase):
         self.assertEqual(self.outcomes(), [(RIGHT, MoleOutcome.ESCAPED, None)])
 
     def test_a_boss_whose_time_is_up_is_not_knocked_down_by_its_going(self) -> None:
-        """The lion stood its whole 51.4 s; its going back is read as 狮子打掉. It timed out: nobody robbed it."""
+        """狮子站满了它的整个 51.4 s；它回去时被读成 狮子打掉。它超时了：没有人抢它。"""
         feed = self.feed
         feed.frames(10, boss(RIGHT))
         feed.tap(RIGHT)
@@ -1044,7 +1044,7 @@ class LifetimeCase(unittest.TestCase):
         feed.seconds(3.5)
         self.assertEqual(self.outcomes(), [(RIGHT, MoleOutcome.UNCERTAIN, VANISHED_EARLY)])
 
-    # -- covered by a reward ---------------------------------------------------------------------
+    # -- 被奖励遮住 ---------------------------------------------------------------------
 
     def test_still_there_after_a_reward_is_the_same_animal(self) -> None:
         feed = self.feed
@@ -1052,7 +1052,7 @@ class LifetimeCase(unittest.TestCase):
         first = feed.tap(0)
         feed.frames(10, mouse(0))
         [before] = self.tracker.targets()
-        feed.seconds(1.5, reward())  # not seen under it
+        feed.seconds(1.5, reward())  # 在它下面没被看到
         self.assertEqual((self.tracker.targets(), feed.state(0), self.tracker.pending), ([], HoleState.HITTING, 0))
         feed.frames(12, mouse(0))
         self.assertEqual([target.uid for target in self.tracker.targets()], [before.uid])
@@ -1064,7 +1064,7 @@ class LifetimeCase(unittest.TestCase):
 
     def test_gone_under_a_reward_when_its_time_was_up_timed_out(self) -> None:
         feed = self.feed
-        feed.seconds(10.0, mouse(0))  # its 10.6 s are up under the reward
+        feed.seconds(10.0, mouse(0))  # 它的 10.6 s 在奖励下用完了
         feed.seconds(1.5, reward())
         feed.seconds(2.0)
         self.assertEqual(self.outcomes(), [(0, MoleOutcome.ESCAPED, None)])
@@ -1082,25 +1082,25 @@ class LifetimeCase(unittest.TestCase):
         feed.tap(0)
         feed.frames(10, mouse(0))
         feed.seconds(1.0, reward())
-        feed.seconds(0.3, reward(), money(0))  # its kill effect shows beside the reward
+        feed.seconds(0.3, reward(), money(0))  # 它的击杀特效在奖励旁边显示
         feed.seconds(2.0)
         self.assertEqual(self.outcomes(), [(0, MoleOutcome.KILLED, None)])
 
     def test_first_seen_after_a_reward_it_may_be_older_than_it_looks(self) -> None:
         feed = self.feed
         feed.frames(5)
-        feed.seconds(2.0, reward())  # it came up under the reward
-        feed.seconds(8.8, mouse(1))  # 10.8 s since the reward came
+        feed.seconds(2.0, reward())  # 它在奖励下出现
+        feed.seconds(8.8, mouse(1))  # 自奖励出现以来 10.8 s
         feed.seconds(1.0)
-        feed.seconds(8.8, mouse(2))  # seen coming up: 8.8 s is well short of its time
+        feed.seconds(8.8, mouse(2))  # 被看到正在出现：8.8 s 远少于它的时间
         feed.seconds(2.0)
         self.assertEqual(self.outcomes(), [(1, MoleOutcome.ESCAPED, None), (2, MoleOutcome.UNCERTAIN, VANISHED_EARLY)])
 
     def test_past_its_time_after_a_reward_it_is_another_one(self) -> None:
         feed = self.feed
         feed.seconds(10.0, mouse(0))
-        feed.seconds(2.0, reward())  # its time is up under it, tolerance and all
-        feed.seconds(2.0, mouse(0))  # another one of its type
+        feed.seconds(2.0, reward())  # 它的时间在它下面用完了，连容差一起
+        feed.seconds(2.0, mouse(0))  # 它这个类型的另一只
         feed.seconds(2.0)
         first, second = sorted(feed.settled, key=lambda m: m.t_appear)
         self.assertNotEqual(first.uid, second.uid)
@@ -1119,7 +1119,7 @@ class LifetimeCase(unittest.TestCase):
         feed = self.feed
         feed.frames(10, mouse(0))
         feed.tap(0)
-        feed.frame(mouse(0))  # the reward is on the screen already: the frame showing it comes next
+        feed.frame(mouse(0))  # 奖励已经在屏幕上：显示它的帧接下来才到
         feed.seconds(1.0, reward())
         feed.frames(12, mouse(0))
         feed.tap(0)
@@ -1138,9 +1138,9 @@ class LifetimeCase(unittest.TestCase):
         self.assertFalse(self.tracker.reward_showing)
         self.assertEqual(([t.slot for t in self.tracker.targets()], self.tracker.pending), ([0], 0))
         feed.seconds(2.0, mouse(0))
-        self.assertEqual(self.tracker.orphan_effects, 0)  # a bonus is nobody's: not one missed
+        self.assertEqual(self.tracker.orphan_effects, 0)  # 奖励道具不属于任何人：不算漏掉一个
 
-    # -- scene changes -------------------------------------------------------------------------
+    # -- 场景切换 -------------------------------------------------------------------------
 
     def test_back_after_a_scene_change_is_the_same_animal(self) -> None:
         feed = self.feed
@@ -1149,7 +1149,7 @@ class LifetimeCase(unittest.TestCase):
         first = feed.tap(0)
         feed.frames(10, *(mouse(h) for h in holes))
         before = {target.slot: target.uid for target in self.tracker.targets()}
-        feed.seconds(1.0)  # the screen showed something else
+        feed.seconds(1.0)  # 屏幕显示了别的东西
         feed.frames(10, *(mouse(h) for h in holes))
         self.assertEqual(({target.slot: target.uid for target in self.tracker.targets()}, self.tracker.pending),
                          (before, 0))
@@ -1163,15 +1163,15 @@ class LifetimeCase(unittest.TestCase):
         holes = [0, 2, 4, 6, 8]
         self.feed.frames(10, *(mouse(h) for h in holes))
         self.feed.seconds(3.0)
-        self.assertEqual(self.feed.settled, [])  # they may still come back
+        self.assertEqual(self.feed.settled, [])  # 它们可能还会回来
         self.feed.seconds(9.0)
         self.assertEqual(len(self.feed.settled), 5)
         self.assertEqual({(m.outcome, m.reason) for m in self.feed.settled}, {(MoleOutcome.UNCERTAIN, SCENE_CHANGE)})
 
 
 class FlowCase(unittest.TestCase):
-    """A flow that switches rooms leaves the board (leave); one that does something else on the screen covers
-    it a while (hold, release). The default lifetimes."""
+    """切换房间的流程离开棋盘（leave）；在屏幕上做别的事的流程遮住
+    它一会儿（hold, release）。默认存活时长。"""
 
     def setUp(self) -> None:
         self.tracker = Tracker(WhackConfig(), DEFAULT_HOLES, NAMES)
@@ -1196,8 +1196,8 @@ class FlowCase(unittest.TestCase):
         feed.tap(0)
         feed.tap(3)
         feed.frames(3, mouse(0), mouse(2), mouse(3))
-        feed.seconds(0.3, mouse(0), mouse(2))  # 3 is gone
-        feed.frames(3, mouse(0), mouse(2), money(3))  # and knocked out: its outcome is due a moment later
+        feed.seconds(0.3, mouse(0), mouse(2))  # 3 已消失
+        feed.frames(3, mouse(0), mouse(2), money(3))  # 并且被打掉了：它的结果稍后片刻到期
         self.assertEqual((feed.settled, self.tracker.pending), ([], 1))
         feed.settled += self.tracker.leave(feed.t)
         self.assertEqual(self.outcomes(), [(0, MoleOutcome.UNCERTAIN, LEFT_BOARD), (2, MoleOutcome.UNCERTAIN, LEFT_BOARD),
@@ -1209,14 +1209,14 @@ class FlowCase(unittest.TestCase):
         feed = self.feed
         feed.frames(10, mouse(0))
         feed.settled += self.tracker.leave(feed.t)
-        feed.frame(mouse(5), gap=1.0)  # the flow switched rooms meanwhile, the tracker saw nothing
+        feed.frame(mouse(5), gap=1.0)  # 期间流程切换了房间，跟踪器什么都没看到
         feed.frames(9, mouse(5))
         feed.tap(5)
         feed.frames(3, mouse(5))
         feed.seconds(0.4)
         feed.seconds(0.3, money(5))
         feed.seconds(1.0)
-        self.kill(6)  # seen coming up on the new board
+        self.kill(6)  # 在新棋盘上被看到正在出现
         self.assertEqual(self.outcomes(), [(0, MoleOutcome.UNCERTAIN, LEFT_BOARD),
                                            (5, MoleOutcome.UNCERTAIN, STARTED_MIDWAY), (6, MoleOutcome.KILLED, None)])
 
@@ -1228,13 +1228,13 @@ class FlowCase(unittest.TestCase):
         feed.frames(3, *(mouse(h) for h in holes))
         [before] = [target.uid for target in self.tracker.targets() if target.slot == 0]
         self.tracker.hold(feed.t)
-        feed.seconds(1.5)  # a window over the board: nothing seen
+        feed.seconds(1.5)  # 棋盘上的一个窗口：什么都看不到
         self.tracker.release(feed.t)
-        self.assertEqual(self.tracker.pending, 0)  # not taken for gone
-        feed.seconds(2.0, mouse(0))  # the others went meanwhile
+        self.assertEqual(self.tracker.pending, 0)  # 不被视为消失
+        feed.seconds(2.0, mouse(0))  # 期间其他的消失了
         self.assertEqual([target.uid for target in self.tracker.targets() if target.slot == 0], [before])
         feed.seconds(2.0, mouse(0))
-        # gone while covered, well before their time: maybe knocked out by somebody, unseen. Not a scene change
+        # 被遮住时消失，远早于它们的时间：也许被某人打掉了，没被看到。不是场景切换
         self.assertEqual(self.outcomes(), [(h, MoleOutcome.UNCERTAIN, HIDDEN) for h in holes[1:]])
 
 
@@ -1259,9 +1259,9 @@ class SchedulerCase(unittest.TestCase):
     def test_intervals(self) -> None:
         first = self.scheduler.pick(self.targets(0, 1), 0.0, self.config)
         self.scheduler.record(first, 0.0)
-        self.assertIsNone(self.scheduler.pick(self.targets(0, 1), 0.05, self.config))  # any two taps
+        self.assertIsNone(self.scheduler.pick(self.targets(0, 1), 0.05, self.config))  # 任意两次点击
         self.assertEqual(self.scheduler.pick(self.targets(0, 1), 0.1, self.config).slot, 1)
-        self.assertIsNone(self.scheduler.pick(self.targets(0), 0.2, self.config))  # the same hole
+        self.assertIsNone(self.scheduler.pick(self.targets(0), 0.2, self.config))  # 同一个洞
         self.assertEqual(self.scheduler.pick(self.targets(0), 0.3, self.config).slot, 0)
 
     def test_a_new_mole_goes_first(self) -> None:
@@ -1277,9 +1277,9 @@ class CalibrationCase(unittest.TestCase):
         rng = random.Random(3)
         anchors = []
         for index, hole in enumerate(DEFAULT_HOLES.points):
-            for _ in range(20 + index * 3):  # some holes busier than others
+            for _ in range(20 + index * 3):  # 有些洞比其他的更忙
                 anchors.append((hole.x + rng.gauss(0, 0.004), hole.y + rng.gauss(0, 0.008)))
-        anchors += [(rng.random(), rng.random()) for _ in range(5)]  # stray detections
+        anchors += [(rng.random(), rng.random()) for _ in range(5)]  # 游离的检测结果
         rng.shuffle(anchors)
         holes = cluster_holes(anchors, width=1280, height=592, radius=0.09)
         self.assertEqual(len(holes.points), 10)
@@ -1321,7 +1321,7 @@ class ConfigCase(unittest.TestCase):
         saved = DEFAULT_HOLES.to_json()
         self.assertEqual(holes_from_json(saved), DEFAULT_HOLES)
         older = {key: value for key, value in saved.items() if key != "boss_regions"}
-        self.assertEqual(holes_from_json(older).boss_regions, DEFAULT_BOSS_REGIONS)  # written before there were any
+        self.assertEqual(holes_from_json(older).boss_regions, DEFAULT_BOSS_REGIONS)  # 在有任何之前写出的
         self.assertEqual(holes_from_json({**saved, "boss_regions": [[0, 1]]}).boss_regions, ((0, 1),))
         self.assertEqual(holes_from_json({**saved, "boss_regions": [[0, 99]]}).boss_regions, DEFAULT_BOSS_REGIONS)
         self.assertEqual(holes_from_json({**older, "points": saved["points"][:4]}).boss_regions, ())

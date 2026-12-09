@@ -1,4 +1,4 @@
-"""The ONNX detector: fitting the image, reading both output layouts, choosing the boxes."""
+"""ONNX 检测器：适配图像、读取两种输出布局、挑选框。"""
 
 import tempfile
 import unittest
@@ -8,7 +8,7 @@ import numpy as np
 
 from app.clients.detector import OnnxDetector, Placement, fit_image, read_class_names, read_output, select_boxes
 from app.core.errors import AppError
-from tests import support  # noqa: F401  (it keeps expected failures out of the output)
+from tests import support  # noqa: F401  （它让预期的失败不出现在输出中）
 
 try:
     import onnxruntime  # noqa: F401
@@ -39,7 +39,7 @@ class OutputTest(unittest.TestCase):
         self.assertAlmostEqual(float(scores[0]), 0.9, places=6)
 
     def test_columns_of_centres(self):
-        output = np.zeros((4 + 2, 5), np.float32)  # 2 classes: 6 rows, not to be mistaken for 6 columns
+        output = np.zeros((4 + 2, 5), np.float32)  # 2 个类别：6 行，不要误认为 6 列
         output[:, 3] = [50, 40, 20, 10, 0.2, 0.8]
         corners, scores, found = read_output(output, 2)
         self.assertEqual((corners[3].tolist(), int(found[3])), ([40, 35, 60, 45], 1))
@@ -53,7 +53,7 @@ class OutputTest(unittest.TestCase):
 
 
 class SelectTest(unittest.TestCase):
-    """The input is 100 x 100, the image 200 x 100: it lies at y 25..75, half the size."""
+    """输入是 100 x 100，图像是 200 x 100：它位于 y 25..75，尺寸减半。"""
 
     def select(self, *rows, classes=None, confidence=0.25):
         rows = np.array(rows, np.float32).reshape(-1, 6)
@@ -70,10 +70,10 @@ class SelectTest(unittest.TestCase):
 
     def test_weak_unwanted_and_tiny_boxes_are_dropped(self):
         self.assertEqual(self.select([10, 30, 60, 50, 0.24, 0]), [])
-        self.assertEqual(self.select([10, 30, 60, 50, 0.9, 2]), [])  # a class nobody asked for
-        self.assertEqual(self.select([10, 30, 11, 50, 0.9, 0]), [])  # 2 px wide in the image
-        self.assertEqual(self.select([60, 50, 10, 30, 0.9, 0]), [])  # inside out
-        self.assertEqual(self.select([10, 0, 60, 20, 0.9, 0]), [])  # in the grey border
+        self.assertEqual(self.select([10, 30, 60, 50, 0.9, 2]), [])  # 没人要求的类别
+        self.assertEqual(self.select([10, 30, 11, 50, 0.9, 0]), [])  # 在图像中 2 px 宽
+        self.assertEqual(self.select([60, 50, 10, 30, 0.9, 0]), [])  # 内外颠倒
+        self.assertEqual(self.select([10, 0, 60, 20, 0.9, 0]), [])  # 在灰色边框中
         self.assertEqual(self.select(), [])
 
     def test_boxes_are_cut_at_the_edge(self):
@@ -85,14 +85,14 @@ class SelectTest(unittest.TestCase):
         self.assertEqual([round(box.confidence, 2) for box in self.select(a, b, c)], [0.9, 0.8])
         other_class = [12, 31, 52, 61, 0.7, 1]
         self.assertEqual([box.class_id for box in self.select(a, other_class)], [1, 0])
-        merged = self.select(a, other_class, classes={0: 3, 1: 3})  # both count as class 3 here: one object
+        merged = self.select(a, other_class, classes={0: 3, 1: 3})  # 这里两者都算类别 3：一个目标
         self.assertEqual([(box.class_id, round(box.confidence, 2)) for box in merged], [(3, 0.7)])
 
 
 @unittest.skipIf(save_colour_model is None, "needs onnx and onnxruntime")
 class OnnxTest(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory(prefix="模型 test ")  # non-ASCII and a space on purpose
+        directory = tempfile.TemporaryDirectory(prefix="模型 test ")  # 故意使用非 ASCII 字符和一个空格
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "模型.onnx"
 
@@ -105,7 +105,7 @@ class OnnxTest(unittest.TestCase):
         for options in ({}, {"raw": True}, {"half": True}, {"raw": True, "half": True}, {"dynamic": True}):
             with self.subTest(options):
                 found = self.load(**options).detect(image, 0.1, {0: 10, 1: 11, 2: 12})
-                self.assertEqual([box.class_id for box in found], [10, 12])  # red, then blue; no green
+                self.assertEqual([box.class_id for box in found], [10, 12])  # 先红，后蓝；没有绿
                 self.assertAlmostEqual(found[0].confidence, 1.0, places=2)
                 self.assertAlmostEqual(found[1].confidence, 0.2, places=2)
                 self.assertEqual((found[0].x1, found[0].y1, found[0].x2, found[0].y2), (0.0, 0.0, 1.0, 1.0))

@@ -1,4 +1,4 @@
-"""Label classes: classes.txt in the save directory."""
+"""标注类别：保存位置中的 classes.txt。"""
 
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ def rename_class(
     responses=error_statuses(404, 409, 503),
 )
 def delete_class(state: StateDep, workspace: WorkspaceDep, class_id: ClassId) -> ClassListResponse:
-    with workspace.lock:  # no box may start using the class between the count and the removal
+    with workspace.lock:  # 在统计与删除之间，不能有框开始使用这个类别
         used = state.labels.class_usage(workspace)[class_id]
         suggested = state.labels.suggested_usage(workspace)[class_id]
         names = state.classes.remove_last(workspace, class_id, used, suggested)

@@ -1,7 +1,7 @@
-"""Decoding videos with OpenCV (its FFmpeg backend).
+"""用 OpenCV（其 FFmpeg 后端）解码视频。
 
-Frames are read in order, never by seeking: seeking is inexact in many files, and a frame's
-number has to be the same every time the same video is imported.
+帧按顺序读取，从不通过跳转定位：许多文件中跳转定位并不精确，而一帧的
+编号在每次导入同一个视频时都必须相同。
 """
 
 from __future__ import annotations
@@ -22,13 +22,13 @@ from app.core import errors
 class VideoInfo:
     width: int
     height: int
-    fps: float  # as the file states it; 0 when it does not
-    duration_seconds: float  # as the file states it; 0 when it does not
+    fps: float  # 按文件所声明的；文件未声明时为 0
+    duration_seconds: float  # 按文件所声明的；文件未声明时为 0
 
 
 @dataclass(frozen=True, slots=True)
 class Sample:
-    """One frame on the sampling grid. image is None when the caller already has this frame."""
+    """采样网格上的一帧。调用方已经有这一帧时 image 为 None。"""
 
     index: int
     seconds: float
@@ -36,7 +36,7 @@ class Sample:
 
 
 class ReadingStopped(Exception):
-    """should_stop() said so."""
+    """should_stop() 这样说了。"""
 
 
 @contextmanager
@@ -47,7 +47,7 @@ def _capture(path: Path) -> Iterator[cv2.VideoCapture]:
             raise errors.video_unreadable("无法打开这个视频：文件不完整，或编码格式不支持")
         yield capture
     finally:
-        capture.release()  # Windows cannot delete the file before this
+        capture.release()  # 在此之前 Windows 无法删除这个文件
 
 
 def _finite(value: float) -> float:
@@ -56,11 +56,11 @@ def _finite(value: float) -> float:
 
 def _fps(capture: cv2.VideoCapture) -> float:
     fps = _finite(capture.get(cv2.CAP_PROP_FPS))
-    return fps if fps <= 1000 else 0.0  # some streams report their time base (90000) instead
+    return fps if fps <= 1000 else 0.0  # 有些流报告的是它们的时间基（90000）
 
 
 def probe_video(path: Path) -> VideoInfo:
-    """Decode the first frame: that proves the codec works and gives the real (rotated) size."""
+    """解码第一帧：这证明编解码器可用，并给出真实（旋转后）的尺寸。"""
     with _capture(path) as capture:
         ok, image = capture.read()
         if not ok or image is None or not image.size:
@@ -72,26 +72,26 @@ def probe_video(path: Path) -> VideoInfo:
 
 
 class SampleReader:
-    """The first frame at or after every multiple of interval_seconds.
+    """每个 interval_seconds 的整数倍处或之后的第一帧。
 
-    A smaller interval that divides a larger one gives the same frames plus the ones between,
-    so importing a video again with a denser interval only adds frames.
+    能整除较大间隔的较小间隔会给出相同的帧，再加上它们之间的帧，
+    因此用更密的间隔再次导入视频只会增加帧。
     """
 
     def __init__(self, path: Path, interval_seconds: float) -> None:
         self._path = path
         self._interval = interval_seconds
-        self._start = 0.0  # time stamp of the first frame; not 0 in e.g. transport streams
-        self.position = 0.0  # seconds of the last frame decoded, counted from the first one
+        self._start = 0.0  # 第一帧的时间戳；例如在传输流中不为 0
+        self.position = 0.0  # 最后解码的一帧的秒数，从第一帧起算
 
     def read(self, have: Container[int], should_stop: Callable[[], bool]) -> Iterator[Sample]:
-        """have: frame numbers whose image is not needed again."""
+        """have：不再需要其图像的帧号。"""
         with _capture(self._path) as capture:
             fps = _fps(capture) or 25.0
             index = -1
-            due = 0  # the next multiple of the interval to serve
+            due = 0  # 下一个要提供的间隔整数倍
             while not should_stop():
-                if not capture.grab():  # the end, or the first frame that cannot be read
+                if not capture.grab():  # 结尾，或第一个无法读取的帧
                     return
                 index += 1
                 self.position = self._seconds(capture, index, fps)
@@ -107,7 +107,7 @@ class SampleReader:
         raise ReadingStopped
 
     def _seconds(self, capture: cv2.VideoCapture, index: int, fps: float) -> float:
-        """The container's time stamp (also right for variable frame rates), else number / fps."""
+        """容器的时间戳（对可变帧率也正确），否则为 编号 / fps。"""
         seconds = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000
         if index == 0:
             self._start = seconds if math.isfinite(seconds) else 0.0
@@ -117,7 +117,7 @@ class SampleReader:
 
 
 def encode_jpeg(image: np.ndarray, quality: int) -> bytes:
-    """cv2.imwrite fails silently on non-ASCII Windows paths, so callers write these bytes themselves."""
+    """cv2.imwrite 在含非 ASCII 字符的 Windows 路径上会静默失败，因此调用方自己写入这些字节。"""
     ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
         raise errors.internal_error("cv2.imencode failed")
@@ -125,12 +125,12 @@ def encode_jpeg(image: np.ndarray, quality: int) -> bytes:
 
 
 def decode_jpeg(jpeg: bytes, flags: int = cv2.IMREAD_COLOR) -> np.ndarray | None:
-    """None for a damaged file. cv2.imread has the same trouble with paths as cv2.imwrite."""
+    """文件损坏时为 None。cv2.imread 在路径上的问题和 cv2.imwrite 一样。"""
     return cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), flags) if jpeg else None
 
 
 def make_thumbnail(jpeg: bytes, long_side: int, quality: int) -> bytes:
-    # Decoding at a quarter of the size is several times faster and still larger than a thumbnail
+    # 以四分之一尺寸解码要快好几倍，而且仍然比缩略图大
     image = decode_jpeg(jpeg, cv2.IMREAD_REDUCED_COLOR_4)
     if image is None or max(image.shape[:2]) < long_side:
         image = decode_jpeg(jpeg)

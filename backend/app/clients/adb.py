@@ -1,14 +1,14 @@
-"""adb for the whack-a-mole page: list devices, push a file, start a shell command, open a device socket.
+"""打地鼠页面用的 adb：列出设备、推送文件、启动 shell 命令、打开设备套接字。
 
-Screens and taps do not go through adb shell (no screencap, no input tap): they go through scrcpy, see
-app.clients.scrcpy_client. adb only carries scrcpy's server and its sockets.
+画面和点击不经过 adb shell（不用 screencap，也不用 input tap）：它们走 scrcpy，见
+app.clients.scrcpy_client。adb 只负责传输 scrcpy 的 server 及其套接字。
 
-Device sockets are opened through the adb server's own protocol (what `adb forward` uses inside), so no
-local port is allocated and nothing is left behind when the process ends:
+设备套接字通过 adb server 自身的协议打开（即 `adb forward` 内部所用的协议），因此不分配
+本地端口，进程结束时也不会留下任何东西：
 
     connect 127.0.0.1:5037 → "host:transport:<serial>" → OKAY → "localabstract:<name>" → OKAY → raw stream
 
-Each request is its length as 4 hex digits, then the text; the answer is OKAY, or FAIL with a message.
+每个请求先是 4 位十六进制的长度，然后是文本；应答是 OKAY，或 FAIL 加一条消息。
 """
 
 from __future__ import annotations
@@ -32,25 +32,25 @@ _PUSH_TIMEOUT = 60.0
 _DEVICES_RE = re.compile(r"^(?P<serial>\S+)\s+(?P<state>\S+)(?P<rest>.*)$")
 _PROP_RE = re.compile(r"(?P<key>\w+):(?P<value>\S+)")
 NOT_FOUND_MESSAGE = "本机找不到 adb：请安装 Android platform-tools 并加入 PATH，或在 config.yaml 的 WHACK_CONFIG.adb 填写 adb.exe 的路径"
-# Windows: no console window flashing up for each adb call
+# Windows：每次调用 adb 时不闪出控制台窗口
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 @dataclass(frozen=True, slots=True)
 class AdbDevice:
     serial: str
-    state: str  # device | unauthorized | offline | …, lower case
+    state: str  # device | unauthorized | offline | …，小写
     transport: Literal["usb", "tcp"]
     product: str | None
     model: str | None
 
 
 class AdbRequestError(Exception):
-    """The adb server answered FAIL (or not at all) to a request."""
+    """adb server 对某个请求回答了 FAIL（或完全没有回答）。"""
 
 
 def find_adb(preferred: Path | None = None) -> str | None:
-    """The adb executable: the configured one, PATH, the Android SDK, ANDROID_HOME. Never raises."""
+    """adb 可执行文件：配置的那个、PATH、Android SDK、ANDROID_HOME。从不抛异常。"""
     if preferred is not None:
         return str(preferred) if preferred.is_file() else None
     found = shutil.which("adb")
@@ -95,7 +95,7 @@ def _transport_of(serial: str) -> Literal["usb", "tcp"]:
 
 
 def parse_devices(text: str) -> list[AdbDevice]:
-    """The devices in the output of `adb devices -l`."""
+    """`adb devices -l` 输出中的设备。"""
     devices: list[AdbDevice] = []
     for raw in text.splitlines():
         line = raw.strip()
@@ -116,7 +116,7 @@ def parse_devices(text: str) -> list[AdbDevice]:
 
 
 def list_devices(adb: str) -> list[AdbDevice]:
-    """Starts the adb server when it is not running (as every adb command does)."""
+    """adb server 未运行时启动它（每条 adb 命令都会这样做）。"""
     code, text = _run(adb, ["devices", "-l"])
     if code != 0:
         logger.warning("adb devices failed (%s): %s", code, text.strip()[:200])
@@ -125,7 +125,7 @@ def list_devices(adb: str) -> list[AdbDevice]:
 
 
 def require_ready_device(adb: str, serial: str | None) -> AdbDevice:
-    """The device to use: the one named, or the only one connected. Raises with a reason people can act on."""
+    """要使用的设备：指定的那台，或唯一连接的那台。失败时给出人们可以据此处理的原因。"""
     devices = list_devices(adb)
     if serial:
         device = next((d for d in devices if d.serial == serial), None)
@@ -154,7 +154,7 @@ def push(adb: str, serial: str, local: Path, remote: str) -> None:
 
 
 def start_shell(adb: str, serial: str, args: list[str]) -> subprocess.Popen[bytes]:
-    """`adb -s serial shell args…`, running; its output (stdout and stderr together) is readable."""
+    """`adb -s serial shell args…`，正在运行；其输出（stdout 与 stderr 合在一起）可读取。"""
     try:
         return subprocess.Popen([adb, "-s", serial, "shell", *args], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=_NO_WINDOW)
@@ -163,7 +163,7 @@ def start_shell(adb: str, serial: str, args: list[str]) -> subprocess.Popen[byte
 
 
 def server_address() -> tuple[str, int]:
-    """Where the adb server listens: 127.0.0.1 and ANDROID_ADB_SERVER_PORT, 5037 by default."""
+    """adb server 监听的位置：127.0.0.1 和 ANDROID_ADB_SERVER_PORT，默认 5037。"""
     raw = os.environ.get("ANDROID_ADB_SERVER_PORT", "")
     port = int(raw) if raw.isdigit() and 0 < int(raw) < 65536 else 5037
     return "127.0.0.1", port
@@ -192,7 +192,7 @@ def _request(sock: socket.socket, text: str) -> None:
 
 
 def open_local_abstract(serial: str, name: str, *, timeout: float) -> socket.socket:
-    """A socket connected to the abstract unix socket `name` on the device (the adb server must run)."""
+    """连接到设备上抽象 unix 套接字 `name` 的套接字（adb server 必须在运行）。"""
     sock = socket.create_connection(server_address(), timeout=timeout)
     try:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)

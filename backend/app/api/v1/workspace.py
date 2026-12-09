@@ -1,4 +1,4 @@
-"""The save directory: where frames, labels and the dataset files are written."""
+"""保存位置：帧、标注和数据集文件写入的地方。"""
 
 from __future__ import annotations
 

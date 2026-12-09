@@ -1,8 +1,8 @@
-"""The preview: a frame with the holes, the boss places in use, the detections, what the game's controls
-were read as (倍率, 余额, the other players' stakes) and the latest taps drawn on it.
+"""预览：一帧画面，上面画有洞、正在使用的大怪位置、检测结果、游戏控件
+被读成的内容（倍率、余额、其他玩家的倍率）以及最近的点击。
 
-Labels are Chinese, which OpenCV cannot write: each one is drawn once with Pillow and kept as a small
-image, so a frame costs a few small copies instead of converting the whole picture back and forth.
+标签是中文，OpenCV 无法书写：每个标签用 Pillow 绘制一次并保存为一张小
+图像，因此一帧只需几次小的复制，而不必把整张图来回转换。
 """
 
 from __future__ import annotations
@@ -36,12 +36,12 @@ STATE_COLORS: dict[HoleState, tuple[int, int, int]] = {  # BGR
     HoleState.COOLDOWN: (110, 110, 110),
 }
 _GREY = (128, 128, 128)
-_READ = (90, 200, 90)  # a control that was read
+_READ = (90, 200, 90)  # 已读取的控件
 _TAP_SHOWN_S = 0.4
 
 
 class _Labels:
-    """Text drawn on a filled box, once per (text, colours)."""
+    """画在填充框上的文字，每个 (text, colours) 一次。"""
 
     def __init__(self, size: int = 15, limit: int = 2048) -> None:
         self._font = None
@@ -77,7 +77,7 @@ class _Labels:
 
     def _make(self, text: str, fill: tuple[int, int, int], ink: tuple[int, int, int]) -> np.ndarray:
         pad = 2
-        if self._font is None:  # no font for Chinese: what OpenCV can write
+        if self._font is None:  # 没有中文字体：用 OpenCV 能写的
             ascii_text = text.encode("ascii", "replace").decode("ascii")
             (width, height), base = cv2.getTextSize(ascii_text, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
             label = np.full((height + base + 2 * pad, width + 2 * pad, 3), fill, np.uint8)
@@ -95,7 +95,7 @@ _LABELS = _Labels()
 
 
 def _paste(image: np.ndarray, label: np.ndarray, x: int, y: int) -> None:
-    """label with its top left at (x, y), cut at the edges."""
+    """label，其左上角在 (x, y)，在边缘处截断。"""
     height, width = image.shape[:2]
     lh, lw = label.shape[:2]
     x, y = min(max(x, 0), max(width - lw, 0)), min(max(y, 0), max(height - lh, 0))
@@ -112,14 +112,14 @@ def render(image: np.ndarray, *, detections: Sequence[Detection], names: Mapping
            flow_text: str | None = None,
            controls: Sequence[tuple[tuple[float, float, float, float], str, bool]] = (),
            stake_text: str | None = None) -> np.ndarray:
-    """A copy of image (BGR) with everything drawn. taps: (x, y as fractions, when) of recent taps; flow_text:
-    what the flow running is doing; controls: the game's controls as they were read, (box as fractions, what
-    it says, whether that can be gone by) each; stake_text: what a change of stake under way is doing."""
+    """image（BGR）的副本，画上所有内容。taps：最近点击的 (x, y 比例, 时间)；flow_text：
+    正在运行的流程在做什么；controls：读取到的游戏控件，每个为（比例表示的框、它
+    显示的内容、是否可信）；stake_text：正在进行的倍率更改在做什么。"""
     out = image.copy()
     height, width = out.shape[:2]
     if holes is not None and holes.aspect_matches(width, height):
         radius = max(4, int(holes.radius * height))
-        # A boss place in use: its holes joined, and what stands there
+        # 正在使用的大怪位置：把它的洞连起来，以及那里站着什么
         for view in slots:
             members = [holes.points[hole] for hole in view.holes if 0 <= hole < len(holes.points)]
             if view.slot >= 0 or not members or view.state is HoleState.EMPTY:
@@ -150,11 +150,11 @@ def render(image: np.ndarray, *, detections: Sequence[Detection], names: Mapping
         if role in TARGET_ROLES or role in EFFECT_ROLES:
             fill, ink = class_color_bgr(found.class_id), class_text_color_bgr(found.class_id)
             cv2.rectangle(out, (x1, y1), (x2, y2), fill, 2)
-        else:  # not followed: thin and grey
+        else:  # 未被跟踪：细且灰
             fill, ink = _GREY, (255, 255, 255)
             cv2.rectangle(out, (x1, y1), (x2, y2), fill, 1)
         name = names.get(found.class_id, str(found.class_id))
-        if role is ClassRole.BOSS and boss is not None and boss.clicks:  # no boss places: the one boss slot
+        if role is ClassRole.BOSS and boss is not None and boss.clicks:  # 没有大怪位置：唯一的大怪槽位
             name = f"{name} ×{boss.clicks}"
         label = _LABELS.get(f"{name} {found.confidence:.2f}", fill, ink)
         _paste(out, label, x1, y1 - label.shape[0])

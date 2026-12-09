@@ -1,4 +1,4 @@
-"""Frames of a video: list, image, thumbnail, annotation, deleting some."""
+"""一个视频的帧：列表、图像、缩略图、标注、删除部分帧。"""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from app.schemas.frames import (
 
 router = APIRouter(prefix="/api/videos/{key}/frames", tags=["frames"])
 
-# The key contains a hash of the video and frame numbers are stable, so a URL always means the same picture
+# key 中含有视频的哈希，帧号也是稳定的，因此一个 URL 总是指向同一张图
 _CACHE = {"Cache-Control": "private, max-age=31536000, immutable"}
 
 
@@ -101,7 +101,7 @@ def read_annotation(state: StateDep, workspace: WorkspaceDep, key: VideoKey, ind
 def save_annotation(
     state: StateDep, workspace: WorkspaceDep, key: VideoKey, index: FrameIndex, body: SaveAnnotationRequest
 ) -> AnnotationResponse:
-    with workspace.lock:  # neither the frame nor a class may disappear between the checks and the write
+    with workspace.lock:  # 在检查与写入之间，帧和类别都不能消失
         state.videos.image_path(workspace, key, index)  # FRAME_NOT_FOUND
         class_count = len(state.classes.list(workspace))
         if any(box.class_id >= class_count for box in body.boxes):

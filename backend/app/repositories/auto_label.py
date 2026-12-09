@@ -1,4 +1,4 @@
-"""auto_label.json: what was chosen for the latest auto-labelling, so that the page can offer it again."""
+"""auto_label.json：最近一次自动标注所选择的内容，以便页面能再次提供它。"""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ logger = logging.getLogger("auto_label")
 class AutoLabelChoices:
     model_path: str
     confidence: Annotated[float, Field(ge=CONFIDENCE_MIN, le=CONFIDENCE_MAX)]
-    # The model's class name -> the class id its boxes get here
+    # 模型的类别名 -> 它的框在这里得到的类别 id
     class_map: dict[str, Annotated[int, Field(ge=0)]]
 
 
@@ -27,7 +27,7 @@ _FORMAT = TypeAdapter(AutoLabelChoices)
 
 class AutoLabelRepository:
     def load(self, workspace: Workspace) -> AutoLabelChoices | None:
-        """None when there is none yet, and for a damaged one: it only saves the user some typing."""
+        """还没有时为 None，损坏时也为 None：它只是帮用户少打一些字。"""
         try:
             return _FORMAT.validate_json(workspace.auto_label_file.read_bytes())
         except FileNotFoundError:

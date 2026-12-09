@@ -1,4 +1,4 @@
-"""/api/videos/{key}/frames: frames and their annotation."""
+"""/api/videos/{key}/frames：帧及其标注。"""
 
 from typing import Annotated, Self
 
@@ -8,7 +8,7 @@ from app.core.enums import FrameStatus
 from app.schemas.videos import VideoItem
 
 MAX_BOXES_PER_FRAME = 2000
-MAX_FRAMES_PER_DELETE = 200_000  # the highest max_frames_per_video config.yaml accepts
+MAX_FRAMES_PER_DELETE = 200_000  # config.yaml 接受的最大 max_frames_per_video
 
 
 class FrameItem(BaseModel):

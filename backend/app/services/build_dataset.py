@@ -1,8 +1,8 @@
-"""生成数据集: turn the save directory into a dataset YOLO26 can train on.
+"""生成数据集：把保存位置变成 YOLO26 可以训练的数据集。
 
-Nothing is copied. data.yaml, train.txt and val.txt are (re)written next to images/ and labels/,
-and the two lists name the annotated frames. Their paths start with ./, which Ultralytics
-resolves from the list's own folder, so the whole directory can be moved to another machine.
+不复制任何内容。data.yaml、train.txt 和 val.txt 被（重新）写在 images/ 和 labels/ 旁边，
+这两个列表列出已标注的帧。它们的路径以 ./ 开头，Ultralytics
+从列表自身所在的文件夹解析，因此整个目录可以移到另一台机器上。
 """
 
 from __future__ import annotations
@@ -25,16 +25,16 @@ from app.repositories.workspace import Workspace, atomic_write
 
 T = TypeVar("T")
 
-# First line of every data.yaml written here: anything else is the user's own file
+# 这里写出的每个 data.yaml 的第一行：其他任何内容都是用户自己的文件
 _HEADER = "# 由 yolo26-annotation 生成，重新「生成数据集」会覆盖这个文件\n"
-_SEED = 0  # the same annotations always give the same split
+_SEED = 0  # 相同的标注总是得到相同的划分
 
 
 @dataclass(slots=True)
 class SplitStats:
     images: int = 0
-    backgrounds: int = 0  # images without a single box
-    boxes: Counter[int] = field(default_factory=Counter)  # class id -> boxes
+    backgrounds: int = 0  # 一个框都没有的图像
+    boxes: Counter[int] = field(default_factory=Counter)  # 类别 id -> 框
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,12 +47,12 @@ class DatasetSummary:
 
 @dataclass(frozen=True, slots=True)
 class _Image:
-    line: str  # its line in train.txt / val.txt
-    classes: list[int]  # class id of every box
+    line: str  # 它在 train.txt / val.txt 中的那一行
+    classes: list[int]  # 每个框的类别 id
 
 
 def split_frames(videos: list[list[T]], mode: SplitMode, val_ratio: float) -> tuple[list[T], list[T]]:
-    """(train, val) of the frames of each video, given in time order. Both sides get at least one."""
+    """每个视频的帧的 (train, val)，按时间顺序给出。两边至少各得到一帧。"""
     videos = [frames for frames in videos if frames]
     total = sum(map(len, videos))
     if total < 2:
@@ -74,9 +74,9 @@ def _split_random(frames: list[T], val_ratio: float) -> tuple[list[T], list[T]]:
 
 
 def _split_by_time(videos: list[list[T]], val_ratio: float) -> tuple[list[T], list[T]]:
-    """val_ratio is at most 0.5, so every video keeps its beginning for training."""
+    """val_ratio 最大为 0.5，因此每个视频都把开头部分留给训练。"""
     tails = [round(len(frames) * val_ratio) for frames in videos]
-    if not any(tails):  # every video is short: take one frame from the longest
+    if not any(tails):  # 每个视频都很短：从最长的那个取一帧
         longest = max(range(len(videos)), key=lambda index: len(videos[index]))
         tails[longest] = 1
     train: list[T] = []
@@ -100,7 +100,7 @@ def _split_by_video(videos: list[list[T]], total: int, val_ratio: float) -> tupl
         if closer and len(chosen) < len(videos) - 1:
             chosen.add(index)
             count += len(videos[index])
-    if not chosen:  # every video is larger than twice the target
+    if not chosen:  # 每个视频都大于目标的两倍
         chosen.add(min(order, key=lambda index: len(videos[index])))
     return (
         [frame for index, frames in enumerate(videos) if index not in chosen for frame in frames],
@@ -115,7 +115,7 @@ class BuildDatasetUseCase:
         self._classes = classes
 
     def run(self, workspace: Workspace, keys: Iterable[str], mode: SplitMode, val_ratio: float) -> DatasetSummary:
-        with workspace.lock:  # no annotation changes while it is read
+        with workspace.lock:  # 读取期间标注不会变化
             self._check_overwrite(workspace)
             names = self._classes.list(workspace)
             if not names:
@@ -141,8 +141,8 @@ class BuildDatasetUseCase:
             )
 
     def _done_frames(self, workspace: Workspace, key: str, names: list[str]) -> list[_Image]:
-        """The annotated frames of one video, in time order."""
-        self._videos.get(workspace, key)  # a key from the request: must be a known video
+        """一个视频的已标注帧，按时间顺序。"""
+        self._videos.get(workspace, key)  # 来自请求的 key：必须是已知的视频
         overview = self._labels.overview(workspace, key)
         images = []
         for index in self._videos.frame_indexes(workspace, key):

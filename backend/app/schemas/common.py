@@ -1,9 +1,9 @@
-"""Wire conventions shared by every endpoint (pydantic v2).
+"""所有接口共用的通信约定（pydantic v2）。
 
-- Every JSON body has ``ok``.
-- Every response carries its trace id in the ``X-Trace-Id`` header.
-- Failures are ErrorResponse (built by app.core.exceptions only).
-- Timestamps are ISO 8601 in UTC; durations are seconds.
+- 每个 JSON 正文都有 ``ok``。
+- 每个响应都在 ``X-Trace-Id`` 头中带有它的 trace id。
+- 失败为 ErrorResponse（只由 app.core.exceptions 构造）。
+- 时间戳为 UTC 的 ISO 8601；时长单位为秒。
 """
 
 from typing import Any
@@ -16,15 +16,15 @@ class ErrorResponse(BaseModel):
     error: str
     detail: str
     trace_id: str
-    errors: list[dict[str, Any]] | None = None  # field-level list, VALIDATION_ERROR only
+    errors: list[dict[str, Any]] | None = None  # 字段级列表，仅 VALIDATION_ERROR
 
 
-# OpenAPI: the error statuses any endpoint may answer with, all as ErrorResponse.
+# OpenAPI：任何接口都可能返回的错误状态，全部为 ErrorResponse。
 ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     status: {"model": ErrorResponse} for status in (422, 500)
 }
 
 
 def error_statuses(*statuses: int) -> dict[int | str, dict[str, Any]]:
-    """OpenAPI `responses` for the extra error statuses of one endpoint."""
+    """一个接口额外错误状态的 OpenAPI `responses`。"""
     return {status: {"model": ErrorResponse} for status in statuses}

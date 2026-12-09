@@ -26,7 +26,7 @@ from app.workers.extraction import ExtractionWorker
 
 @dataclass(slots=True)
 class ApplicationState:
-    """Everything owned by one FastAPI application instance."""
+    """一个 FastAPI 应用实例所拥有的全部内容。"""
 
     settings: Settings
     workspaces: WorkspaceManager
@@ -36,8 +36,8 @@ class ApplicationState:
     worker: ExtractionWorker
     browse_videos: BrowseVideosUseCase
     import_video: ImportVideoUseCase
-    import_clip: ImportClipUseCase  # 保留数据 of whack-a-mole
-    keep_hard_frames: KeepHardFramesUseCase  # 低置信度截图 of whack-a-mole
+    import_clip: ImportClipUseCase  # 打地鼠的保留数据
+    keep_hard_frames: KeepHardFramesUseCase  # 打地鼠的低置信度截图
     build_dataset: BuildDatasetUseCase
     auto_label: AutoLabelUseCase
     auto_label_worker: AutoLabelWorker
@@ -47,7 +47,7 @@ class ApplicationState:
 
 
 def build_state(settings: Settings) -> ApplicationState:
-    """Wire the parts together; nothing is opened or started here (see lifespan)."""
+    """把各部分组装起来；这里不打开也不启动任何东西（见 lifespan）。"""
     videos = VideosRepository()
     labels = LabelsRepository()
     classes = ClassesRepository()
@@ -72,10 +72,10 @@ def build_state(settings: Settings) -> ApplicationState:
         get_auto_label_status=get_auto_label_status,
         get_train_export_busy=train_export.is_busy,
         get_video_detect_busy=video_detect.is_busy,
-        jpeg_quality=settings.video.jpeg_quality,  # kept frames become annotation data like extracted ones
+        jpeg_quality=settings.video.jpeg_quality,  # 保留下来的帧和抽出的帧一样成为标注数据
     )
     keep_hard_frames = KeepHardFramesUseCase(videos, labels, classes, settings.video)
-    # 低置信度截图 go into the save directory in use when each of them is written
+    # 低置信度截图写入保存位置，写入时使用当时正在使用的保存位置
     whack.hard.sink = lambda frame: keep_hard_frames.keep(workspaces.require(), frame)
     return ApplicationState(
         settings=settings,
@@ -98,7 +98,7 @@ def build_state(settings: Settings) -> ApplicationState:
 
 
 def get_application_state(request: Request) -> ApplicationState:
-    """Return the initialized state for the current FastAPI application."""
+    """返回当前 FastAPI 应用已初始化的状态。"""
     runtime = getattr(request.app.state, "runtime", None)
     if not isinstance(runtime, ApplicationState):
         raise RuntimeError("application state is not initialized; lifespan must be running")

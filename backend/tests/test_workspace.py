@@ -1,4 +1,4 @@
-"""The save directory: choosing, remembering, and living without one; config.yaml."""
+"""保存位置：选择、记住，以及没有保存位置时的运行；config.yaml。"""
 
 import unittest
 from pathlib import Path
@@ -12,7 +12,7 @@ class WorkspaceTest(AppCase):
         self.add_classes("锅")
         self.import_video(frames=10)
         other = self.temp / "另一个 目录" / "deep"
-        response = self.client.put("/api/workspace", json={"path": f'"{other}"'})  # as Explorer copies it
+        response = self.client.put("/api/workspace", json={"path": f'"{other}"'})  # 像资源管理器复制的那样
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(Path(response.json()["path"]), other)
         self.assertGreater(response.json()["free_bytes"], 0)
@@ -21,11 +21,11 @@ class WorkspaceTest(AppCase):
         self.add_classes("铲子")
         self.assertEqual((other / "classes.txt").read_text("utf-8"), "铲子\n")
 
-        self.client = self.start()  # remembered across a restart
+        self.client = self.start()  # 重启之间记住
         self.assertEqual(Path(self.client.get("/api/workspace").json()["path"]), other)
 
         self.client.put("/api/workspace", json={"path": str(self.save_dir)})
-        self.assertEqual(len(self.client.get("/api/videos").json()["videos"]), 1)  # nothing was moved or lost
+        self.assertEqual(len(self.client.get("/api/videos").json()["videos"]), 1)  # 什么都没有被移动或丢失
 
     def test_unusable_paths_change_nothing(self):
         before = self.client.get("/api/workspace").json()["path"]
@@ -38,7 +38,7 @@ class WorkspaceTest(AppCase):
 
     def test_missing_drive_is_reported_and_can_be_fixed_on_the_page(self):
         blocked = self.temp / "blocked"
-        blocked.write_bytes(b"")  # a file where the directory should be
+        blocked.write_bytes(b"")  # 目录应该在的地方有一个文件
         self.save_dir = blocked / "data"
         self.client = self.start()
         state = self.client.get("/api/workspace").json()
@@ -70,7 +70,7 @@ class SettingsTest(AppCase):
         settings = load_settings()
         self.assertTrue(settings.storage.default_save_dir.is_absolute())
         self.assertIn("mp4", settings.video.extensions)
-        self.assertEqual(settings.auto_label, AutoLabelSettings())  # what the file says is also the built-in default
+        self.assertEqual(settings.auto_label, AutoLabelSettings())  # 文件所说的也是内置默认值
 
     def test_values(self):
         settings = self.load("STORAGE_CONFIG: {save_dir: sub/dir}\nVIDEO_CONFIG: {extensions: [.MP4, mov], max_video_gb: 0.5}\n")

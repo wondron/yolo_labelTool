@@ -1,25 +1,25 @@
-"""自动操作流程: when something shows on the screen (the dragon, say), a fixed series of operations is done on
-the device, for example to switch rooms.
+"""自动操作流程：屏幕上出现某种东西（比如龙）时，在设备上执行一串固定的操作，
+例如切换房间。
 
-    trigger   seen     one of its classes seen (at least confidence) for hold_ms; gaps up to GAP_S (a frame
-                       or two the model missed) do not start it over
-              absent   none of its classes seen (no classes: no animal at all) for hold_ms, gaps as above
-              manual   only run by hand
-    steps     tap       (x, y), held ms (0: press_ms of the config)
-              swipe     (x, y) → (x2, y2) over ms
-              back      the Android back key
+    trigger   seen     看到它的某个类别（至少达到 confidence）持续 hold_ms；最长 GAP_S 的间隔（模型
+                       漏掉的一两帧）不会让它重新开始计时
+              absent   它的类别一个都没看到（没有类别：没有任何动物）持续 hold_ms，间隔同上
+              manual   只手动运行
+    steps     tap       (x, y)，按住 ms（0：配置中的 press_ms）
+              swipe     在 ms 内从 (x, y) → (x2, y2)
+              back      Android 返回键
               wait      ms
-              wait_for  until one of classes shows (gone: until none does) for SURE_S, at most ms; then the
-                        next step, or with on_timeout=stop the flow fails
+              wait_for  直到 classes 中的一个出现（gone：直到一个都不出现）持续 SURE_S，最多 ms；然后进入
+                        下一步，或在 on_timeout=stop 时流程失败
 
-Points are fractions of the frame, so a flow fits any frame of the aspect it was set up on (frame_width ×
-frame_height; none given: any). Triggers count only during a session, a flow that ran rests cooldown_ms, and
-when several are due the first in the list runs. A flow that leaves the board (leaves_board, switching rooms
-for one) settles the animals on it (left), and what shows on the next board was there before
-(started_midway) unless it comes up later; one that does not only covers the board while it runs.
+坐标点是帧的比例，因此流程适用于设置它时所基于的宽高比的任何帧（frame_width ×
+frame_height；未给出：任意）。触发条件只在场次期间计数，运行过的流程休息 cooldown_ms，
+多个同时到期时运行列表中的第一个。离开棋盘的流程（leaves_board，比如切换房间）
+会判定其上的动物（left），下一个棋盘上显示的内容在之前就已经在那里
+（started_midway），除非它之后才出现；不离开棋盘的流程只在运行期间遮住棋盘。
 
-Pure: the flows as data, their JSON, and the watcher that tells frame by frame which flow is due. The engine
-runs the steps (in its tap thread: never at the same time as a tap).
+纯逻辑：作为数据的流程、它们的 JSON，以及逐帧判断哪个流程到期的监视器。引擎
+执行这些步骤（在它的点击线程中：绝不与一次点击同时进行）。
 """
 
 from __future__ import annotations
@@ -46,14 +46,14 @@ MAX_CLASS_NAME = 64
 ID_PATTERN = r"^[A-Za-z0-9_-]{1,40}$"
 _ID = re.compile(ID_PATTERN)
 
-# (lowest, highest) of every number; the API checks against the same table
+# 每个数字的 (最低, 最高)；API 对照同一张表检查
 FLOW_LIMITS: dict[str, tuple[float, float]] = {
     "confidence": (0.05, 0.99),
     "hold_ms": (0, 600_000),
     "cooldown_ms": (0, 3_600_000),
     "frame": (16, 20_000),
 }
-# What a step's ms means depends on its kind (see above); its range, and what it is when not given
+# 一个步骤的 ms 含义取决于它的种类（见上）；它的范围，以及未给出时的值
 STEP_MS: dict[str, tuple[int, int]] = {
     "tap": (0, 10_000),
     "swipe": (50, 10_000),
@@ -64,18 +64,18 @@ STEP_MS: dict[str, tuple[int, int]] = {
 STEP_MS_DEFAULT: dict[str, int] = {"tap": 0, "swipe": 300, "back": 0, "wait": 1000, "wait_for": 5000}
 MAX_STEP_MS = max(high for _, high in STEP_MS.values())
 
-GAP_S = 0.3  # a trigger's condition may fail this long (a missed frame or two) and still hold on
-SURE_S = 0.2  # wait_for: what it waits for must hold this long
+GAP_S = 0.3  # 触发条件可以这么长时间不满足（漏掉一两帧）而仍然成立
+SURE_S = 0.2  # wait_for：它等待的内容必须持续这么久
 
 
 class FlowError(ValueError):
-    """A flow that cannot be; the message is for people."""
+    """不可能成立的流程；消息是给人看的。"""
 
 
 @dataclass(frozen=True, slots=True)
 class FlowTrigger:
     kind: str = "seen"  # TRIGGER_KINDS
-    classes: tuple[str, ...] = ()  # class names
+    classes: tuple[str, ...] = ()  # 类别名
     confidence: float = 0.5
     hold_ms: int = 500
 
@@ -83,13 +83,13 @@ class FlowTrigger:
 @dataclass(frozen=True, slots=True)
 class FlowStep:
     kind: str  # STEP_KINDS
-    x: float = 0.5  # tap, swipe: where (from), fractions of the frame
+    x: float = 0.5  # tap, swipe：位置（起点），帧的比例
     y: float = 0.5
-    x2: float = 0.5  # swipe: to
+    x2: float = 0.5  # swipe：终点
     y2: float = 0.5
-    ms: int = 0  # see STEP_MS
+    ms: int = 0  # 见 STEP_MS
     classes: tuple[str, ...] = ()  # wait_for
-    gone: bool = False  # wait_for: until none of them shows
+    gone: bool = False  # wait_for：直到它们一个都不出现
     on_timeout: str = "next"  # wait_for: ON_TIMEOUT
     note: str = ""
 
@@ -102,8 +102,8 @@ class Flow:
     trigger: FlowTrigger = FlowTrigger()
     enabled: bool = True
     cooldown_ms: int = 10_000
-    leaves_board: bool = True  # it switches rooms or the like: the animals on the board are not seen again
-    frame_width: int | None = None  # the frame its points were picked on
+    leaves_board: bool = True  # 它切换房间之类：棋盘上的动物不会再被看到
+    frame_width: int | None = None  # 选取它的点时所在的帧
     frame_height: int | None = None
 
     @property
@@ -211,7 +211,7 @@ def _trigger(data: Any, label: str) -> FlowTrigger:
 
 
 def step_from_json(data: Any, label: str = "这一步") -> FlowStep:
-    """One step from parsed JSON; raises FlowError. Fields its kind does not use are left at their defaults."""
+    """从解析后的 JSON 得到一个步骤；抛出 FlowError。它的种类不使用的字段保持默认值。"""
     if not isinstance(data, dict):
         raise FlowError(f"{label}要是一个对象")
     kind = data.get("kind")
@@ -219,7 +219,7 @@ def step_from_json(data: Any, label: str = "这一步") -> FlowStep:
         raise FlowError(f"{label}的操作不认识：{kind}")
     note = _text(data.get("note", ""), MAX_NOTE, f"{label}的备注")
     ms_value = data.get("ms", STEP_MS_DEFAULT[kind])
-    if kind == "back":  # takes no time of its own
+    if kind == "back":  # 本身不占用时间
         _integer(ms_value, (0, MAX_STEP_MS), f"{label}的时长")
         return FlowStep(kind=kind, note=note)
     ms = _integer(ms_value, STEP_MS[kind], f"{label}的时长")
@@ -243,7 +243,7 @@ def step_from_json(data: Any, label: str = "这一步") -> FlowStep:
 
 
 def flow_from_json(data: Any) -> Flow:
-    """One flow from parsed JSON; raises FlowError, saying what is wrong, when it cannot be one."""
+    """从解析后的 JSON 得到一个流程；它不能成为一个流程时抛出 FlowError，并说明哪里不对。"""
     if not isinstance(data, dict):
         raise FlowError("流程要是一个对象")
     flow_id = data.get("id")
@@ -276,7 +276,7 @@ def flow_from_json(data: Any) -> Flow:
 
 
 def check_flows(flows: Sequence[Flow]) -> None:
-    """The list as a whole: not too many, every id once. Raises FlowError."""
+    """整个列表：不能太多，每个 id 只出现一次。抛出 FlowError。"""
     if len(flows) > MAX_FLOWS:
         raise FlowError(f"最多 {MAX_FLOWS} 个流程")
     seen: set[str] = set()
@@ -287,7 +287,7 @@ def check_flows(flows: Sequence[Flow]) -> None:
 
 
 def flows_from_json(data: Any) -> list[Flow]:
-    """The flows of flows.json; one that cannot be read is left out (and logged), the others stay."""
+    """flows.json 中的流程；无法读取的会被略过（并记入日志），其余保留。"""
     entries = data.get("flows") if isinstance(data, dict) else None
     if not isinstance(entries, list):
         return []
@@ -307,16 +307,16 @@ def flows_from_json(data: Any) -> list[Flow]:
     return flows
 
 
-# -- triggers -----------------------------------------------------------------------------------
+# -- 触发条件 -----------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class Sighting:
-    """Something the model found in a frame, as the triggers see it."""
+    """模型在一帧中找到的东西，按触发条件所看到的样子。"""
 
     name: str
     confidence: float
-    animal: bool  # a small mole or a boss
+    animal: bool  # 小怪或大怪
 
 
 def _matches(trigger: FlowTrigger, sighting: Sighting) -> bool:
@@ -326,20 +326,20 @@ def _matches(trigger: FlowTrigger, sighting: Sighting) -> bool:
 
 
 def holds(trigger: FlowTrigger, found: Sequence[Sighting]) -> bool:
-    """Whether a frame showing found meets the trigger's condition (not how long it has)."""
+    """显示 found 的一帧是否满足触发条件（不看它已持续多久）。"""
     seen = any(_matches(trigger, sighting) for sighting in found)
     return seen if trigger.kind == "seen" else not seen
 
 
 class FlowWatcher:
-    """Which flow is due, frame by frame: the first, in the order of the list, whose condition has held for its
-    hold_ms and that is not resting. reset() starts every condition over (a session began, a flow ran: the
-    screen is another one); rest() keeps a flow from coming again before a time (its cooldown)."""
+    """逐帧判断哪个流程到期：列表顺序中第一个条件已持续其
+    hold_ms 且不在休息的流程。reset() 让每个条件重新开始（场次开始了、流程运行了：
+    屏幕已是另一个了）；rest() 让流程在某个时间之前不再出现（它的冷却）。"""
 
     def __init__(self) -> None:
-        self._since: dict[str, float] = {}  # flow id -> since when its condition holds
-        self._last: dict[str, float] = {}  # flow id -> when it held last
-        self._ready_at: dict[str, float] = {}  # flow id -> not due before this
+        self._since: dict[str, float] = {}  # flow id -> 它的条件从何时起成立
+        self._last: dict[str, float] = {}  # flow id -> 它上次成立的时间
+        self._ready_at: dict[str, float] = {}  # flow id -> 这个时间之前不到期
 
     def reset(self) -> None:
         self._since.clear()
@@ -355,7 +355,7 @@ class FlowWatcher:
                 continue
             key = flow.id
             if not holds(flow.trigger, found):
-                continue  # since stays: a short gap does not start it over, a long one does (below)
+                continue  # since 保留：短暂的间隔不会让它重新开始，长的会（见下）
             last = self._last.get(key)
             if last is None or t - last > GAP_S:
                 self._since[key] = t

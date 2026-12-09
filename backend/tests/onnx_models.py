@@ -1,4 +1,4 @@
-"""Small ONNX models that look like an exported YOLO26 to the detector, built on the spot."""
+"""对检测器来说看起来像导出的 YOLO26 的小型 ONNX 模型，即时构建。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 from onnx import TensorProto, helper, numpy_helper, save_model
 
-SIZE = 64  # the models take 64 x 64 pixels
+SIZE = 64  # 模型接受 64 x 64 像素
 FULL = (0.0, 0.0, float(SIZE), float(SIZE))
 
 
@@ -20,9 +20,9 @@ def save_colour_model(
     half: bool = False,
     dynamic: bool = False,
 ) -> Path:
-    """One box over the whole input per colour channel: class 0, 1, 2 with the mean of R, G, B as its score.
+    """每个颜色通道一个覆盖整个输入的框：类别 0、1、2，以 R、G、B 的均值作为分数。
 
-    raw: answer (1, 4 + classes, N) instead of (1, N, 6).
+    raw：输出 (1, 4 + classes, N) 而不是 (1, N, 6)。
     """
     names = {0: "red", 1: "green", 2: "blue"} if names is None else names
     number = TensorProto.FLOAT16 if half else TensorProto.FLOAT
@@ -36,7 +36,7 @@ def save_colour_model(
         helper.make_node("ReduceMean", ["images"], ["means"], axes=[2, 3], keepdims=0),  # (1, 3)
         helper.make_node("Unsqueeze", ["means", "axis"], ["column"]),  # (1, 3, 1)
     ]
-    if raw:  # one box per channel; box c has the score of class c and nothing for the others
+    if raw:  # 每个通道一个框；框 c 有类别 c 的分数，其他类别没有
         centre = [SIZE / 2, SIZE / 2, SIZE, SIZE]
         constants = [constant("boxes", np.tile(np.array(centre)[None, :, None], (1, 1, 3))), constant("identity", np.eye(3)[None])]
         nodes += [

@@ -1,13 +1,13 @@
-"""Every failure leaves the API as one envelope:
+"""每个失败都以同一个信封离开 API：
 
     {"ok": false, "error": "<CODE>", "detail": "<message>", "trace_id": "<id>"}
 
-plus "errors" (field-level list) for request validation. Endpoints raise
-app.core.errors.AppError; nothing builds error JSON by hand.
+请求校验失败时另加 "errors"（字段级列表）。接口抛出
+app.core.errors.AppError；没有任何地方手工构造错误 JSON。
 
-What the client sees vs. what the log keeps (app.core.errors.client_detail):
-internal codes and unexpected exceptions get a fixed public message; their detail and
-cause chain are logged once, here, with the trace id.
+客户端看到的与日志保留的（app.core.errors.client_detail）：
+内部错误码和意外异常得到固定的公开消息；它们的 detail 和
+原因链在这里记录一次，并带上 trace id。
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ def _location(entry: Mapping[str, Any]) -> str:
 def app_error_response(request: Request, exc: AppError) -> JSONResponse:
     trace_id = get_trace_id(request)
     if is_internal(exc):
-        # The client gets the public text: the detail and its cause chain live here only.
+        # 客户端得到公开文字：detail 及其原因链只存在于这里。
         logger.error("%s %s -> %d %s: %s | trace_id=%s", request.method, request.url.path,
                      exc.http_status, exc.code, exc.detail, trace_id, exc_info=exc)
     else:
@@ -64,7 +64,7 @@ def app_error_response(request: Request, exc: AppError) -> JSONResponse:
 
 
 def unexpected_error_response(request: Request, exc: BaseException) -> JSONResponse:
-    # Details stay in the log (with the trace id); clients get a generic message.
+    # detail 留在日志中（带 trace id）；客户端得到通用消息。
     logger.error("unhandled error %s %s | trace_id=%s", request.method, request.url.path,
                  get_trace_id(request), exc_info=exc)
     generic = internal_error("unhandled exception")
@@ -72,11 +72,11 @@ def unexpected_error_response(request: Request, exc: BaseException) -> JSONRespo
 
 
 class UnhandledErrorMiddleware:
-    """Unexpected exceptions -> the INTERNAL_ERROR envelope, from inside the CORS middleware.
+    """意外异常 -> INTERNAL_ERROR 信封，在 CORS 中间件内部产生。
 
-    Starlette runs the `Exception` handler in ServerErrorMiddleware, which wraps every other
-    middleware, so those 500s would reach browsers without CORS headers (shown as a CORS
-    failure instead of the error body). register_middlewares adds this one innermost.
+    Starlette 在 ServerErrorMiddleware 中运行 `Exception` 处理器，而它包裹着其他所有
+    中间件，因此那些 500 到达浏览器时会没有 CORS 头（显示为 CORS
+    失败而不是错误正文）。register_middlewares 把这个中间件加在最内层。
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -97,7 +97,7 @@ class UnhandledErrorMiddleware:
         try:
             await self.app(scope, receive, send_tracking)
         except Exception as exc:
-            if started:  # part of the response is already out; nothing can replace it
+            if started:  # 响应的一部分已经发出；无法再替换它
                 raise
             await unexpected_error_response(Request(scope), exc)(scope, receive, send)
 
@@ -109,7 +109,7 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(OSError)
     async def handle_os_error(request: Request, exc: OSError) -> JSONResponse:
-        # Full disk, no permission, drive unplugged: the person using the page can act on the reason
+        # 磁盘已满、没有权限、盘被拔出：使用页面的人可以据此处理原因
         logger.error("%s %s file error | trace_id=%s", request.method, request.url.path,
                      get_trace_id(request), exc_info=exc)
         failure = storage_error(exc)
@@ -123,7 +123,7 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
-        # A model validator's ValueError sits in ctx.error and is not JSON serializable by itself
+        # 模型校验器的 ValueError 位于 ctx.error 中，本身不能序列化为 JSON
         errors = jsonable_encoder(exc.errors(), custom_encoder={ValueError: str})
         summary = "; ".join(
             f"{_location(e)}: {e.get('msg')}" if _location(e) else str(e.get("msg")) for e in errors

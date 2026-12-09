@@ -9,7 +9,7 @@ _FORMAT = "%(asctime)s | %(levelname)-7s | %(name)-12s | %(message)s"
 
 
 def setup_logger(settings: LoggingSettings) -> None:
-    """Console plus a daily log file (15 days kept); uvicorn's own loggers use the same handlers."""
+    """控制台加每日日志文件（保留 15 天）；uvicorn 自己的 logger 使用相同的 handler。"""
     formatter = logging.Formatter(_FORMAT, datefmt="%m-%d %H:%M:%S")
     handlers: list[logging.Handler] = [logging.StreamHandler()]
     if settings.save_to_file:

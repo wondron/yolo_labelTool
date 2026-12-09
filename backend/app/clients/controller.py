@@ -1,13 +1,13 @@
-"""What the whack-a-mole loop needs from a device: the newest frame (grab) and a tap; flows also swipe and
-press the back key.
+"""打地鼠循环需要从设备得到的东西：最新的一帧（grab）和一次点击；流程还会滑动和
+按返回键。
 
-A controller runs its own capture thread, which keeps only the newest frame: a reader never works
-through a backlog, it always sees the screen as it is now. Frames older than the newest are dropped
-without being converted to pixels.
+控制器运行自己的采集线程，只保留最新的一帧：读取方永远不会去消化积压的帧，
+它看到的总是此刻的屏幕。比最新一帧更旧的帧会被丢弃，
+不会被转换成像素。
 
-Two implementations: ScrcpyController (app.clients.scrcpy_client) for a real device, and
-ImageSequenceController below, which plays images at a fixed rate and only records taps (tests and
-offline replays).
+两种实现：ScrcpyController（app.clients.scrcpy_client）用于真实设备，以及
+下面的 ImageSequenceController，它以固定速率播放图像，只记录点击（用于测试和
+离线回放）。
 """
 
 from __future__ import annotations
@@ -24,25 +24,25 @@ import numpy as np
 
 @dataclass(frozen=True, slots=True)
 class Frame:
-    """One screen. image is BGR (height × width × 3) and shared: never modify it."""
+    """一个屏幕画面。image 是 BGR（height × width × 3），并且是共享的：绝不要修改它。"""
 
     image: np.ndarray
-    seq: int  # 1, 2, 3 … per controller; a newer frame has a larger number
-    t: float  # time.perf_counter() when the frame arrived (was decoded)
+    seq: int  # 每个控制器内 1, 2, 3 …；越新的帧编号越大
+    t: float  # 帧到达（被解码）时的 time.perf_counter()
     width: int
     height: int
 
 
 @dataclass(frozen=True, slots=True)
 class TapTiming:
-    """time.perf_counter() when the finger went down and when it was lifted."""
+    """手指按下时和抬起时的 time.perf_counter()。"""
 
     t_down: float
     t_up: float
 
 
 class ControllerError(Exception):
-    """The device stopped answering (stream closed, control socket broken). detail is for people."""
+    """设备不再应答（流已关闭、控制套接字损坏）。detail 是给人看的。"""
 
     def __init__(self, detail: str) -> None:
         super().__init__(detail)
@@ -50,10 +50,10 @@ class ControllerError(Exception):
 
 
 class FrameSlot:
-    """The newest frame only. publish() replaces it; readers wait for one newer than they have seen.
+    """只保留最新的一帧。publish() 替换它；读取方等待比自己见过的更新的一帧。
 
-    convert turns what the producer published into BGR pixels. It runs on the first read of a frame,
-    outside the lock, so a decoder publishing 60 frames a second pays nothing for frames nobody reads.
+    convert 把生产者发布的内容转换成 BGR 像素。它在某一帧第一次被读取时运行，
+    并且在锁之外，因此每秒发布 60 帧的解码器不会为没人读取的帧付出代价。
     """
 
     def __init__(self) -> None:
@@ -62,7 +62,7 @@ class FrameSlot:
         self._raw: Any = None
         self._convert: Callable[[Any], np.ndarray] | None = None
         self._t = 0.0
-        self._frame: Frame | None = None  # the newest one, once converted
+        self._frame: Frame | None = None  # 最新的一帧，转换之后
         self._closed = False
 
     @property
@@ -85,7 +85,7 @@ class FrameSlot:
             self._cond.notify_all()
 
     def wait(self, after_seq: int, timeout: float) -> Frame | None:
-        """The newest frame if it is newer than after_seq; waits up to timeout seconds for one."""
+        """最新一帧，如果它比 after_seq 更新；最多等待 timeout 秒。"""
         deadline = time.perf_counter() + max(0.0, timeout)
         with self._cond:
             while self._seq <= after_seq and not self._closed:
@@ -108,58 +108,58 @@ class FrameSlot:
 
 
 class Controller(ABC):
-    """A device seen through its screen: grab() the newest frame, tap() a point of it."""
+    """通过屏幕看到的设备：grab() 取最新一帧，tap() 点击其中一点。"""
 
     @abstractmethod
     def open(self) -> None:
-        """Connect and start capturing; blocks until the first frame can come. Raises AppError."""
+        """连接并开始采集；阻塞直到第一帧可以到来。抛出 AppError。"""
 
     @abstractmethod
     def close(self) -> None:
-        """Stop everything; safe to call more than once, and from any thread."""
+        """停止一切；可以多次调用，也可以从任何线程调用。"""
 
     @property
     @abstractmethod
     def alive(self) -> bool:
-        """False once the stream or the control channel has failed or was closed."""
+        """流或控制通道失败或被关闭之后为 False。"""
 
     @property
     def error(self) -> str | None:
-        """Why it is no longer alive, for people; None while alive or after a normal close."""
+        """它为何不再存活，给人看；存活时或正常关闭后为 None。"""
         return None
 
     def info(self) -> dict[str, Any]:
-        """What the page shows about the device and the stream."""
+        """页面上显示的关于设备和流的信息。"""
         return {}
 
     @abstractmethod
     def grab(self, after_seq: int = 0, timeout: float = 0.0) -> Frame | None:
-        """The newest frame when it is newer than after_seq, waiting up to timeout seconds."""
+        """最新一帧，当它比 after_seq 更新时；最多等待 timeout 秒。"""
 
     @abstractmethod
     def tap(self, x: float, y: float, *, width: int, height: int, press_s: float,
             abort: threading.Event | None = None) -> TapTiming:
-        """Touch (x, y), pixels of a frame of size width × height, for press_s seconds.
+        """触摸 (x, y)，坐标是大小为 width × height 的帧的像素，持续 press_s 秒。
 
-        The finger is always lifted, also when abort is set during the press (the press is cut short).
-        Raises ControllerError when the device cannot be reached.
+        手指总会被抬起，即使按下期间 abort 被置位（按下会被提前截断）也一样。
+        设备无法访问时抛出 ControllerError。
         """
 
     def swipe(self, x1: float, y1: float, x2: float, y2: float, *, width: int, height: int, duration_s: float,
               abort: threading.Event | None = None) -> TapTiming:
-        """Put a finger down at (x1, y1), move it to (x2, y2) in duration_s seconds, lift it (pixels of a frame of
-        size width × height). abort stops the move where it is and lifts the finger. Raises ControllerError."""
+        """在 (x1, y1) 按下手指，在 duration_s 秒内移动到 (x2, y2)，再抬起（坐标是大小为 width × height 的帧的
+        像素）。abort 让移动停在当前位置并抬起手指。抛出 ControllerError。"""
         raise ControllerError("这个设备不支持滑动")
 
     def back(self) -> None:
-        """Press and release the Android back key. Raises ControllerError."""
+        """按下并释放 Android 返回键。抛出 ControllerError。"""
         raise ControllerError("这个设备不支持返回键")
 
 
 class ImageSequenceController(Controller):
-    """Plays images at a fixed rate, then stays on the last one (or loops); taps are only recorded.
+    """以固定速率播放图像，然后停在最后一张（或循环）；点击只被记录。
 
-    For tests and offline replays: nothing is sent anywhere.
+    用于测试和离线回放：不会向任何地方发送任何东西。
     """
 
     def __init__(self, images: Sequence[np.ndarray] | Callable[[int], np.ndarray | None], *, fps: float = 30.0,

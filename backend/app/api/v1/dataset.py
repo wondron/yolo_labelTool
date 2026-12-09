@@ -1,4 +1,4 @@
-"""生成数据集: data.yaml, train.txt and val.txt."""
+"""生成数据集：data.yaml、train.txt 和 val.txt。"""
 
 from __future__ import annotations
 

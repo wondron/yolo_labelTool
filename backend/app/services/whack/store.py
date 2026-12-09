@@ -1,23 +1,23 @@
-"""whack.db: the sessions, every mole with its outcome (mole_events) and every tap on it (clicks).
+"""whack.db：场次、每只地鼠及其结果（mole_events），以及落在它身上的每次点击（clicks）。
 
-Killed by us (打掉) and stolen (被抢) are both outcome killed, told apart by effect_role (kill_self /
-kill_other); escaped is a time-out (超时). The reads below speak of the four results.
+我们打掉的（打掉）和被抢的（被抢）都是结果 killed，由 effect_role 区分（kill_self /
+kill_other）；escaped 是超时（超时）。下面的读取按这四种结果来表述。
 
-One writer thread owns the writing connection: the loop hands records over through a queue and never
-waits for the disk. The keyframes (JPEG, next to the database) are written by the same thread. Readers
-(the stats endpoints) open connections of their own; WAL lets them read while it writes.
+一个写入线程独占写入连接：循环通过队列交出记录，从不
+等待磁盘。关键帧（JPEG，在数据库旁边）由同一个线程写入。读取方
+（统计接口）打开自己的连接；WAL 使它们可以在写入的同时读取。
 
-Every t_* is time.perf_counter() seconds of the backend process that recorded it: comparable within a
-session (sessions.t_start is on the same clock), not across restarts. started_at says when, for people.
-Ids are handed out here, before the rows are written, so a keyframe can carry its mole's id.
+每个 t_* 都是记录它的后端进程的 time.perf_counter() 秒：在一个场次内可比较
+（sessions.t_start 在同一个时钟上），跨重启则不可比较。started_at 说明是什么时候，供人阅读。
+Id 在这里分配，在写入行之前，因此关键帧可以带上它的地鼠的 id。
 
-A small mole (小怪) is recorded in a hole (slot 0, 1 …), a boss (大怪) in a boss place (slot -1, -2 …): the
-kind of a record is what the tracker made of it then, whatever the roles of the classes are now.
+小怪记录在一个洞中（slot 0, 1 …），大怪记录在一个大怪位置中（slot -1, -2 …）：
+一条记录的种类是跟踪器当时对它的判断，与各类别现在的作用无关。
 
-Records can be taken out again (数据管理, cleanup.py). A span of time taken out of a session that stays is
-written down in purges, and the reads here leave it out of the time spent tapping, so rates per minute stay
-right. Ids are never handed out twice (meta keeps the highest ones): what was taken out can come back under
-the ids it had, and its keyframes never meet those of later records.
+记录可以再次被移出（数据管理，cleanup.py）。从一个仍然保留的场次中移出的一段时间
+会记入 purges，这里的读取会把它从点击所用的时间中排除，因此每分钟的比率保持
+正确。Id 永远不会重复分配（meta 保存最大的那些）：被移出的内容可以带着它原来的
+id 回来，它的关键帧永远不会与之后记录的关键帧冲突。
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ logger = logging.getLogger("whack.store")
 DB_NAME = "whack.db"
 KEYFRAME_DIR = "keyframes"
 KEYFRAME_NAME = re.compile(r"^\d{1,12}_(appear|last|effect)\.jpg$")
-# What the page calls a result → (outcome, effect_role) in mole_events
+# 页面所称的结果 → mole_events 中的 (outcome, effect_role)
 RESULTS: dict[str, tuple[str, str | None]] = {
     "killed": (MoleOutcome.KILLED.value, "kill_self"),
     "stolen": (MoleOutcome.KILLED.value, "kill_other"),
@@ -57,16 +57,16 @@ RESULTS: dict[str, tuple[str, str | None]] = {
 }
 _BATCH = 200
 
-KIND_SMALL = "small"  # 小怪: one hole
-KIND_BOSS = "boss"  # 大怪: a boss place
+KIND_SMALL = "small"  # 小怪：一个洞
+KIND_BOSS = "boss"  # 大怪：一个大怪位置
 TREND_AXES = ("timeline", "hour")
-# The timeline cuts every session into pieces of one width, from the session's start. Left to itself it
-# takes the smallest of these that keeps the whole range to AUTO_PIECES pieces; past that, one per session.
+# 时间线把每个场次从场次开始起切成相同宽度的片段。不指定时它
+# 取这些值中能使整个范围保持在 AUTO_PIECES 个片段以内的最小值；超过时，每个场次一个片段。
 NICE_PIECES_S = (60, 120, 300, 600, 900, 1800, 3600, 7200, 14400)
 AUTO_PIECES = 30
 MAX_PIECES = 1000
-# A session's last piece shorter than this share of the width joins the piece before it: a few seconds
-# would make a per-minute rate out of one or two moles
+# 场次的最后一个片段若短于宽度的这个比例，就并入前一个片段：几秒钟
+# 会让一两只地鼠算出一个每分钟速率
 TAIL_SHARE = 1 / 3
 
 TABLES = """
@@ -153,9 +153,9 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 """
 SCHEMA = "PRAGMA journal_mode = WAL;" + TABLES
-# Columns that came after the first databases were written: a table that lacks one gains it
+# 在最早的数据库写出之后才出现的列：缺少某列的表会补上它
 ADDED_COLUMNS = (("clicks", "stake", "INTEGER"), ("clicks", "balance", "INTEGER"))
-# meta key → the table whose ids it remembers
+# meta key → 它记录其 id 的表
 ID_KEYS = (("last_session", "sessions"), ("last_mole", "mole_events"))
 
 
@@ -164,8 +164,8 @@ def _now() -> str:
 
 
 def add_columns(connection: sqlite3.Connection) -> None:
-    """A database written by an older version gains the columns that came since (ADDED_COLUMNS); the rows
-    there are have nothing in them."""
+    """旧版本写出的数据库会补上之后出现的列（ADDED_COLUMNS）；已有的行
+    在这些列中没有内容。"""
     for table, column, kind in ADDED_COLUMNS:
         have = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
         if have and column not in have:
@@ -220,25 +220,25 @@ def _draw(image: np.ndarray, box: Box | None, color: tuple[int, int, int], click
     return out
 
 
-# -- what to expect -----------------------------------------------------------------------------
+# -- 预期 -----------------------------------------------------------------------------
 
-# The latest killed ones of a type say how many taps the next one takes. On the recorded games their median
-# was off by as little as the median of all of them (30 to 50 of them a little less, 10 more), and half of
-# the next ones fell between their quartiles, nine in ten under their ninth decile
+# 某类型最近被打掉的那些说明下一只要多少次点击。在录制的游戏中，它们的中位数
+# 偏差小到与全部的中位数一样（30 到 50 个时略小，10 个时更大），并且一半的
+# 下一只落在它们的四分位数之间，十分之九低于它们的第九十分位数
 FORECAST_WINDOW = 30
-FORECAST_MIN = 5  # fewer samples than this say nothing
-# Whether the window differs from what came before it: from this many samples before it at most, with at
-# least TREND_MIN in each, and only when chance alone would give a shift this clear less often than TREND_P
-# (one in a hundred: a dozen types are looked at together, and one in twenty would cry wolf every other time)
+FORECAST_MIN = 5  # 样本少于这个数说明不了什么
+# 窗口是否与它之前的不同：最多取窗口之前这么多样本，
+# 每边至少 TREND_MIN 个，并且只有当偶然本身产生这么明显的偏移的频率低于 TREND_P 时
+# （百分之一：同时查看十几个类型，二十分之一会隔一次就误报一次）
 TREND_BEFORE = 90
 TREND_MIN = 10
 TREND_P = 0.01
 
 
 def rank_shift(after: Sequence[float], before: Sequence[float]) -> tuple[float, float] | None:
-    """Whether `after` runs higher or lower than `before`, by ranks (the Mann–Whitney U test, ties corrected,
-    normal approximation): how far, -1 … 1 (the share of pairs in which the one of `after` is the greater,
-    less the share in which it is the smaller), and the two-sided p-value. None when either is empty."""
+    """`after` 是否比 `before` 更高或更低，按秩判断（Mann–Whitney U 检验，修正并列，
+    正态近似）：差多少，-1 … 1（`after` 的那个更大的配对比例，
+    减去它更小的配对比例），以及双侧 p 值。任一方为空时为 None。"""
     n1, n2 = len(after), len(before)
     if n1 == 0 or n2 == 0:
         return None
@@ -250,23 +250,23 @@ def rank_shift(after: Sequence[float], before: Sequence[float]) -> tuple[float, 
         end = start
         while end < total and pooled[end][0] == pooled[start][0]:
             end += 1
-        # Equal values share the mean of the ranks start + 1 … end
+        # 相等的值共享秩 start + 1 … end 的平均值
         rank_sum += (start + 1 + end) / 2 * sum(1 for index in range(start, end) if pooled[index][1] == 0)
         ties += (end - start) ** 3 - (end - start)
         start = end
     u = rank_sum - n1 * (n1 + 1) / 2
     variance = n1 * n2 / 12 * (total + 1 - ties / (total * (total - 1)))
-    if variance <= 0:  # every value the same
+    if variance <= 0:  # 所有值都相同
         return 0.0, 1.0
     z = max(0.0, abs(u - n1 * n2 / 2) - 0.5) / math.sqrt(variance)
     return 2 * u / (n1 * n2) - 1, math.erfc(z / math.sqrt(2))
 
 
 def forecast(samples: Sequence[int]) -> dict[str, Any] | None:
-    """How many taps the next one of a type will take, from the taps its killed ones took (oldest first): the
-    median of the latest FORECAST_WINDOW of them (expected), their middle half (low … high) and what nine in
-    ten of them stayed under (p90). trend: whether they took more (up) or fewer (down) than those before
-    them, or neither (flat); None when there are too few to tell. None: too few samples for a forecast."""
+    """根据某类型被打掉的那些所用的点击数（最旧的在前），下一只要多少次点击：最近
+    FORECAST_WINDOW 个的中位数（expected）、它们中间的一半（low … high），以及十分之九
+    低于的值（p90）。trend：它们是否比之前的那些用了更多（up）或更少（down）的点击，
+    或都不是（flat）；太少而无法判断时为 None。None：样本太少，无法预测。"""
     if len(samples) < FORECAST_MIN:
         return None
     recent = list(samples[-FORECAST_WINDOW:])
@@ -286,19 +286,19 @@ def forecast(samples: Sequence[int]) -> dict[str, Any] | None:
     return out
 
 
-# -- over time --------------------------------------------------------------------------------
+# -- 随时间 --------------------------------------------------------------------------------
 
 
 def _result(outcome: str, effect_role: str | None) -> str:
-    """killed (打掉, by us), stolen (被抢), escaped (超时) or uncertain."""
+    """killed（打掉，我们打掉的）、stolen（被抢）、escaped（超时）或 uncertain。"""
     if outcome == MoleOutcome.KILLED.value:
         return "stolen" if effect_role == "kill_other" else "killed"
     return outcome
 
 
 def pieces(duration: float, width: float) -> int:
-    """Into how many pieces of `width` seconds the timeline cuts a session of `duration` seconds (width 0:
-    the whole session is one); a short last piece joins the one before it."""
+    """时间线把时长为 `duration` 秒的场次切成多少个 `width` 秒的片段（width 0：
+    整个场次算一个）；短的最后一个片段并入前一个。"""
     if width <= 0:
         return 1
     count = max(1, math.ceil(duration / width))
@@ -308,8 +308,8 @@ def pieces(duration: float, width: float) -> int:
 
 
 def auto_width(durations: Iterable[float]) -> int:
-    """The width the timeline takes when none is asked for: the smallest of NICE_PIECES_S that keeps it to
-    AUTO_PIECES pieces, else 0 (one piece per session)."""
+    """未要求宽度时时间线采用的宽度：NICE_PIECES_S 中能使它保持在
+    AUTO_PIECES 个片段以内的最小值，否则为 0（每个场次一个片段）。"""
     durations = list(durations)
     for width in NICE_PIECES_S:
         if sum(pieces(duration, width) for duration in durations) <= AUTO_PIECES:
@@ -318,7 +318,7 @@ def auto_width(durations: Iterable[float]) -> int:
 
 
 def hours_covered(start: datetime, duration: float) -> dict[int, float]:
-    """Seconds of [start, start + duration) in each hour of the day (local time of start)."""
+    """[start, start + duration) 在一天中每个小时里的秒数（start 的本地时间）。"""
     covered: dict[int, float] = {}
     at, end = start, start + timedelta(seconds=max(duration, 0.0))
     while at < end:
@@ -329,8 +329,8 @@ def hours_covered(start: datetime, duration: float) -> dict[int, float]:
 
 
 def kept(duration: float, cuts: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
-    """What is left of a session of `duration` seconds once the stretches taken out of it are gone: the
-    stretches that still count, in order. All in seconds from the session's start."""
+    """时长为 `duration` 秒的场次在去掉从中移出的时间段之后剩下的部分：仍然
+    计入的时间段，按顺序。全部为从场次开始起的秒数。"""
     left: list[tuple[float, float]] = []
     at = 0.0
     for low, high in sorted((max(0.0, low), min(duration, high)) for low, high in cuts):
@@ -345,18 +345,18 @@ def kept(duration: float, cuts: Iterable[tuple[float, float]]) -> list[tuple[flo
 
 
 def overlap(spans: Iterable[tuple[float, float]], low: float, high: float) -> float:
-    """Seconds of [low, high) that lie in the spans."""
+    """[low, high) 中位于这些时间段内的秒数。"""
     return sum(max(0.0, min(high, end) - max(low, start)) for start, end in spans)
 
 
 def duration_of(row: sqlite3.Row) -> float:
-    """How long a session went on: till it ended, or (never ended: the backend stopped) its last outcome.
-    The row has t_start, t_end and last (its latest t_decided)."""
+    """一个场次持续了多久：直到它结束，或（从未结束：后端停止了）它的最后一个结果。
+    该行有 t_start、t_end 和 last（它最新的 t_decided）。"""
     return max([0.0, *(end - row["t_start"] for end in (row["t_end"], row["last"]) if end is not None)])
 
 
 def cuts_of(connection: sqlite3.Connection, session_id: int | None = None) -> dict[int, list[tuple[float, float]]]:
-    """The stretches taken out of each session (purges), in seconds from its start."""
+    """从每个场次中移出的时间段（purges），从场次开始起的秒数。"""
     where, params = ("WHERE p.session_id = ?", [session_id]) if session_id is not None else ("", [])
     cuts: dict[int, list[tuple[float, float]]] = {}
     for sid, low, high in connection.execute(
@@ -367,14 +367,14 @@ def cuts_of(connection: sqlite3.Connection, session_id: int | None = None) -> di
 
 
 def last_id(connection: sqlite3.Connection, table: str, key: str) -> int:
-    """The highest id ever handed out in `table`, also when the row that had it was taken out since."""
+    """`table` 中曾经分配过的最大 id，即使拥有它的行之后被移出也算。"""
     highest = connection.execute(f"SELECT COALESCE(MAX(id), 0) FROM {table}").fetchone()[0]
     noted = connection.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
     return max(highest, noted[0] if noted else 0)
 
 
 def keep_ids(connection: sqlite3.Connection) -> None:
-    """Writes down the highest ids there are, before rows leave the tables: see last_id."""
+    """在行离开表之前记下现有的最大 id：见 last_id。"""
     for key, table in ID_KEYS:
         connection.execute(
             f"INSERT INTO meta (key, value) VALUES (?, (SELECT COALESCE(MAX(id), 0) FROM {table}))"
@@ -382,7 +382,7 @@ def keep_ids(connection: sqlite3.Connection) -> None:
 
 
 def local_time(text: str) -> datetime | None:
-    """A started_at as a moment with its zone (one without a zone is taken as local time)."""
+    """带时区的时刻形式的 started_at（不带时区的按本地时间）。"""
     try:
         moment = datetime.fromisoformat(text)
     except (TypeError, ValueError):
@@ -392,15 +392,15 @@ def local_time(text: str) -> datetime | None:
 
 @dataclass(slots=True)
 class _Cell:
-    """The moles of one series in one piece of time."""
+    """一段时间中某个系列的地鼠。"""
 
     moles: int = 0
     killed: int = 0
     stolen: int = 0
     escaped: int = 0
     uncertain: int = 0
-    taps: int = 0  # on all of them, whatever their outcome
-    kills: list[int] = field(default_factory=list)  # taps of each one counted for 打掉要几下
+    taps: int = 0  # 对所有的，无论它们的结果如何
+    kills: list[int] = field(default_factory=list)  # 每一只所用的点击数，计入 打掉要几下
 
     def add(self, result: str, clicks: int, counted: bool) -> None:
         self.moles += 1
@@ -436,20 +436,20 @@ class WhackStore:
         self._thread: threading.Thread | None = None
         self._next_session = 0
         self._next_mole = 0
-        self.error: str | None = None  # the last write that failed, for the page
+        self.error: str | None = None  # 最后一次失败的写入，供页面显示
         self.written = 0
         self._schema_lock = threading.Lock()
         self._schema_ready = False
-        # Sessions taken out whole (数据管理): a late outcome of one has no session to go to, and is dropped
+        # 被整个移出的场次（数据管理）：它的迟到结果没有可归属的场次，会被丢弃
         self._gone: frozenset[int] = frozenset()
-        # The highest session and mole ids kept outside the database (the trash): new ones go past them too
+        # 在数据库之外（回收站）保存的最大场次 id 和地鼠 id：新的也要越过它们
         self.id_floor: Callable[[], tuple[int, int]] | None = None
 
-    # -- writing ------------------------------------------------------------------------------
+    # -- 写入 ------------------------------------------------------------------------------
 
     def ensure_schema(self, *, create: bool = False) -> bool:
-        """The database has every table: a new one is made (create), one written by an older version gains
-        the tables it lacks. False: there is no database, and none was to be made. Once per process."""
+        """数据库拥有所有表：新的会被创建（create），旧版本写出的会补上
+        它缺少的表。False：没有数据库，也不要求创建。每个进程一次。"""
         with self._schema_lock:
             if not self.path.is_file():
                 self._schema_ready = False
@@ -481,7 +481,7 @@ class WhackStore:
         try:
             connection = sqlite3.connect(self.path, timeout=10.0)
             try:
-                # Never an id twice: past the highest there is, and past those taken out since
+                # 绝不重复使用 id：越过现有的最大 id，也越过之后被移出的那些
                 self._next_session = max(self._next_session, last_id(connection, "sessions", "last_session"))
                 self._next_mole = max(self._next_mole, last_id(connection, "mole_events", "last_mole"))
             finally:
@@ -497,17 +497,17 @@ class WhackStore:
         self._thread.start()
 
     def raise_ids(self, session_id: int, mole_id: int) -> None:
-        """Records came back (数据管理) with ids up to these: the next ones go past them."""
+        """记录被移回（数据管理）时带来的 id 最大到这些：接下来的 id 排在它们之后。"""
         with self._lock:
             self._next_session = max(self._next_session, session_id)
             self._next_mole = max(self._next_mole, mole_id)
 
     def forget_sessions(self, session_ids: Iterable[int]) -> None:
-        """These sessions were taken out whole: what the loop still hands over for them is dropped."""
+        """这些场次被整个移出了：循环仍为它们交出的内容会被丢弃。"""
         self._gone = self._gone | frozenset(session_ids)
 
     def recall_sessions(self, session_ids: Iterable[int]) -> None:
-        """These sessions are back."""
+        """这些场次回来了。"""
         self._gone = self._gone - frozenset(session_ids)
 
     def begin_session(self, info: SessionInfo, t_start: float) -> int:
@@ -530,7 +530,7 @@ class WhackStore:
         return mole_id
 
     def flush(self, timeout: float = 10.0) -> bool:
-        """Wait until everything handed over so far is written."""
+        """等待到目前为止交出的一切都已写入。"""
         if self._thread is None:
             return True
         done = threading.Event()
@@ -665,7 +665,7 @@ class WhackStore:
             raise
         self.written += 1
 
-    # -- reading ------------------------------------------------------------------------------
+    # -- 读取 ------------------------------------------------------------------------------
 
     def _reader(self) -> sqlite3.Connection | None:
         if not self.ensure_schema():
@@ -675,14 +675,14 @@ class WhackStore:
         return connection
 
     def stats(self, *, session_id: int | None = None, effect_role: str | None = None) -> dict[str, Any]:
-        """Per type: how many taps knocked it out (the mode, its share, the sample size and the whole
-        distribution), how many the next one will take (forecast), how long the killed ones were up, plus
-        how many escaped or stayed uncertain, all the taps it got (and on which results they went) and
-        whether it is a boss. Uncertain moles are never in a sample.
+        """按类型：打掉它用了多少次点击（众数、它的占比、样本量和完整
+        分布）、下一只要多少次（预测）、被打掉的那些在场上多久，加上
+        逃脱或仍不确定的数量、它得到的所有点击（以及它们落在哪些结果上），以及
+        它是否是大怪。不确定的地鼠从不进入样本。
 
-        summary: the sessions with records in the range, how long tapping went on in them (the stretches
-        taken out of them left out), and how long after an animal was first seen our first tap fell on it
-        (the median; uncertain ones left out)."""
+        summary：范围内有记录的场次、其中点击持续的时间（从中移出的
+        时间段除外），以及从动物首次出现到我们第一次点击落在它身上的时间
+        （中位数；不确定的除外）。"""
         connection = self._reader()
         if connection is None:
             return {"classes": [], "total_samples": 0, "total_moles": 0, "reasons": {},
@@ -734,7 +734,7 @@ class WhackStore:
             item["tap_split"][_result(row["outcome"], row["effect_role"])] += row["taps"] or 0
             if row["outcome"] == MoleOutcome.KILLED.value and row["effect_role"] in ("kill_self", "kill_other"):
                 item[row["effect_role"]] += row["n"]
-        for row in killed:  # oldest first: the forecast reads the latest ones
+        for row in killed:  # 最旧的在前：预测读取最近的那些
             if effect_role is not None and row["effect_role"] != effect_role:
                 continue
             item = entry(row["class_name"])
@@ -770,7 +770,7 @@ class WhackStore:
                 "escaped": item["escaped"], "uncertain": item["uncertain"],
             })
         out.sort(key=lambda item: (-item["samples"], item["class_name"]))
-        # How long tapping went on: each session as long as it lasted, less the stretches taken out of it
+        # 点击持续了多久：每个场次按它持续的时长，减去从中移出的时间段
         seconds = sum(high - low for row in spans for low, high in kept(duration_of(row), cuts.get(row["id"], ())))
         waits = [row[0] for row in delays if row[0] is not None]
         return {
@@ -786,16 +786,16 @@ class WhackStore:
 
     def trend(self, *, session_id: int | None = None, effect_role: str | None = None, axis: str = "timeline",
               width: int | None = None) -> dict[str, Any]:
-        """The moles cut into pieces of time, counted per kind (small / boss) and per type.
+        """把地鼠切成时间片段，按种类（小怪 / 大怪）和按类型计数。
 
-        axis timeline: every session (with records) from its start, in pieces of `width` seconds (0: the
-        whole session is one piece; None: auto_width), sessions one after the other. axis hour: the hours
-        of the day (local time), all sessions together. A mole is in the piece it was first seen in.
+        axis timeline：每个（有记录的）场次从它开始起，按 `width` 秒的片段划分（0：
+        整个场次算一个片段；None：auto_width），场次一个接一个。axis hour：一天中的
+        小时（本地时间），所有场次合在一起。地鼠归入它首次出现的片段。
 
-        Per piece: how long it is (span_s, timeline only: its width, or what was left of the session), how
-        long tapping went on in it (seconds, for rates: a stretch taken out of the session does not count),
-        and per series the moles by result, all the taps on them, and how many taps the killed ones took
-        (the effect_role ones when given)."""
+        每个片段：它有多长（span_s，仅 timeline：它的宽度，或场次剩下的部分）、
+        其中点击持续了多久（秒，用于速率：从场次中移出的时间段不计入），
+        以及每个系列按结果划分的地鼠、落在它们身上的所有点击，以及被打掉的那些用了多少次点击
+        （给出 effect_role 时为其中该 effect_role 的那些）。"""
         if axis not in TREND_AXES:
             raise errors.validation_error(f"axis 只能是 {' / '.join(TREND_AXES)}")
         empty: dict[str, Any] = {"axis": axis, "width": None, "buckets": [], "kinds": [], "classes": []}
@@ -819,7 +819,7 @@ class WhackStore:
         if not sessions:
             return empty
         durations = {row["id"]: duration_of(row) for row in sessions}
-        # What still counts of each one: all of it, less the stretches taken out
+        # 每一个仍然计入的部分：全部，减去移出的时间段
         spans = {sid: kept(duration, cuts.get(sid, ())) for sid, duration in durations.items()}
         buckets: list[dict[str, Any]] = []
         if axis == "timeline":
@@ -835,7 +835,7 @@ class WhackStore:
                 first[sid] = len(buckets)
                 for k in range(counts[sid]):
                     offset = k * width
-                    end = durations[sid] if k == counts[sid] - 1 else offset + width  # the last one takes the rest
+                    end = durations[sid] if k == counts[sid] - 1 else offset + width  # 最后一个取剩余部分
                     buckets.append({
                         "session_id": sid,
                         "start": start and (start + timedelta(seconds=offset)).isoformat(timespec="seconds"),
@@ -872,7 +872,7 @@ class WhackStore:
 
         kinds: dict[str, list[_Cell]] = {}
         classes: dict[str, list[_Cell]] = {}
-        bosses: dict[str, list[int]] = {}  # type -> [moles in a hole, moles in a boss place]
+        bosses: dict[str, list[int]] = {}  # type -> [洞中的地鼠, 大怪位置中的地鼠]
         for sid, rel, boss, name, outcome, role, clicks in moles:
             position = place(sid, rel)
             if position is None:
@@ -900,8 +900,8 @@ class WhackStore:
         }
 
     def sessions(self, limit: int = 100) -> list[dict[str, Any]]:
-        """The sessions, newest first. lasted_s: how long each went on (till it ended, or its last outcome
-        when it never did); purged_s: how much of that was taken out since (数据管理)."""
+        """场次，最新的在前。lasted_s：每个场次持续了多久（直到它结束，或它从未结束时的
+        最后一个结果）；purged_s：此后其中有多少被移出（数据管理）。"""
         connection = self._reader()
         if connection is None:
             return []
@@ -945,10 +945,10 @@ class WhackStore:
                result: str | None = None, before_id: int | None = None, limit: int = 100,
                from_s: float | None = None, to_s: float | None = None,
                with_keyframes: bool = False) -> list[dict[str, Any]]:
-        """kind: small (小怪) or boss (大怪), told by where it was recorded, as the statistics tell them.
-        result: killed (by us), stolen, escaped or uncertain. from_s / to_s: only those first seen this
-        many seconds after their session started, or later / before that (a piece of the timeline).
-        with_keyframes: only those with a keyframe kept (自动截图)."""
+        """kind：small（小怪）或 boss（大怪），按它被记录的位置区分，与统计的区分方式一样。
+        result：killed（我们打掉的）、stolen、escaped 或 uncertain。from_s / to_s：只取在其场次开始后这么
+        多秒或更晚 / 在那之前首次出现的那些（时间线的一段）。
+        with_keyframes：只取保留了关键帧的那些（自动截图）。"""
         connection = self._reader()
         if connection is None:
             return []
@@ -981,7 +981,7 @@ class WhackStore:
         return [self._event(row) for row in rows]
 
     def known(self, mole_ids: Iterable[int]) -> set[int]:
-        """Which of these moles are in the database (a few ids: what the page shows as the latest ones)."""
+        """这些地鼠中哪些在数据库里（少量 id：页面显示为最近的那些）。"""
         ids = sorted(set(mole_ids))
         connection = self._reader() if ids else None
         if connection is None:
@@ -993,7 +993,7 @@ class WhackStore:
             connection.close()
 
     def event(self, mole_id: int) -> dict[str, Any] | None:
-        """One mole with its taps."""
+        """一只地鼠及其点击。"""
         connection = self._reader()
         if connection is None:
             return None
@@ -1026,7 +1026,7 @@ class WhackStore:
             "vote_share": row["vote_share"], "votes": json.loads(row["votes"]), "frames": row["frames"],
             "outcome": row["outcome"], "reason": row["reason"], "effect_class": row["effect_class"],
             "effect_role": row["effect_role"], "clicks": row["clicks"], "created_at": row["created_at"],
-            # milliseconds after it was first seen
+            # 它首次出现之后的毫秒数
             "confirm_ms": since(row["t_confirm"]), "first_click_ms": since(row["t_first_click"]),
             "last_click_ms": since(row["t_last_click"]), "last_seen_ms": since(row["t_last_seen"]),
             "vanish_ms": since(row["t_vanish"]), "effect_ms": since(row["t_effect"]),

@@ -26,12 +26,12 @@ def create_lifespan(settings: Settings):
         try:
             yield
         finally:
-            # Both stop between two frames; the page offers to continue an extraction later
+            # 两者都在两帧之间停下；页面之后可以继续抽帧
             await run_in_threadpool(runtime.worker.stop)
             await run_in_threadpool(runtime.auto_label_worker.stop)
-            await run_in_threadpool(runtime.auto_label.close)  # the model kept for single frames
+            await run_in_threadpool(runtime.auto_label.close)  # 为单帧保留的模型
             await run_in_threadpool(runtime.video_detect.stop)
-            # Lifts the finger, records what is open, lets go of the device, writes the rest
+            # 抬起手指，记录尚未结束的内容，释放设备，写入剩余部分
             await run_in_threadpool(runtime.whack.close)
             logger.info("stopped")
 

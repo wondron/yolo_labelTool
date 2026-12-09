@@ -1,19 +1,19 @@
-"""低置信度截图: frames the model was unsure of, kept to be annotated and trained on.
+"""低置信度截图：模型不确定的帧，保留下来以便标注和训练。
 
-While tapping, the loop asks the model for boxes down to lowconf_min as well; the tracker, the preview and the
-flows still get only what they got before, so nothing changes for them. A frame with a box of confidence
-lowconf_min up to (not including) lowconf_max is one the model may be getting wrong: an animal it hardly sees,
-one it is torn between two types of, an effect it half reads. UnsurePicker keeps such a frame unless
+点击期间，循环还会向模型要求低至 lowconf_min 的框；跟踪器、预览和
+流程仍然只得到它们之前得到的内容，因此对它们没有任何变化。带有置信度从
+lowconf_min 到（不含）lowconf_max 的框的帧，是模型可能判断错误的帧：它几乎看不到的动物、
+它在两个类型之间犹豫的动物、它只读出一半的特效。UnsurePicker 保留这样的帧，除非
 
-    - one was kept less than lowconf_gap_s seconds before it,
-    - each of its unsure boxes is where one of the same class was in a frame kept less than SAME_SPOT_S
-      seconds before (the same animal, still unsure: one picture of it does for a while),
-    - lowconf_max_frames of the session are kept already.
+    - 在它之前不到 lowconf_gap_s 秒保留过一帧，
+    - 它的每个不确定的框，都在不到 SAME_SPOT_S 秒之前保留的某一帧中同类框所在的位置
+      （同一只动物，仍然不确定：一段时间内有它的一张图就够了），
+    - 该场次已经保留了 lowconf_max_frames 帧。
 
-HardFrameKeeper writes the kept frames one after the other in a thread of its own, through its sink: into the
-save directory as a video of the session (app.services.keep_hard_frames), the raw picture with every box the
-model found down to lowconf_min as suggestions, to be confirmed or corrected like those of 自动标注. When the
-disk does not keep up, a frame that finds QUEUE others waiting is dropped and counted: the loop never waits.
+HardFrameKeeper 在它自己的线程中通过它的 sink 逐个写入保留的帧：作为该场次的一个视频写入
+保存位置（app.services.keep_hard_frames），原始画面加上模型找到的低至 lowconf_min 的每个框
+作为建议，像 自动标注 的那些一样等待确认或修正。当
+磁盘跟不上时，发现已有 QUEUE 个其他帧在等待的帧会被丢弃并计数：循环从不等待。
 """
 
 from __future__ import annotations
@@ -34,9 +34,9 @@ from app.services.whack.config import WhackConfig
 logger = logging.getLogger("whack.lowconf")
 
 SAME_SPOT_S = 10.0
-SAME_SPOT_IOU = 0.5  # boxes of one class overlapping this much are one spot
-QUEUE = 8  # frames waiting to be written, at most (some 2 MB each in memory)
-CLOSE_WAIT_S = 5.0  # what is still waiting at shutdown is written for this long at most
+SAME_SPOT_IOU = 0.5  # 同一类别的框重叠这么多时算同一个位置
+QUEUE = 8  # 等待写入的帧，最多这么多（内存中每帧约 2 MB）
+CLOSE_WAIT_S = 5.0  # 关闭时仍在等待的内容最多写入这么长时间
 
 Box = tuple[float, float, float, float]
 
@@ -46,7 +46,7 @@ def _box(found: Detection) -> Box:
 
 
 def overlap(a: Box, b: Box) -> float:
-    """Intersection over union of two boxes: 0 apart, 1 the same."""
+    """两个框的交并比：分离时为 0，相同时为 1。"""
     width = min(a[2], b[2]) - max(a[0], b[0])
     height = min(a[3], b[3]) - max(a[1], b[1])
     if width <= 0 or height <= 0:
@@ -57,22 +57,22 @@ def overlap(a: Box, b: Box) -> float:
 
 @dataclass(frozen=True, slots=True)
 class HardFrame:
-    """A frame to keep, with what it is written with."""
+    """要保留的一帧，以及写入它时所用的内容。"""
 
     session_id: int
-    session_t0: float  # time.perf_counter() when the session started: the frames are numbered from it
-    t: float  # when the frame arrived
+    session_t0: float  # 场次开始时的 time.perf_counter()：帧从它开始编号
+    t: float  # 帧到达的时间
     width: int
     height: int
-    image: np.ndarray  # the raw frame (BGR); nobody changes it
-    found: tuple[Detection, ...]  # every box the model found down to lowconf_min, the surest first
-    unsure: tuple[Detection, ...]  # those of them that made it a frame to keep
-    names: Mapping[int, str]  # the model's classes
+    image: np.ndarray  # 原始帧（BGR）；没有人会改它
+    found: tuple[Detection, ...]  # 模型找到的低至 lowconf_min 的每个框，最确定的在前
+    unsure: tuple[Detection, ...]  # 其中使它成为要保留的帧的那些
+    names: Mapping[int, str]  # 模型的类别
 
 
 @dataclass(frozen=True, slots=True)
 class KeptFrame:
-    """Where a frame went."""
+    """一帧去了哪里。"""
 
     video_key: str
     video_name: str
@@ -87,17 +87,17 @@ class _Spot:
 
 
 class UnsurePicker:
-    """Which frames of a session are kept. Only the loop's thread uses it; others may read its numbers."""
+    """一个场次的哪些帧被保留。只有循环的线程使用它；其他地方可以读取它的数字。"""
 
     def __init__(self) -> None:
         self.session_id: int | None = None
-        self.kept = 0  # frames of the session handed over
+        self.kept = 0  # 交出的场次帧数
         self._last: float | None = None
         self._spots: list[_Spot] = []
 
     def pick(self, session_id: int, t: float, found: Sequence[Detection], config: WhackConfig) -> list[Detection]:
-        """The unsure boxes of a frame that is to be kept; empty when it is not one. A frame of another session
-        than the one before starts the counting over."""
+        """要保留的一帧中不确定的框；不是要保留的帧时为空。与前一帧不属于同一
+        场次的帧会让计数重新开始。"""
         if session_id != self.session_id:
             self.session_id, self.kept, self._last, self._spots = session_id, 0, None, []
         if not config.lowconf or self.kept >= config.lowconf_max_frames:
@@ -118,7 +118,7 @@ class UnsurePicker:
         return any(spot.class_id == found.class_id and overlap(spot.box, box) >= SAME_SPOT_IOU for spot in self._spots)
 
     def full(self, config: WhackConfig) -> bool:
-        """The session has all it may keep."""
+        """场次已保留了它允许保留的全部。"""
         return self.kept >= config.lowconf_max_frames
 
 
@@ -126,11 +126,11 @@ Sink = Callable[[HardFrame], KeptFrame]
 
 
 class HardFrameKeeper:
-    """Writes the frames the picker kept, one at a time, in a thread of its own (started with the first one).
-    Counts, for the page, what became of those of the latest session that handed any over."""
+    """逐个写入挑选器保留的帧，在自己的线程中（随第一帧启动）。
+    为页面统计最近一个交出过帧的场次中这些帧的结果。"""
 
     def __init__(self, sink: Sink | None = None) -> None:
-        self.sink = sink  # None: nowhere to write them (the application wires it)
+        self.sink = sink  # None：没有地方写它们（由应用接线）
         self._queue: queue.Queue[HardFrame | threading.Event | None] = queue.Queue(maxsize=QUEUE)
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -140,10 +140,10 @@ class HardFrameKeeper:
         self._dropped = 0
         self._video: tuple[str, str] | None = None  # key, name
         self._error: str | None = None
-        self._logged: str | None = None  # the failure logged last: one that repeats is logged once
+        self._logged: str | None = None  # 上次记录的失败：重复的失败只记录一次
 
     def offer(self, frame: HardFrame) -> None:
-        """Never waits: a frame that finds the writer too far behind is dropped, and counted."""
+        """从不等待：发现写入方落后太多的帧会被丢弃，并计数。"""
         with self._lock:
             if frame.session_id != self._session:
                 self._session, self._saved, self._dropped, self._video, self._error = frame.session_id, 0, 0, None, None
@@ -160,7 +160,7 @@ class HardFrameKeeper:
                 self._dropped += 1
 
     def flush(self, timeout: float = 10.0) -> bool:
-        """Waits until what was handed over so far is written."""
+        """等待到目前为止交出的内容都已写入。"""
         with self._lock:
             thread = self._thread
         if thread is None:
@@ -173,7 +173,7 @@ class HardFrameKeeper:
         return done.wait(timeout)
 
     def close(self, timeout: float = CLOSE_WAIT_S) -> None:
-        """At shutdown: what waits is written (for `timeout` at most), nothing more is taken."""
+        """关闭时：等待的内容会被写入（最多 `timeout`），不再接收新的。"""
         with self._lock:
             self._closed = True
             thread = self._thread
@@ -182,7 +182,7 @@ class HardFrameKeeper:
         try:
             self._queue.put(None, timeout=timeout)
         except queue.Full:
-            return  # the disk hangs: the thread goes down with the process
+            return  # 磁盘卡住：线程随进程一起结束
         thread.join(timeout)
 
     def status(self) -> dict[str, Any]:
@@ -212,14 +212,14 @@ class HardFrameKeeper:
                 kept = sink(frame)
             except errors.AppError as exc:
                 error = exc.detail
-            except Exception:  # noqa: BLE001 - a frame that cannot be kept must not stop the others
+            except Exception:  # noqa: BLE001 - 一帧无法保留不能阻止其他帧
                 logger.exception("keeping a frame of 低置信度截图 failed")
                 error = "保存低置信度截图失败，请查看后端日志"
         if error is not None and error != self._logged:
             logger.warning("低置信度截图 not kept: %s", error)
         self._logged = error
         with self._lock:
-            if frame.session_id != self._session:  # a later session counts its own
+            if frame.session_id != self._session:  # 之后的场次自己计数
                 return
             if kept is not None:
                 self._saved += 1

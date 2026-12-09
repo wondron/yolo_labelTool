@@ -1,18 +1,18 @@
-"""In-process train / export engine for Yolo26-Annotation.
+"""Yolo26-Annotation 的进程内训练 / 导出引擎。
 
-Calls the existing scripts under ``scripts/`` with the fixed onnxgpu interpreter.
-The annotation backend process must not import ultralytics; this module only uses
-stdlib + existing ``app.core.errors``.
+用固定的 onnxgpu 解释器调用 ``scripts/`` 下已有的脚本。
+标注后端进程不得导入 ultralytics；本模块只使用
+标准库和已有的 ``app.core.errors``。
 
-Public surface (for 后端架构 to wire HTTP later):
+对外接口（供 后端架构 之后接入 HTTP）：
 
-- ``TrainExportEngine`` — ``start_train``, ``start_export``, ``get_job``, ``cancel``,
-  ``apply_default_onnx``, ``is_busy``, ``get_defaults``
-- ``TrainExportJob`` — dataclass matching contract §4.4 (snake_case)
-- ``TrainExportDefaults`` — dataclass for GET defaults
-- ``ApplyDefaultOnnxResult`` — dataclass for default-onnx short path
-- Raises ``app.core.errors.AppError`` with contract codes (§9) before a job is created;
-  after create, failures land on ``job.status=failed`` + Chinese ``job.error``.
+- ``TrainExportEngine`` — ``start_train``、``start_export``、``get_job``、``cancel``、
+  ``apply_default_onnx``、``is_busy``、``get_defaults``
+- ``TrainExportJob`` — 与契约 §4.4 一致的 dataclass（snake_case）
+- ``TrainExportDefaults`` — GET defaults 用的 dataclass
+- ``ApplyDefaultOnnxResult`` — default-onnx 短路径用的 dataclass
+- 在作业创建之前，抛出带契约错误码（§9）的 ``app.core.errors.AppError``；
+  创建之后，失败记录在 ``job.status=failed`` 和中文的 ``job.error`` 上。
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from app.core.enums import TrainExportKind, TrainExportStatus
 
 logger = logging.getLogger("train_export")
 
-# Fixed interpreter — API/engine must never accept an override.
+# 固定的解释器 —— API/引擎绝不能接受覆盖。
 PYTHON_EXE = Path(r"D:\99-tools\anaconda\envs\onnxgpu\python.exe")
 DEFAULT_PRETRAINED_WEIGHTS = Path(r"C:\Users\47202\PROJECT\ultralytics\yolo26n.pt")
 
@@ -43,7 +43,7 @@ REPO_ROOT = BACKEND_DIR.parent
 TRAIN_SCRIPT = REPO_ROOT / "scripts" / "train_yolo26.py"
 EXPORT_SCRIPT = REPO_ROOT / "scripts" / "export_onnx.py"
 
-# Path-policy patch (docs/yolo26-train-export-paths-contract.md): fixed product roots.
+# 路径策略补丁（docs/yolo26-train-export-paths-contract.md）：固定的产品根目录。
 FIXED_PROJECT_REL = "runs"
 FIXED_NAME = "train"
 FIXED_RUN_REL = "runs/train"
@@ -53,7 +53,7 @@ FIXED_LAST_PT_REL = "runs/train/weights/last.pt"
 FIXED_DEFAULT_ONNX_REL = "backend/config/model/yolo26.onnx"
 FIXED_DEFAULT_ONNX_BAK_REL = "backend/config/model/yolo26.onnx.bak"
 
-DEFAULT_PROJECT = REPO_ROOT / "runs"  # abs; alias of FIXED project root
+DEFAULT_PROJECT = REPO_ROOT / "runs"  # 绝对路径；FIXED 项目根目录的别名
 FIXED_PROJECT = DEFAULT_PROJECT
 FIXED_RUN_DIR = FIXED_PROJECT / FIXED_NAME
 FIXED_WEIGHTS_DIR = FIXED_RUN_DIR / "weights"
@@ -74,8 +74,8 @@ ACTIVE_STATUSES = frozenset(
     }
 )
 
-# Epoch lines: "Epoch 12/100" / "Epoch 12/100:". Bare "12/100" is accepted only when
-# the denominator equals the requested job.total_epochs (see _parse_epoch).
+# Epoch 行："Epoch 12/100" / "Epoch 12/100:"。单独的 "12/100" 仅在
+# 分母等于请求的 job.total_epochs 时才接受（见 _parse_epoch）。
 _EPOCH_LABELED_RE = re.compile(
     r"epoch\s*(?:[#:]?\s*)?(?P<cur>\d+)\s*/\s*(?P<total>\d+)",
     re.IGNORECASE,
@@ -117,7 +117,7 @@ class ApplyDefaultOnnxResult:
 
 @dataclass(slots=True)
 class TrainExportJob:
-    """One train or export run; process memory only (restart → gone)."""
+    """一次训练或导出运行；只存在于进程内存中（重启 → 消失）。"""
 
     id: str
     kind: TrainExportKind
@@ -135,10 +135,10 @@ class TrainExportJob:
     log_tail: list[str] = field(default_factory=list)
     log_line_count: int = 0
     log_truncated: bool = False
-    # Internal (not part of wire protocol; backend may omit when serializing)
+    # 内部字段（不属于通信协议；序列化时后端可以省略）
     project: str | None = None
     name: str | None = None
-    _log_buffer_start: int = 0  # absolute index of log_tail[0]
+    _log_buffer_start: int = 0  # log_tail[0] 的绝对下标
     _cancel_requested: bool = False
 
     @property
@@ -155,7 +155,7 @@ def _repo_root() -> Path:
 
 
 def resolve_user_path(text: str | Path) -> Path:
-    """Resolve a client path: absolute as-is; relative against REPO_ROOT (wire form)."""
+    """解析客户端路径：绝对路径原样使用；相对路径相对 REPO_ROOT（通信形式）。"""
     raw = Path(str(text).strip().strip('"'))
     if not raw.is_absolute():
         return (_repo_root() / raw).resolve()
@@ -163,7 +163,7 @@ def resolve_user_path(text: str | Path) -> Path:
 
 
 def is_allowed_product_path(path: Path) -> bool:
-    """True when path is under runs/train or backend/config/model (repo-relative)."""
+    """路径位于 runs/train 或 backend/config/model 之下时为 True（相对仓库）。"""
     try:
         rel = path.resolve().relative_to(_repo_root())
     except (ValueError, OSError):
@@ -182,7 +182,7 @@ def is_allowed_product_path(path: Path) -> bool:
 
 
 def to_wire_path(path: str | Path | None) -> str | None:
-    """Allowlisted product path -> repo-relative with `/`; else None (never leak abs)."""
+    """白名单内的产品路径 -> 用 `/` 表示的仓库相对路径；否则为 None（绝不泄露绝对路径）。"""
     if path is None or str(path).strip() == "":
         return None
     try:
@@ -200,7 +200,7 @@ def to_wire_path(path: str | Path | None) -> str | None:
 def to_data_wire_path(
     path: str | Path | None, *, workspace_root: str | Path | None = None
 ) -> str | None:
-    """P2: strip drive letters; repo-relative if under repo, else workspace-relative."""
+    """P2：去掉盘符；在仓库下则相对仓库，否则相对 workspace。"""
     if path is None or str(path).strip() == "":
         return None
     try:
@@ -225,7 +225,7 @@ def to_data_wire_path(
 def require_allowed_existing(
     text: str, *, missing: str, kind: str
 ) -> Path:
-    """Resolve explicit user path; PATH_NOT_ALLOWED or missing-code; never echo drive paths."""
+    """解析用户显式给出的路径；PATH_NOT_ALLOWED 或缺失错误码；绝不回显带盘符的路径。"""
     try:
         path = resolve_user_path(text)
     except (OSError, ValueError):
@@ -248,9 +248,9 @@ def _is_smoke(path: Path) -> bool:
 
 
 def find_default_weights(runs_dir: Path) -> tuple[Path | None, str | None]:
-    """Mirror ``scripts/export_onnx.py::find_default_weights`` (script is SoT).
+    """与 ``scripts/export_onnx.py::find_default_weights`` 一致（以脚本为准）。
 
-    Returns ``(path, warning_or_None)``. Never picks ``last.pt``.
+    返回 ``(path, warning_or_None)``。从不选择 ``last.pt``。
     """
     runs_dir = runs_dir.expanduser().resolve()
     if not runs_dir.is_dir():
@@ -284,7 +284,7 @@ def _looks_like_onnx(path: Path) -> bool:
             head = fh.read(2048)
     except OSError:
         return False
-    # ONNX ModelProto typically embeds the ASCII marker "onnx"
+    # ONNX ModelProto 通常内嵌 ASCII 标记 "onnx"
     return b"onnx" in head.lower() or head[:1] in (b"\x08", b"\n")
 
 
@@ -306,7 +306,7 @@ def _env_has_onnxslim() -> bool:
 
 
 def _train_env_ready() -> str | None:
-    """Return a Chinese detail if the fixed env/scripts cannot be launched; else None."""
+    """固定的环境/脚本无法启动时返回一条中文 detail；否则为 None。"""
     if not _file_exists(PYTHON_EXE):
         return f"训练环境不可用：找不到解释器 {PYTHON_EXE}"
     if not _file_exists(TRAIN_SCRIPT):
@@ -330,7 +330,7 @@ def _summarize_child_failure(lines: list[str], returncode: int | None) -> str:
         if "onnxslim" in text.lower():
             return "已勾选简化 ONNX，但环境缺少 onnxslim"
         if text:
-            # Keep a short Chinese-facing summary; drop huge traces
+            # 保留一段面向中文用户的简短摘要；丢弃巨大的堆栈
             if len(text) > 240:
                 text = text[:240] + "…"
             return f"任务失败：{text}"
@@ -343,16 +343,16 @@ def _valid_epoch_pair(cur: int, total: int) -> bool:
 
 
 def _parse_epoch(line: str, job: TrainExportJob) -> None:
-    """Update current/total epochs from a log line; ignore batch or scan N/M.
+    """从一行日志更新当前/总 epoch；忽略批次或扫描的 N/M。
 
-    Ultralytics train logs mix epoch fractions ("Epoch 1/1" or a leading "1/1")
-    with batch/scan fractions such as "1/850" or "850/850" (image count). The
-    old optional-Epoch regex treated any N/M as an epoch and raised
-    total_epochs when the denominator was larger, so a 1-epoch run could show
-    1/850. Rules: (1) a token after the word Epoch updates current, and fills
-    total only when it is still unset; a known requested total is never
-    overwritten. (2) otherwise only a fraction whose denominator equals the
-    already-known requested total_epochs may update current_epoch.
+    Ultralytics 训练日志把 epoch 分数（"Epoch 1/1" 或行首的 "1/1"）
+    与批次/扫描分数（如 "1/850" 或 "850/850"，即图像数）混在一起。
+    旧的可选 Epoch 正则把任何 N/M 都当作 epoch，并在分母更大时
+    抬高 total_epochs，因此一次 1 个 epoch 的运行可能显示
+    1/850。规则：(1) Epoch 一词后面的记号更新 current，并且只在
+    total 仍未设置时填入它；已知的请求总数永远不会被
+    覆盖。(2) 否则，只有分母等于
+    已知的请求 total_epochs 的分数才可以更新 current_epoch。
     """
     if job.kind != TrainExportKind.TRAIN:
         return
@@ -389,8 +389,8 @@ def _parse_metrics(line: str, job: TrainExportJob) -> None:
 def _parse_paths(line: str, job: TrainExportJob) -> None:
     saved = _RESULTS_SAVED_RE.search(line)
     if saved and job.kind == TrainExportKind.TRAIN:
-        # P5: log may print a bypass dir (train-N). Wire authority is FIXED_RUN_DIR only;
-        # _refresh_artifact_paths overwrites run_dir / weights from runs/train.
+        # P5：日志可能打印旁路目录（train-N）。通信上的权威只有 FIXED_RUN_DIR；
+        # _refresh_artifact_paths 用来自 runs/train 的值覆盖 run_dir / weights。
         pass
     exported = _EXPORTED_RE.search(line)
     if exported and job.kind == TrainExportKind.EXPORT:
@@ -403,7 +403,7 @@ def _parse_paths(line: str, job: TrainExportJob) -> None:
 
 
 def _run_weight_files(run_dir: Path) -> tuple[Path | None, Path | None]:
-    """Return (best.pt, last.pt) under a Ultralytics run directory, if present."""
+    """返回 Ultralytics 运行目录下的 (best.pt, last.pt)，如果存在。"""
     weights = run_dir / "weights"
     best = weights / "best.pt"
     last = weights / "last.pt"
@@ -415,7 +415,7 @@ def _run_weight_files(run_dir: Path) -> tuple[Path | None, Path | None]:
 
 
 def _refresh_artifact_paths(job: TrainExportJob) -> None:
-    """P5: job authority is only runs/train ? never wire train-N bypass dirs."""
+    """P5：作业的权威只有 runs/train ? 绝不在通信中使用 train-N 旁路目录。"""
     if job.kind != TrainExportKind.TRAIN:
         return
     run_dir = FIXED_RUN_DIR.resolve()
@@ -431,7 +431,7 @@ def _refresh_artifact_paths(job: TrainExportJob) -> None:
 
 
 class TrainExportEngine:
-    """Process-global single active train/export job."""
+    """进程全局的单个活动训练/导出作业。"""
 
     def __init__(
         self,
@@ -443,11 +443,11 @@ class TrainExportEngine:
         self._job: TrainExportJob | None = None
         self._thread: threading.Thread | None = None
         self._process: subprocess.Popen[str] | None = None
-        # Locked best.pt from the most recent train job in this process (rule §7.1.2)
+        # 本进程中最近一次训练作业锁定的 best.pt（规则 §7.1.2）
         self._locked_train_best_pt: Path | None = None
         self._last_train_project: Path | None = None
 
-    # -- public -----------------------------------------------------------------
+    # -- 公开 -----------------------------------------------------------------
 
     def is_busy(self) -> bool:
         with self._lock:
@@ -469,7 +469,7 @@ class TrainExportEngine:
         return TrainExportDefaults(
             default_data_path=to_data_wire_path(data_abs, workspace_root=root) or "data.yaml",
             default_project=FIXED_PROJECT_REL,
-            default_pretrained_weights=None,  # P1: server default; never echo abs pretrained
+            default_pretrained_weights=None,  # P1：服务器默认值；绝不回显绝对路径的预训练模型
             default_model_path=FIXED_DEFAULT_ONNX_REL,
         )
 
@@ -487,7 +487,7 @@ class TrainExportEngine:
         exist_ok: bool = False,
         workspace_root: str | Path | None = None,
     ) -> TrainExportJob:
-        # project / name / exist_ok accepted for old clients but ignored (force cover runs/train).
+        # project / name / exist_ok 为旧客户端接受但被忽略（强制覆盖 runs/train）。
         _ = (project, name, exist_ok)
 
         try:
@@ -522,7 +522,7 @@ class TrainExportEngine:
             weights = DEFAULT_PRETRAINED_WEIGHTS
             if not _file_exists(weights):
                 raise errors.weights_not_found("找不到预训练权重文件，请联系运维检查训练环境")
-            used_weights_abs = None  # P1: do not echo abs pretrained on the wire
+            used_weights_abs = None  # P1：不在通信中回显绝对路径的预训练模型
 
         env_problem = _train_env_ready()
         if env_problem is not None:
@@ -711,7 +711,7 @@ class TrainExportEngine:
         default_abs = str(target)
         if update_workspace_model_path:
             if set_workspace_model_path is not None:
-                # Detector still needs an absolute filesystem path.
+                # 检测器仍然需要绝对文件系统路径。
                 set_workspace_model_path(default_abs)
             workspace_model_path = FIXED_DEFAULT_ONNX_REL
         else:
@@ -742,7 +742,7 @@ class TrainExportEngine:
             "找不到权重文件；请确认 runs/train/weights/best.pt 存在，或在高级参数中指定允许目录内的权重"
         )
 
-    # -- subprocess ------------------------------------------------------------
+    # -- 子进程 ------------------------------------------------------------
 
     def _run_subprocess(self, job: TrainExportJob, argv: list[str]) -> None:
         logger.info("start %s: %s", job.kind, " ".join(argv))
@@ -797,13 +797,13 @@ class TrainExportEngine:
             with self._lock:
                 _refresh_artifact_paths(job)
                 if job.kind == TrainExportKind.EXPORT and job.onnx_path is None:
-                    # Fallback: weights sidecar .onnx
+                    # 后备：weights 旁边的 .onnx
                     if job.used_weights_path:
                         sibling = Path(job.used_weights_path).with_suffix(".onnx")
                         if sibling.is_file():
                             job.onnx_path = str(sibling.resolve())
                 if job.kind == TrainExportKind.TRAIN:
-                    # Path policy: only lock the fixed runs/train best.pt
+                    # 路径策略：只锁定固定的 runs/train best.pt
                     if _file_exists(FIXED_BEST_PT):
                         self._locked_train_best_pt = FIXED_BEST_PT.resolve()
                         job.best_pt_path = str(self._locked_train_best_pt)
@@ -814,12 +814,12 @@ class TrainExportEngine:
                     job.status = TrainExportStatus.FINISHED
                     job.error = None
                     if job.kind == TrainExportKind.TRAIN and job.current_epoch is None:
-                        # Finished without parseable epoch lines — still ok
+                        # 结束时没有可解析的 epoch 行 —— 仍然正常
                         pass
                 else:
                     job.status = TrainExportStatus.FAILED
                     job.error = _summarize_child_failure(list(job.log_tail), returncode)
-        except Exception:  # noqa: BLE001 — must never leave job stuck active
+        except Exception:  # noqa: BLE001 — 绝不能让作业卡在运行中
             logger.exception("train/export worker crashed")
             with self._lock:
                 if job._cancel_requested or job.status == TrainExportStatus.CANCELLING:
@@ -838,7 +838,7 @@ class TrainExportEngine:
             with self._lock:
                 if self._process is process:
                     self._process = None
-                # Hard guarantee: leave active set
+                # 硬性保证：离开活动集合
                 if job.status in ACTIVE_STATUSES:
                     if job._cancel_requested:
                         job.status = TrainExportStatus.CANCELLED
@@ -864,7 +864,7 @@ class TrainExportEngine:
         since_line: int = 0,
         workspace_root: str | Path | None = None,
     ) -> TrainExportJob:
-        """Return a copy safe for the caller; path fields are wire-relative (no drive)."""
+        """返回一份对调用方安全的副本；路径字段是通信相对路径（无盘符）。"""
         if since_line < 0:
             since_line = 0
         buffer_start = job._log_buffer_start

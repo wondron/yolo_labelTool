@@ -1,8 +1,8 @@
-"""Process-global video-detect demo engine for Yolo26-Annotation.
+"""Yolo26-Annotation 的进程全局视频检测演示引擎。
 
-Uploads a temporary test video, runs OnnxDetector frame-by-frame, writes an overlay
-mp4 under ``backend/output/video-detect/``. Does not touch workspace images/labels.
-Must not import ultralytics.
+上传一个临时测试视频，逐帧运行 OnnxDetector，把叠框
+mp4 写到 ``backend/output/video-detect/`` 下。不触碰 workspace 的图像/标注。
+不得导入 ultralytics。
 """
 
 from __future__ import annotations
@@ -37,8 +37,8 @@ SOURCES_DIR = ROOT / "sources"
 JOBS_DIR = ROOT / "jobs"
 
 LOG_BUFFER_LIMIT = 200
-# Packaging state (running + current_frame == total_frames) must stay visible
-# long enough for a ~1000ms frontend poll. Encode time counts toward this.
+# 封装状态（running + current_frame == total_frames）必须保持可见
+# 足够长，以便约 1000ms 的前端轮询能看到。编码时间计入其中。
 _MUX_VISIBLE_SECONDS = 1.1
 RESULT_URL = "/api/video-detect/result"
 DOWNLOAD_URL = "/api/video-detect/result/download"
@@ -80,7 +80,7 @@ class VideoDetectSource:
     height: int
     fps: float
     duration_seconds: float
-    path: Path  # absolute; never exposed on the wire
+    path: Path  # 绝对路径；绝不在通信中暴露
 
 
 @dataclass(slots=True)
@@ -105,7 +105,7 @@ class VideoDetectJob:
     log_tail: list[str] = field(default_factory=list)
     log_line_count: int = 0
     log_truncated: bool = False
-    # Internal
+    # 内部
     result_path: Path | None = None
     input_path: Path | None = None
     cancelled: bool = False
@@ -156,7 +156,7 @@ def content_disposition(disposition: str, filename: str) -> str:
     return f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{encoded}"
 
 
-# Same 20-colour cycle as frontend/src/entities/label-class/model.ts (SSOT). Do not invent a second table.
+# 与 frontend/src/entities/label-class/model.ts 相同的 20 色循环（SSOT）。不要另造第二张表。
 _CLASS_PALETTE = (
     "#ff3b30",
     "#0a84ff",
@@ -187,13 +187,13 @@ def _hex_to_rgb(color: str) -> tuple[int, int, int]:
 
 
 def class_color_bgr(class_id: int) -> tuple[int, int, int]:
-    """OpenCV stroke/fill: PALETTE[id % 20] as BGR (hex is RGB)."""
+    """OpenCV 描边/填充：PALETTE[id % 20] 作为 BGR（hex 是 RGB）。"""
     red, green, blue = _hex_to_rgb(_CLASS_PALETTE[class_id % 20])
     return (blue, green, red)
 
 
 def class_text_color_rgb(class_id: int) -> tuple[int, int, int]:
-    """Same formula as frontend classTextColor: luminance > 150 → #111, else #fff."""
+    """与前端 classTextColor 相同的公式：luminance > 150 → #111，否则 #fff。"""
     red, green, blue = _hex_to_rgb(_CLASS_PALETTE[class_id % 20])
     luminance = 0.299 * red + 0.587 * green + 0.114 * blue
     return (0x11, 0x11, 0x11) if luminance > 150 else (0xFF, 0xFF, 0xFF)
@@ -234,7 +234,7 @@ def _draw_label(
     fill_bgr: tuple[int, int, int],
     text_bgr: tuple[int, int, int],
 ) -> None:
-    """UTF-8 overlay via Pillow when available; otherwise ASCII putText / class-id fallback already applied."""
+    """Pillow 可用时用它绘制 UTF-8 叠字；否则已经应用了 ASCII putText / 类别 id 的后备。"""
     x, y = origin
     try:
         from PIL import Image, ImageDraw, ImageFont
@@ -283,17 +283,17 @@ def draw_detections(image: np.ndarray, detections: list[Detection], names: dict[
             raw_name.encode("ascii")
             label = f"{raw_name} {det.confidence:.2f}"
         except UnicodeEncodeError:
-            # Prefer readable Chinese via Pillow; keep id in the string as a stable fallback token.
+            # 优先用 Pillow 绘制可读的中文；在字符串中保留 id 作为稳定的后备记号。
             label = f"{raw_name} {det.confidence:.2f}"
         _draw_label(image, label, (x1, y1), fill_bgr, text_bgr)
 
 def _open_writer(path: Path, fps: float, size: tuple[int, int]) -> tuple[cv2.VideoWriter, str]:
-    """Open a VideoWriter. Prefer mp4v (widely available via OpenCV FFmpeg); try H.264 tags next.
-    Returns (writer, media_type). Caller may log which fourcc opened.
+    """打开一个 VideoWriter。优先 mp4v（通过 OpenCV FFmpeg 广泛可用）；其次尝试 H.264 标记。
+    返回 (writer, media_type)。调用方可以记录打开的是哪个 fourcc。
     """
     width, height = size
     fps = fps if fps and fps > 0 else 25.0
-    # mp4v first: OpenH264 is often missing on Windows onnxgpu images; avc1/H264 then spam stderr.
+    # mp4v 在前：Windows 的 onnxgpu 镜像上常常没有 OpenH264；avc1/H264 会刷屏 stderr。
     last_error = None
     for fourcc_name in ("mp4v", "avc1", "H264", "X264"):
         writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*fourcc_name), fps, (width, height))
@@ -306,7 +306,7 @@ def _open_writer(path: Path, fps: float, size: tuple[int, int]) -> tuple[cv2.Vid
 
 
 class VideoDetectEngine:
-    """One process-global source + one active detect/overlay job."""
+    """一个进程全局的源 + 一个活动的检测/叠框作业。"""
 
     def __init__(
         self,
@@ -329,7 +329,7 @@ class VideoDetectEngine:
         self._mux_visible_seconds = _MUX_VISIBLE_SECONDS
         _ensure_root()
 
-    # -- public -----------------------------------------------------------------
+    # -- 公开 -----------------------------------------------------------------
 
     def get_defaults(self) -> VideoDetectDefaults:
         return VideoDetectDefaults(
@@ -355,7 +355,7 @@ class VideoDetectEngine:
             return self._snapshot(self._job, since_line=since_line)
 
     def result_file(self) -> tuple[Path, str, str]:
-        """(path, media_type, download_name) for a finished result; else raises."""
+        """已完成结果的 (path, media_type, download_name)；否则抛出异常。"""
         with self._lock:
             job = self._job
             if (
@@ -427,8 +427,8 @@ class VideoDetectEngine:
         if previous is not None and not occupied:
             _rm_tree(previous.path.parent)
         elif previous is not None and occupied:
-            # Job holds a snapshot; the old source dir can still be removed after hardlink.
-            # Keep files if hardlink may share inode — safe to leave until job ends.
+            # 作业持有一份快照；硬链接之后旧的源目录仍可删除。
+            # 如果硬链接可能共享 inode，就保留文件 —— 留到作业结束是安全的。
             pass
         return source
 
@@ -452,7 +452,7 @@ class VideoDetectEngine:
         confidence: float | None = None,
         model_path: str | None = None,
     ) -> VideoDetectJob:
-        # Concurrency gates before mutating state (contract §4.3 order).
+        # 修改状态之前的并发闸门（契约 §4.3 的顺序）。
         with self._lock:
             if self._job is not None and self._job.active:
                 raise errors.video_detect_busy("正在检测展示视频，请稍候再试或先取消")
@@ -494,7 +494,7 @@ class VideoDetectEngine:
         previous_result_dirs: list[Path] = []
         with self._lock:
             if self._job is not None and self._job.active:
-                # Race: another start slipped in
+                # 竞态：另一次启动挤了进来
                 _rm_tree(job_dir)
                 raise errors.video_detect_busy("正在检测展示视频，请稍候再试或先取消")
             if self._job is not None and self._job.result_path is not None:
@@ -537,7 +537,7 @@ class VideoDetectEngine:
             return self._snapshot(job)
 
     def stop(self) -> None:
-        """Lifespan shutdown: cooperative stop, then join."""
+        """生命周期关闭：协作式停止，然后 join。"""
         self._stopping = True
         with self._lock:
             if self._job is not None and self._job.active:
@@ -547,7 +547,7 @@ class VideoDetectEngine:
         if thread is not None:
             thread.join(20.0)
 
-    # -- upload body ------------------------------------------------------------
+    # -- 上传正文 ------------------------------------------------------------
 
     async def _store(self, body: AsyncIterator[bytes], part: Path) -> int:
         import asyncio
@@ -575,7 +575,7 @@ class VideoDetectEngine:
             raise errors.empty_file("上传的文件是空的")
         return size
 
-    # -- worker thread ----------------------------------------------------------
+    # -- 工作线程 ----------------------------------------------------------
 
     def _run(self, job: VideoDetectJob, model_path: Path, input_path: Path, job_dir: Path) -> None:
         try:
@@ -594,7 +594,7 @@ class VideoDetectEngine:
                     job.status = VideoDetectStatus.FAILED
                     job.error = errors.storage_error(exc).detail
                     self._append_log(job, f"失败：{job.error}")
-        except Exception:  # noqa: BLE001 — never leave job stuck active
+        except Exception:  # noqa: BLE001 — 绝不能让作业卡在运行中
             logger.exception("failed")
             with self._lock:
                 if job.status in ACTIVE_STATUSES:
@@ -604,7 +604,7 @@ class VideoDetectEngine:
         finally:
             with self._lock:
                 if job.status in ACTIVE_STATUSES:
-                    # Hard guarantee: leave active set
+                    # 硬性保证：离开活动集合
                     if job.cancelled:
                         job.status = VideoDetectStatus.CANCELLED
                     else:
@@ -655,7 +655,7 @@ class VideoDetectEngine:
                 else:
                     self._append_log(job, "容器未报告总帧数，进度按已读帧计")
 
-            # Phase 1: infer every frame; keep boxes only. Do not open the result writer yet.
+            # 阶段 1：对每一帧推理；只保留框。还不打开结果写入器。
             detected: list[list[Detection]] = []
             index = 0
             boxes_total = 0
@@ -680,7 +680,7 @@ class VideoDetectEngine:
                 with self._lock:
                     job.current_frame = index
                     if job.total_frames is not None and index > job.total_frames:
-                        # Do not shrink; only raise if we read more than reported.
+                        # 不缩小；只有读到的比报告的多时才调大。
                         job.total_frames = index
                     job.boxes_total = boxes_total
                     if index == 1 or index % 30 == 0:
@@ -697,7 +697,7 @@ class VideoDetectEngine:
             if index == 0 or frame_size is None:
                 raise errors.video_unreadable("视频没有可读的画面帧")
 
-            # Publish packaging state before opening or writing the result video.
+            # 在打开或写入结果视频之前发布封装状态。
             with self._lock:
                 if job.total_frames is None:
                     job.total_frames = index
@@ -714,7 +714,7 @@ class VideoDetectEngine:
             mux_started = time.monotonic()
             result_path = job_dir / "result.mp4"
 
-            # Re-open sequentially: seeking is inexact on many containers.
+            # 顺序重新打开：许多容器上跳转定位并不精确。
             capture.release()
             capture = cv2.VideoCapture(str(input_path), cv2.CAP_FFMPEG)
             if not capture.isOpened():
@@ -744,8 +744,8 @@ class VideoDetectEngine:
             if not result_path.is_file() or result_path.stat().st_size <= 0:
                 raise errors.internal_error("展示视频封装后文件缺失")
 
-            # Encode duration counts; if it is shorter than one ~1000ms poll, yield the remainder
-            # so GET can observe running + current_frame == total_frames. Cancel stays responsive.
+            # 编码时长计入；如果它短于一次约 1000ms 的轮询，就让出剩余时间
+            # 这样 GET 能观察到 running + current_frame == total_frames。取消仍然保持响应。
             deadline = mux_started + self._mux_visible_seconds
             while time.monotonic() < deadline and not self._should_stop(job):
                 time.sleep(min(0.05, deadline - time.monotonic()))

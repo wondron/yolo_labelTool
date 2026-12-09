@@ -1,4 +1,4 @@
-"""Videos: upload, list, delete."""
+"""视频：上传、列表、删除。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ router = APIRouter(prefix="/api/videos", tags=["videos"])
 
 
 def video_item(view: VideoView) -> VideoItem:
-    """A video as /api/videos lists it; also what other endpoints answer with after changing one."""
+    """/api/videos 列出的一个视频；其他接口在改动某个视频后也用它作答。"""
     record = asdict(view.record)
     return VideoItem(
         **{name: record[name] for name in VideoItem.model_fields if name in record},
@@ -83,7 +83,7 @@ async def upload_video(
             declared_size=int(declared) if declared.isdigit() else None,
             body=request.stream(),
         )
-    except ClientDisconnect as exc:  # nobody reads this answer; it keeps the log free of a stack trace
+    except ClientDisconnect as exc:  # 没有人读这个响应；它让日志里不出现堆栈
         raise errors.bad_request(f"上传中断：{name}") from exc
     return VideoResponse(video=video_item(await run_in_threadpool(state.browse_videos.view, workspace, record)))
 

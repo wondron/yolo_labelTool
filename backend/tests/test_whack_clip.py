@@ -1,5 +1,5 @@
-"""保留数据 without a device: the frames kept in memory (ClipBuffer) and how they are written as a video
-(ImportClipUseCase). Through HTTP with a game: tests.test_whack_api.ClipCase."""
+"""没有设备时的保留数据：保存在内存中的帧（ClipBuffer），以及它们如何被写成一个视频
+（ImportClipUseCase）。通过 HTTP 配合一个游戏：tests.test_whack_api.ClipCase。"""
 
 from __future__ import annotations
 
@@ -47,14 +47,14 @@ class ClipBufferCase(unittest.TestCase):
         for index in range(5):
             clip.add(frame(index / 10, jpeg=b"1234"), keep_seconds=10)
         self.assertEqual([kept.t for kept in clip.frames()], [0.3, 0.4])
-        clip.add(frame(0.5, jpeg=b"x" * 50), keep_seconds=10)  # bigger than the bound on its own: still kept
+        clip.add(frame(0.5, jpeg=b"x" * 50), keep_seconds=10)  # 单帧就超过上限：仍然保留
         self.assertEqual([kept.t for kept in clip.frames()], [0.5])
         self.assertEqual(clip.stats().bytes, 50)
 
     def test_another_screen_size_starts_over(self) -> None:
         clip = ClipBuffer()
         clip.add(frame(0.0), keep_seconds=10)
-        clip.add(frame(0.1, size=(3, 4)), keep_seconds=10)  # the phone was turned: a video has one size
+        clip.add(frame(0.1, size=(3, 4)), keep_seconds=10)  # 手机被转动了：一个视频只有一种尺寸
         self.assertEqual([(kept.t, kept.width, kept.height) for kept in clip.frames()], [(0.1, 3, 4)])
         self.assertEqual(clip.stats().bytes, 4)
 
@@ -71,11 +71,11 @@ class ClipBufferCase(unittest.TestCase):
 
 class PlaceFramesCase(unittest.TestCase):
     def test_numbered_by_the_time_they_were_kept(self) -> None:
-        frames = [frame(t) for t in (5.0, 5.1, 5.2, 5.6)]  # nothing kept for a while before 5.6
+        frames = [frame(t) for t in (5.0, 5.1, 5.2, 5.6)]  # 5.6 之前一段时间没有保留任何东西
         self.assertEqual([index for index, _ in place_frames(frames, 10)], [0, 1, 2, 6])
 
     def test_kept_more_densely_than_the_setting(self) -> None:
-        frames = [frame(t) for t in (0.0, 0.04, 0.1, 0.13, 0.2)]  # clip_fps was lowered meanwhile
+        frames = [frame(t) for t in (0.0, 0.04, 0.1, 0.13, 0.2)]  # 期间 clip_fps 被调低了
         self.assertEqual([(index, kept.t) for index, kept in place_frames(frames, 10)], [(0, 0.0), (1, 0.1), (2, 0.2)])
 
 
@@ -104,7 +104,7 @@ class ImportClipCase(unittest.TestCase):
         self.assertTrue(record.complete)
         self.assertEqual(self.videos.frame_indexes(self.workspace, record.key), [0, 1, 2])
         image = self.workspace.images_dir / record.key / f"{record.key}_000002.jpg"
-        self.assertEqual(image.read_bytes(), frames[2].jpeg)  # as kept, not encoded again
+        self.assertEqual(image.read_bytes(), frames[2].jpeg)  # 按保留时的样子，没有重新编码
         on_disk = json.loads((self.workspace.videos_dir / f"{record.key}.json").read_text("utf-8"))
         self.assertEqual((on_disk["key"], on_disk["deleted_frames"]), (record.key, []))
 
@@ -116,7 +116,7 @@ class ImportClipCase(unittest.TestCase):
 
     def test_a_still_screen_kept_twice_is_two_videos(self) -> None:
         frames = self.frames(3)
-        later = [dataclasses.replace(kept, t=kept.t + 60) for kept in frames]  # the same pictures a minute later
+        later = [dataclasses.replace(kept, t=kept.t + 60) for kept in frames]  # 一分钟后相同的画面
         first = self.use_case.save(self.workspace, frames, fps=10)
         second = self.use_case.save(self.workspace, later, fps=10)
         self.assertNotEqual(first.key, second.key)

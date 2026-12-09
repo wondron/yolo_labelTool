@@ -1,9 +1,9 @@
-"""打地鼠: /api/whack. The loop runs in the backend; the page only shows it and steers it.
+"""打地鼠：/api/whack。循环在后端运行；页面只显示它并操控它。
 
-REST for commands, configuration, hole calibration, automatic flows (and operating the device by hand to
-record them), records, 数据管理 (records out of the database into the trash, and back) and 保留数据 (the
-last seconds of the screen into the save directory, to be annotated); a WebSocket that pushes the status a
-few times a second; an MJPEG stream of the frames with the holes and detections drawn on.
+REST 用于命令、配置、洞校准、自动操作流程（以及手动操作设备来
+录制它们）、记录、数据管理（把记录从数据库移入回收站，以及移回）和保留数据（把
+屏幕最近几秒写入保存位置，以便标注）；一个 WebSocket 每秒推送几次
+状态；一个 MJPEG 流，传输画上了洞和检测结果的帧。
 """
 
 import asyncio
@@ -76,7 +76,7 @@ router = APIRouter(tags=["whack"])
 
 _STATUS_PUSH_S = 0.25
 _BOUNDARY = "frame"
-# A keyframe is written once under its mole's id, and ids are never handed out twice
+# 关键帧以它所属地鼠的 id 只写一次，而 id 从不重复分配
 _KEYFRAME_THUMB_CACHE = {"Cache-Control": "private, max-age=86400"}
 
 
@@ -84,7 +84,7 @@ def _status(state: ApplicationState) -> WhackStatusResponse:
     return WhackStatusResponse.model_validate(state.whack.snapshot())
 
 
-# -- device and session ---------------------------------------------------------------------------
+# -- 设备与会话 ---------------------------------------------------------------------------
 
 
 @router.get("/api/whack/devices", response_model=WhackDevicesResponse, summary="List adb devices")
@@ -154,7 +154,7 @@ def post_clip(state: StateDep, workspace: WorkspaceDep) -> WhackClipResponse:
     return WhackClipResponse(video=video_item(view), frames=view.frame_count, seconds=round(record.duration_seconds, 1))
 
 
-# -- configuration --------------------------------------------------------------------------------
+# -- 配置 --------------------------------------------------------------------------------
 
 
 def _config_response(state: ApplicationState) -> WhackConfigResponse:
@@ -206,7 +206,7 @@ def delete_config(state: StateDep) -> WhackConfigResponse:
     return _config_response(state)
 
 
-# -- holes ----------------------------------------------------------------------------------------
+# -- 洞 ----------------------------------------------------------------------------------------
 
 
 def _holes_response(state: ApplicationState) -> WhackHolesResponse:
@@ -261,7 +261,7 @@ def post_holes_auto(state: StateDep, body: WhackCalibrateRequest) -> WhackStatus
     return _status(state)
 
 
-# -- flows ----------------------------------------------------------------------------------------
+# -- 流程 ----------------------------------------------------------------------------------------
 
 
 def _flows_response(state: ApplicationState) -> WhackFlowsResponse:
@@ -327,7 +327,7 @@ def post_stake(state: StateDep, body: WhackStakeRequest) -> WhackStatusResponse:
     return _status(state)
 
 
-# -- records --------------------------------------------------------------------------------------
+# -- 记录 --------------------------------------------------------------------------------------
 
 
 @router.get("/api/whack/stats", response_model=WhackStatsResponse, summary="How many taps each type takes",
@@ -344,7 +344,7 @@ def get_stats(
 
 
 def _class_order(state: ApplicationState) -> dict[str, int]:
-    """Type name → its place among the model's classes."""
+    """类型名 → 它在模型类别中的位置。"""
     return {name: index for index, name in sorted(state.whack.class_names().items())}
 
 
@@ -422,7 +422,7 @@ def get_keyframe(state: StateDep, session_id: int, name: str,
         return FileResponse(path, media_type="image/jpeg")
     try:
         jpeg = path.read_bytes()
-    except FileNotFoundError as exc:  # taken out to the trash in between
+    except FileNotFoundError as exc:  # 中途被移到了回收站
         raise errors.keyframe_not_found("没有这张关键帧（可能已被删除）") from exc
     return Response(make_thumbnail(jpeg, THUMB_LONG_SIDE, THUMB_JPEG_QUALITY), media_type="image/jpeg",
                     headers=_KEYFRAME_THUMB_CACHE)
@@ -490,7 +490,7 @@ def delete_data_trash(state: StateDep) -> WhackDataChangeResponse:
     return _data_changed(state, discarded=state.whack.discard_records())
 
 
-# -- preview --------------------------------------------------------------------------------------
+# -- 预览 --------------------------------------------------------------------------------------
 
 
 @router.get("/api/whack/preview.jpg", summary="The newest preview frame (JPEG)", responses=error_statuses(409),
@@ -542,7 +542,7 @@ async def get_preview_stream(
 
 @router.websocket("/api/whack/ws")
 async def whack_status_socket(websocket: WebSocket) -> None:
-    """The status as JSON (same as GET /api/whack/status), on connecting and whenever it changed."""
+    """以 JSON 给出状态（与 GET /api/whack/status 相同），连接时以及每次状态变化时推送。"""
     state = getattr(websocket.app.state, "runtime", None)
     if not isinstance(state, ApplicationState):
         await websocket.close(code=1011)
@@ -555,7 +555,7 @@ async def whack_status_socket(websocket: WebSocket) -> None:
             if text != last:
                 await websocket.send_text(text)
                 last = text
-            # Waiting on the client instead of sleeping: a closed page ends this at once
+            # 等待客户端而不是睡眠：页面关闭时这里立刻结束
             try:
                 message = await asyncio.wait_for(websocket.receive(), _STATUS_PUSH_S)
             except asyncio.TimeoutError:

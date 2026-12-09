@@ -1,8 +1,8 @@
-"""The thread that extracts frames, one video at a time.
+"""抽帧的线程，一次一个视频。
 
-Jobs live in memory. If the process ends halfway, the frames extracted so far are kept and
-the video's record stays incomplete: the page shows it as interrupted, and uploading the same
-video again continues it.
+作业只存在于内存中。如果进程中途结束，到那时已抽出的帧会保留，
+视频的记录保持未完成：页面把它显示为已中断，再次上传同一个
+视频会继续它。
 """
 
 from __future__ import annotations
@@ -22,14 +22,14 @@ from app.services.extract_frames import ExtractionJob
 
 logger = logging.getLogger("extraction")
 
-# Long enough for the frame being written; the thread checks between frames
+# 足够长，以覆盖正在写入的那一帧；线程在帧之间检查
 _RELEASE_TIMEOUT_SECONDS = 20.0
 
 
 class ExtractionWorker:
     def __init__(self, extract: Callable[[ExtractionJob, Callable[[], bool]], None]) -> None:
         self._extract = extract
-        self._changed = threading.Condition()  # guards everything below
+        self._changed = threading.Condition()  # 保护下面的一切
         self._queue: deque[ExtractionJob] = deque()
         self._current: ExtractionJob | None = None
         self._latest: dict[tuple[Path, str], ExtractionJob] = {}
@@ -48,8 +48,8 @@ class ExtractionWorker:
             self._thread.join(_RELEASE_TIMEOUT_SECONDS)
 
     def submit(self, job: ExtractionJob, register: Callable[[], None]) -> None:
-        """Queue a job. register() writes the video's record: only when the job is accepted, and
-        before the thread can finish it."""
+        """把作业加入队列。register() 写入视频的记录：只在作业被接受时，并且
+        在线程能完成它之前。"""
         with self._changed:
             previous = self._latest.get(job.slot)
             active = previous is not None and previous.status in (VideoStatus.QUEUED, VideoStatus.EXTRACTING)
@@ -63,15 +63,15 @@ class ExtractionWorker:
             self._changed.notify_all()
 
     def job(self, workspace: Workspace, key: str) -> ExtractionJob | None:
-        """The video's latest job in this process, running or finished."""
+        """本进程中该视频最近的作业，运行中或已结束。"""
         with self._changed:
             return self._latest.get((workspace.root, key))
 
     @contextmanager
     def hold(self, workspace: Workspace, key: str) -> Iterator[None]:
-        """Inside the block nothing writes frames of this video: a queued job is dropped, a running
-        one is stopped first, a new one is refused. Deleting a video needs this, because Windows
-        cannot delete files that are in use."""
+        """在代码块内，没有任何东西写入这个视频的帧：排队的作业会被丢弃，运行中的
+        会先被停止，新的会被拒绝。删除视频需要这样做，因为 Windows
+        无法删除正在使用的文件。"""
         slot = (workspace.root, key)
         with self._changed:
             if slot in self._held:
@@ -97,9 +97,9 @@ class ExtractionWorker:
 
     @contextmanager
     def idle(self, workspace: Workspace, key: str) -> Iterator[None]:
-        """Inside the block nothing writes frames of this video and no extraction of it starts. Unlike hold(),
-        one queued or under way is not stopped: VIDEO_BUSY until it has finished (deleting some frames must
-        not cost the user the rest of an extraction)."""
+        """在代码块内，没有任何东西写入这个视频的帧，也不会开始它的抽帧。与 hold() 不同，
+        排队的或正在进行的不会被停止：VIDEO_BUSY 直到它结束（删除部分帧
+        不应让用户损失抽帧的其余部分）。"""
         slot = (workspace.root, key)
         with self._changed:
             if slot in self._held:
@@ -117,7 +117,7 @@ class ExtractionWorker:
         with self._changed:
             self._latest.pop((workspace.root, key), None)
 
-    # -- the thread -----------------------------------------------------------------------
+    # -- 线程 -----------------------------------------------------------------------
 
     def _run(self) -> None:
         while True:
@@ -149,7 +149,7 @@ class ExtractionWorker:
         except OSError as exc:
             logger.exception("failed %s", label)
             return VideoStatus.FAILED, errors.storage_error(exc).detail
-        except Exception:  # whatever it was, the thread has to live on for the next video
+        except Exception:  # 无论是什么，线程都必须继续存活以处理下一个视频
             logger.exception("failed %s", label)
             return VideoStatus.FAILED, "抽帧失败，请查看后端日志"
         logger.info("finished %s, %d new frames", label, job.added)
@@ -159,5 +159,5 @@ class ExtractionWorker:
     def _discard_source(job: ExtractionJob) -> None:
         try:
             job.source.unlink(missing_ok=True)
-        except OSError as exc:  # left for Workspace.prepare at the next start
+        except OSError as exc:  # 留给下次启动时的 Workspace.prepare
             logger.warning("cannot delete the uploaded file %s: %s", job.source, exc)

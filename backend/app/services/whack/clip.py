@@ -1,12 +1,12 @@
-"""保留数据: the last seconds of the screen, kept in memory while a device is connected.
+"""保留数据：屏幕最近几秒的画面，在设备连接期间保存在内存中。
 
-The engine's recorder thread adds the frame the loop worked on last, clip_fps times a second, as JPEG: a
-frame of 1280 × 592 is a few hundred kB, so ten seconds at ten frames a second take some tens of MB, where
-the pixels would take hundreds. Frames clip_seconds or more older than the newest one are dropped.
+引擎的录制线程把循环最后处理的那一帧以 JPEG 形式加入，每秒 clip_fps 次：一帧
+1280 × 592 的画面只有几百 kB，因此每秒十帧的十秒只占几十 MB，而
+原始像素要占几百 MB。比最新一帧早 clip_seconds 或更多的帧会被丢弃。
 
-「保留数据」 (app.services.import_clip) writes them into the save directory as a video and then drops them
-here, so the same frame is never kept twice. Nothing else empties the buffer: what led up to an emergency
-stop or a lost device can still be kept afterwards, until the frames of a new connection push it out.
+「保留数据」（app.services.import_clip）把它们作为视频写入保存位置，然后在这里丢弃它们，
+因此同一帧永远不会被保留两次。没有别的东西会清空这个缓冲区：紧急停止
+或设备丢失之前的画面之后仍可以保留，直到新连接的帧把它挤出去。
 """
 
 from __future__ import annotations
@@ -15,15 +15,15 @@ import threading
 from collections import deque
 from dataclasses import dataclass
 
-# Whatever the settings: a screen that is not scaled down (WHACK_CONFIG.max_size 0) at 30 frames a second
-# must not take the memory of the machine; the oldest frames go first
+# 无论设置如何：未缩小的屏幕（WHACK_CONFIG.max_size 0）以每秒 30 帧
+# 不能占满机器的内存；最旧的帧先丢弃
 MAX_BYTES = 512 * 2**20
-_EPSILON = 1e-6  # the ticks are sums of periods: 10 s of 0.1 s ticks may come out as 9.9999999
+_EPSILON = 1e-6  # 节拍是周期的累加：10 s 的 0.1 s 节拍可能算出来是 9.9999999
 
 
 @dataclass(frozen=True, slots=True)
 class ClipFrame:
-    t: float  # time.perf_counter() of the tick it was kept at; ticks are 1 / clip_fps seconds apart
+    t: float  # 保留它时那个节拍的 time.perf_counter()；节拍间隔为 1 / clip_fps 秒
     width: int
     height: int
     jpeg: bytes
@@ -32,12 +32,12 @@ class ClipFrame:
 @dataclass(frozen=True, slots=True)
 class ClipStats:
     frames: int
-    span: float  # seconds from the oldest frame to the newest
+    span: float  # 从最旧的帧到最新的帧的秒数
     bytes: int
 
 
 class ClipBuffer:
-    """Oldest first; every frame of it has the same size."""
+    """最旧的在前；其中每一帧的尺寸都相同。"""
 
     def __init__(self, max_bytes: int = MAX_BYTES) -> None:
         self._lock = threading.Lock()
@@ -48,7 +48,7 @@ class ClipBuffer:
     def add(self, frame: ClipFrame, keep_seconds: float) -> None:
         with self._lock:
             if self._frames and (self._frames[-1].width, self._frames[-1].height) != (frame.width, frame.height):
-                self._frames.clear()  # the screen turned: one clip, one size of picture
+                self._frames.clear()  # 屏幕转动了：一个片段，一种画面尺寸
                 self._bytes = 0
             self._frames.append(frame)
             self._bytes += len(frame.jpeg)
@@ -61,7 +61,7 @@ class ClipBuffer:
             return list(self._frames)
 
     def drop_through(self, t: float) -> None:
-        """Forget the frames up to the one kept at t, that one included: they were saved."""
+        """忘记直到在 t 保留的那一帧为止的帧，包括那一帧：它们已经保存了。"""
         with self._lock:
             while self._frames and self._frames[0].t <= t:
                 self._bytes -= len(self._frames.popleft().jpeg)

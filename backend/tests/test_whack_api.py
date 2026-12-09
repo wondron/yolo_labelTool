@@ -1,5 +1,5 @@
-"""/api/whack end to end: the real engine plays a game in memory (tests.whack_support.FakeGame) that reacts
-to its taps, through the same HTTP, WebSocket and MJPEG the page uses."""
+"""/api/whack 端到端：真实引擎在内存中玩一个游戏（tests.whack_support.FakeGame），游戏
+会对它的点击作出反应，经过页面使用的同一套 HTTP、WebSocket 和 MJPEG。"""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ from tests.whack_support import (
     Spawn,
 )
 
-DOOR = (0.9, 0.0, 1.0, 0.1)  # the game's way to another room
+DOOR = (0.9, 0.0, 1.0, 0.1)  # 游戏去另一个房间的方式
 ROOM_SWITCH = {
     "id": "room", "name": "出现龙换房间",
     "trigger": {"kind": "seen", "classes": ["龙"], "confidence": 0.5, "hold_ms": 100},
@@ -41,7 +41,7 @@ ROOM_SWITCH = {
 
 class WhackCase(AppCase):
     def settings(self) -> Settings:
-        model = self.temp / "model.onnx"  # never loaded: the game plays the model
+        model = self.temp / "model.onnx"  # 从不加载：由游戏扮演模型
         model.write_bytes(b"onnx")
         return dataclasses.replace(super().settings(), auto_label=AutoLabelSettings(model_path=model, use_gpu=False))
 
@@ -95,10 +95,10 @@ class SessionCase(WhackCase):
     def test_a_game_counted(self) -> None:
         game = FakeGame(script=sorted([
             Spawn(0.2, 0, MOUSE, 3),
-            Spawn(0.3, 9, DOG, 999),  # never knocked out: it goes back by itself when its lifetime is up
+            Spawn(0.3, 9, DOG, 999),  # 从不被打掉：存活时长用完时它自己回去
             Spawn(0.4, 4, MOLE, 2),
             Spawn(1.6, 7, MOUSE, 3),
-            Spawn(2.0, -3, BEAR, 4),  # a boss in the middle place (holes 2·5·6)
+            Spawn(2.0, -3, BEAR, 4),  # 中间位置的一只大怪（洞 2·5·6）
         ], key=lambda spawn: spawn.at))
         self.fast()
         self.connect(game)
@@ -123,17 +123,17 @@ class SessionCase(WhackCase):
         self.assertEqual(stats["total_samples"], 4)
         self.assertEqual(stats["reasons"], {})
         self.assertEqual(by_name["老鼠"]["tap_split"], {"killed": 6, "stolen": 0, "escaped": 0, "uncertain": 0})
-        self.assertIsNone(by_name["老鼠"]["forecast"])  # two of them say nothing yet
+        self.assertIsNone(by_name["老鼠"]["forecast"])  # 两个还说明不了什么
         self.assertEqual(stats["summary"]["sessions"], 1)
         self.assertGreater(stats["summary"]["seconds"], 2.0)
         self.assertGreater(stats["summary"]["first_tap_ms"], 0)
 
         events = self.client.get("/api/whack/events", params={"session_id": session}).json()["events"]
-        self.assertEqual(sum(event["clicks"] for event in events), len(game.taps))  # every tap on record
+        self.assertEqual(sum(event["clicks"] for event in events), len(game.taps))  # 记录在案的每一次点击
         boss = next(event for event in events if event["class_name"] == "白熊")
         self.assertEqual((boss["slot"], boss["outcome"], boss["effect_role"], boss["effect_class"]),
                          (-3, "killed", "kill_self", "白熊奖励"))
-        # the bosses together, and the small ones, told apart as the statistics tell them
+        # 大怪合在一起，以及小怪，按统计区分它们的方式区分
         bosses = self.client.get("/api/whack/events", params={"session_id": session, "kind": "boss"}).json()["events"]
         self.assertEqual([event["id"] for event in bosses], [boss["id"]])
         smalls = self.client.get("/api/whack/events", params={"session_id": session, "kind": "small"}).json()["events"]
@@ -153,7 +153,7 @@ class SessionCase(WhackCase):
         self.assertEqual((by_name["白熊"]["kind"], by_name["白熊"]["taps"]), ("boss", 4))
         self.assertEqual(sum(item["taps"] for item in stats["classes"]), len(game.taps))
 
-        # over time: the same moles and taps, cut into pieces, small ones and the boss apart
+        # 随时间：相同的地鼠和点击，切成片段，小怪和大怪分开
         trend = self.client.get("/api/whack/trend", params={"session_id": session, "bucket_s": 0}).json()
         self.assertEqual((trend["axis"], trend["bucket_s"], len(trend["buckets"])), ("timeline", 0, 1))
         self.assertEqual(trend["buckets"][0]["session_id"], session)
@@ -174,7 +174,7 @@ class SessionCase(WhackCase):
                          .json()["events"], [])
 
     def test_a_boss_read_twice_is_tapped_until_knocked_down(self) -> None:
-        # The model reads the standing lion as 狮子 and, surer even, as 狮子打掉 on the same box
+        # 模型把站着的狮子读成 狮子，并且在同一个框上更确定地读成 狮子打掉
         game = FakeGame(script=[Spawn(0.5, -2, LION, 4)])
         self.fast()
         self.connect(game, GameDetector(game, twice={LION: LION_HIT}))
@@ -200,7 +200,7 @@ class SessionCase(WhackCase):
         for params in ({"bucket_s": 30}, {"bucket_s": -1}, {"bucket_s": 90000}, {"axis": "week"},
                        {"effect": "mine"}, {"session_id": 0}):
             self.assertFails(self.client.get("/api/whack/trend", params=params), 422, "VALIDATION_ERROR")
-        # a piece of time is a piece of one session
+        # 一段时间片段是一个场次的一段
         self.assertFails(self.client.get("/api/whack/events", params={"from_s": 10}), 422, "VALIDATION_ERROR")
         self.assertFails(self.client.get("/api/whack/events", params={"session_id": 1, "to_s": 0}), 422,
                          "VALIDATION_ERROR")
@@ -291,7 +291,7 @@ class ControlCase(WhackCase):
                                                           {"slot": -4, "holes": [2, 5, 6]}])
             self.assertEqual(len(first["layout"]["points"]), len(DEFAULT_HOLES.points))
             self.assertFalse(first["reward_showing"])
-            second = socket.receive_json()  # sent again once something changed
+            second = socket.receive_json()  # 有变化后再次发送
             self.assertEqual(second["state"], "connected")
 
     def test_calibration(self) -> None:
@@ -326,7 +326,7 @@ class SettingsCase(WhackCase):
         self.assertFails(self.client.put("/api/whack/config", json={"speed": 2}), 422, "VALIDATION_ERROR")
         self.assertFails(self.client.put("/api/whack/config", json={"class_roles": {"老鼠": "eat"}}), 422,
                          "VALIDATION_ERROR")
-        # kept across restarts of the backend
+        # 后端重启之间保留
         self.client.__exit__(None, None, None)
         self.client = self.start()
         self.assertEqual(self.client.get("/api/whack/config").json()["config"]["tap_interval_ms"], 200)
@@ -352,7 +352,7 @@ class SettingsCase(WhackCase):
                 "points": [{"x": 0.3, "y": 0.4}, {"x": 0.6, "y": 0.4}]}
         changed = self.client.put("/api/whack/holes", json=mine).json()
         self.assertFalse(changed["is_default"])
-        self.assertEqual(changed["holes"], {**mine, "boss_regions": []})  # two holes: no place for a boss
+        self.assertEqual(changed["holes"], {**mine, "boss_regions": []})  # 两个洞：没有大怪的位置
         self.assertFails(self.client.put("/api/whack/holes", json={**mine, "points": []}), 422, "VALIDATION_ERROR")
         self.assertFails(self.client.put("/api/whack/holes", json={**mine, "points": [{"x": 2, "y": 0}]}), 422,
                          "VALIDATION_ERROR")
@@ -363,12 +363,12 @@ class SettingsCase(WhackCase):
         shuffled = {key: value for key, value in saved.items() if key != "boss_regions"}
         shuffled["points"] = saved["points"][::-1]
         body = self.client.put("/api/whack/holes", json=shuffled).json()
-        self.assertEqual(body["holes"]["points"], saved["points"])  # numbered left to right, top to bottom
+        self.assertEqual(body["holes"]["points"], saved["points"])  # 从左到右、从上到下编号
         self.assertEqual(body["holes"]["boss_regions"], saved["boss_regions"])
         mine = self.client.put("/api/whack/holes", json={**saved, "boss_regions": [[0, 3, 4], [2, 5, 6]]}).json()
         self.assertEqual(mine["holes"]["boss_regions"], [[0, 3, 4], [2, 5, 6]])
         self.assertEqual(self.client.put("/api/whack/holes", json=shuffled).json()["holes"]["boss_regions"],
-                         [[0, 3, 4], [2, 5, 6]])  # kept while the holes stay as many
+                         [[0, 3, 4], [2, 5, 6]])  # 只要洞的数量不变就保留
         self.assertFails(self.client.put("/api/whack/holes", json={**saved, "boss_regions": [[0, 30]]}), 422,
                          "VALIDATION_ERROR")
 
@@ -387,7 +387,7 @@ class SettingsCase(WhackCase):
 
 
 class FlowCase(WhackCase):
-    """Automatic flows: a class seen sends a fixed series of operations to the device."""
+    """自动操作流程：看到某个类别就向设备发送一串固定的操作。"""
 
     def test_flows_kept_and_checked(self) -> None:
         self.assertEqual(self.client.get("/api/whack/flows").json()["flows"], [])
@@ -399,15 +399,15 @@ class FlowCase(WhackCase):
                          (False, True, 10000, None))
         self.assertEqual(flows[0]["steps"][1], {"kind": "wait", "x": 0.5, "y": 0.5, "x2": 0.5, "y2": 0.5, "ms": 400,
                                                 "classes": [], "gone": False, "on_timeout": "next", "note": ""})
-        for bad in ([ROOM_SWITCH, {**idle, "id": "room"}],  # the same id twice
-                    [{**idle, "trigger": {"kind": "seen", "classes": []}}],  # seen what?
+        for bad in ([ROOM_SWITCH, {**idle, "id": "room"}],  # 同一个 id 两次
+                    [{**idle, "trigger": {"kind": "seen", "classes": []}}],  # 看到了什么？
                     [{**idle, "steps": [{"kind": "tap", "x": 2, "y": 0}]}],
                     [{**idle, "steps": []}], [{**idle, "speed": 2}]):
             self.assertFails(self.client.put("/api/whack/flows", json={"flows": bad}), 422, "VALIDATION_ERROR")
         body = self.assertFails(self.client.put("/api/whack/flows", json={"flows": [{**idle, "steps": [
             {"kind": "wait_for", "classes": []}]}]}), 422, "VALIDATION_ERROR")
         self.assertIn("第 1 步", body["detail"])
-        # kept across restarts of the backend
+        # 后端重启之间保留
         self.client.__exit__(None, None, None)
         self.client = self.start()
         self.assertEqual([flow["id"] for flow in self.client.get("/api/whack/flows").json()["flows"]], ["room", "idle"])
@@ -426,8 +426,8 @@ class FlowCase(WhackCase):
         self.assertEqual(game.rooms, 1)
         self.wait_for(lambda status: game.over and status["loop"]["pending"] == 0
                       and all(slot["state"] in ("empty", "cooldown") for slot in status["slots"]), timeout=15)
-        self.assertEqual(len(self.client.post("/api/whack/stop").json()["flow_runs"]), 1)  # once: the dragon is gone
-        # the mouse of the first room: left behind; the next room's first was there already; then one seen coming up
+        self.assertEqual(len(self.client.post("/api/whack/stop").json()["flow_runs"]), 1)  # 一次：龙已经消失
+        # 第一个房间的老鼠：被留下了；下一个房间的第一只在之前就在；然后是一只被看到正在出现的
         self.assertEqual([(event["slot"], event["outcome"], event["reason"]) for event in self.events(session)],
                          [(0, "uncertain", "left"), (3, "uncertain", "started_midway"), (6, "killed", None)])
         self.assertEqual(sorted((kill.class_id, kill.taps) for kill in game.kills), [(MOUSE, 2), (MOLE, 2)])
@@ -444,19 +444,19 @@ class FlowCase(WhackCase):
         seen_at = time.perf_counter() - game._t0
         self.assertEqual((running["flow"]["flow_id"], running["flow"]["trigger"], running["flow"]["leaves_board"]),
                          ("pause", "auto", False))
-        time.sleep(0.45)  # still within the flow's 0.7 s
+        time.sleep(0.45)  # 仍在流程的 0.7 s 之内
         self.assertEqual([at for at in game.tapped_at if at >= seen_at], [])
         done = self.wait_for(lambda status: status["flow"] is None)
         self.assertEqual(done["flow_runs"][0]["status"], "done")
         taps = len(game.taps)
-        self.wait_for(lambda status: len(game.taps) > taps + 3)  # tapping again, the same two
+        self.wait_for(lambda status: len(game.taps) > taps + 3)  # 再次点击，同样的两只
         self.client.post("/api/whack/stop")
         events = self.events(session)
         self.assertEqual([(event["slot"], event["reason"]) for event in events], [(0, "stopped"), (9, "stopped")])
         self.assertEqual(sum(event["clicks"] for event in events), len(game.taps))
-        for event in events:  # none was ordered during the flow, to be sent after it
+        for event in events:  # 流程期间没有下令任何点击，以便在它之后发送
             taps = self.client.get(f"/api/whack/events/{event['id']}").json()["event"]["taps"]
-            sent = [tap["t_down"] - tap["t_frame"] for tap in taps if tap["t_down"] is not None]  # not: dropped at stop
+            sent = [tap["t_down"] - tap["t_frame"] for tap in taps if tap["t_down"] is not None]  # 不是：停止时丢弃
             self.assertLess(max(sent, default=0.0), 0.35)
 
     def test_run_by_hand_and_stopped(self) -> None:
@@ -465,7 +465,7 @@ class FlowCase(WhackCase):
         self.put_flows([slow])
         self.assertFails(self.client.post("/api/whack/flows/slow/run"), 409, "WHACK_NOT_CONNECTED")
         game = FakeGame(script=[])
-        self.connect(game)  # no session: by hand, it runs without one
+        self.connect(game)  # 没有场次：手动时，它不需要场次也能运行
         self.assertFails(self.client.post("/api/whack/flows/nope/run"), 404, "WHACK_FLOW_NOT_FOUND")
         ordered = self.client.post("/api/whack/flows/slow/run")
         self.assertEqual(ordered.status_code, 200, ordered.text)
@@ -481,7 +481,7 @@ class FlowCase(WhackCase):
         [run] = status["flow_runs"]
         self.assertEqual((run["status"], run["trigger"], run["steps_done"], run["error"]), ("cancelled", "manual", 1, "手动停止"))
         self.assertEqual(game.backs, 0)
-        # stopping the session stops a flow too
+        # 停止场次也会停止流程
         self.client.post("/api/whack/start")
         self.client.post("/api/whack/flows/slow/run")
         self.wait_for(lambda status: status["flow"] is not None and status["flow"]["step"] == 1)
@@ -502,7 +502,7 @@ class FlowCase(WhackCase):
         self.client.post("/api/whack/flows/wait/run")
         status = self.wait_for(lambda status: status["flow_runs"])
         self.assertEqual(status["flow_runs"][0]["status"], "done")
-        self.assertGreaterEqual(game.tapped_at[0], 1.0 + 0.2)  # once the mouse was there for sure
+        self.assertGreaterEqual(game.tapped_at[0], 1.0 + 0.2)  # 一旦确定老鼠在那里
         self.client.post("/api/whack/flows/never/run")
         status = self.wait_for(lambda status: len(status["flow_runs"]) == 2)
         run = status["flow_runs"][0]
@@ -522,7 +522,7 @@ class FlowCase(WhackCase):
         self.assertEqual(status["flow_runs"][0]["status"], "failed")
         self.assertIn("比例不同", status["flow_runs"][0]["error"])
         time.sleep(0.3)
-        self.assertEqual((game.rooms, len(self.status()["flow_runs"])), (0, 1))  # resting, not tried every frame
+        self.assertEqual((game.rooms, len(self.status()["flow_runs"])), (0, 1))  # 在休息，不是每帧都尝试
 
     def test_operating_by_hand(self) -> None:
         self.assertFails(self.client.post("/api/whack/operate", json={"kind": "back"}), 409, "WHACK_NOT_CONNECTED")
@@ -541,7 +541,7 @@ class FlowCase(WhackCase):
 
 
 class ClipCase(WhackCase):
-    """保留数据: the last seconds of the screen become a video to annotate."""
+    """保留数据：屏幕最近几秒的画面变成一个用于标注的视频。"""
 
     def keep(self) -> dict:
         response = self.client.post("/api/whack/clip")
@@ -566,14 +566,14 @@ class ClipCase(WhackCase):
         self.client.put("/api/whack/config", json={"clip_seconds": 1, "clip_fps": 10})
         self.connect(FakeGame(script=[]))
         self.wait_for(lambda status: status["clip"]["frames"] >= 10)
-        time.sleep(0.3)  # it goes on, the oldest frames make room
+        time.sleep(0.3)  # 它继续，最旧的帧腾出空间
         clip = self.status()["clip"]
         self.assertLessEqual(clip["frames"], 10)
         self.assertLessEqual(clip["seconds"], 1.0)
         self.assertGreater(clip["bytes"], 0)
         self.assertEqual(self.client.post("/api/whack/disconnect").json()["state"], "idle")
 
-        body = self.keep()  # what was on the screen before it was disconnected
+        body = self.keep()  # 断开之前屏幕上的内容
         video = body["video"]
         self.assertTrue(video["name"].startswith("打地鼠 "), video["name"])
         self.assertEqual((video["status"], video["fps"], video["interval_seconds"]), ("ready", 10.0, 0.1))
@@ -590,10 +590,10 @@ class ClipCase(WhackCase):
         self.assertEqual(image.content[:2], b"\xff\xd8")
         self.assertEqual(self.client.get("/api/videos").json()["videos"][0]["key"], video["key"])
 
-        # kept once: nothing is left to keep until frames come again
+        # 只保留了一次：在帧再次到来之前没有可保留的
         self.assertEqual(self.status()["clip"]["frames"], 0)
         self.assertFails(self.client.post("/api/whack/clip"), 422, "WHACK_CLIP_EMPTY")
-        # and annotated like any imported video
+        # 并且像任何导入的视频一样标注
         self.add_classes("老鼠")
         self.annotate(video["key"], indexes[0], [box()])
         self.assertEqual(self.client.get("/api/videos").json()["videos"][0]["done_count"], 1)
@@ -609,7 +609,7 @@ class ClipCase(WhackCase):
 
 
 class KeyframeCase(WhackCase):
-    """自动截图 on the data page: the moles with keyframes, and their keyframes small."""
+    """数据页面上的 自动截图：带有关键帧的地鼠，以及它们的小尺寸关键帧。"""
 
     def test_moles_with_keyframes_and_thumbnails(self) -> None:
         store = self.engine.store
@@ -630,17 +630,17 @@ class KeyframeCase(WhackCase):
         self.assertEqual((thumb.status_code, thumb.headers["content-type"]), (200, "image/jpeg"))
         self.assertIn("max-age", thumb.headers["cache-control"])
         image = cv2.imdecode(np.frombuffer(thumb.content, np.uint8), cv2.IMREAD_COLOR)
-        self.assertEqual(image.shape[:2], (144, 320))  # the long side 320
+        self.assertEqual(image.shape[:2], (144, 320))  # 长边 320
         self.assertLess(len(thumb.content), len(full.content))
         self.assertFails(self.client.get(f"/api/whack/keyframes/{session}/999_last.jpg", params={"thumb": True}),
                          404, "KEYFRAME_NOT_FOUND")
 
 
 class DataCase(WhackCase):
-    """数据管理: records out of the database into the trash and back, by the requests the page makes."""
+    """数据管理：通过页面发出的请求，把记录从数据库移入回收站并移回。"""
 
     def play(self) -> int:
-        """A short game played to its end and stopped: the session."""
+        """一局短游戏玩到结束并停止：该场次。"""
         game = FakeGame(script=[Spawn(0.2, 0, MOUSE, 3), Spawn(0.4, 4, MOLE, 2)])
         self.fast()
         self.connect(game)
@@ -683,7 +683,7 @@ class DataCase(WhackCase):
         preview = self.client.post("/api/whack/data/preview", json=picked).json()
         self.assertEqual((preview["sessions"], preview["whole_sessions"], preview["moles"], preview["clicks"]),
                          (1, 1, 2, taps))
-        self.assertEqual(self.data()["sessions"], data["sessions"])  # looking changed nothing
+        self.assertEqual(self.data()["sessions"], data["sessions"])  # 查看没有改变任何东西
         purged = self.client.post("/api/whack/data/purge", json=picked)
         self.assertEqual(purged.status_code, 200, purged.text)
         body = purged.json()
@@ -692,7 +692,7 @@ class DataCase(WhackCase):
                           entry["clicks"], entry["keyframes"]), ("sessions", [session], [session], 2, taps, row["keyframes"]))
         self.assertEqual((body["sessions"], body["trash"], body["trash_bytes"], body["discarded"]),
                          ([], [entry], entry["bytes"], 0))
-        # nothing of it is left on the other pages
+        # 其他页面上没有留下它的任何内容
         status = self.status()
         self.assertEqual((status["recent"], status["last_session"], status["store_error"]), ([], None, None))
         self.assertEqual(self.client.get("/api/whack/sessions").json()["sessions"], [])
@@ -706,7 +706,7 @@ class DataCase(WhackCase):
         self.assertEqual(self.events(session), events)
         self.assertEqual(self.client.get(picture).status_code, 200)
 
-        # and for good
+        # 并且是彻底的
         entry = self.client.post("/api/whack/data/purge", json={"scope": "all"}).json()["entry"]
         gone = self.client.delete(f"/api/whack/data/trash/{entry['name']}")
         self.assertEqual(gone.status_code, 200, gone.text)
@@ -725,7 +725,7 @@ class DataCase(WhackCase):
         self.assertTrue(store.flush())
         [row] = self.data()["sessions"]
         self.assertEqual((row["lasted_s"], row["purged_s"], row["keyframes"]), (600.0, 0.0, 12))
-        # as the page's time picker gives them: local time, no zone
+        # 像页面的时间选择器给出的那样：本地时间，无时区
         began = datetime.fromisoformat(row["started_at"]).replace(tzinfo=None)
         self.assertEqual(datetime.fromisoformat(row["until"]).replace(tzinfo=None), began + timedelta(seconds=600))
         picked = {"scope": "range", "start": (began + timedelta(seconds=120)).isoformat(),
@@ -764,14 +764,14 @@ class DataCase(WhackCase):
                          ("tapping", [(session, True)]))
         self.assertFails(self.client.post("/api/whack/data/purge", json={"scope": "all"}), 409, "WHACK_BUSY")
         self.assertFails(self.client.post("/api/whack/data/trash/20260101-000000/restore"), 409, "WHACK_BUSY")
-        self.assertEqual(self.client.delete("/api/whack/data/trash").status_code, 200)  # the trash is another matter
+        self.assertEqual(self.client.delete("/api/whack/data/trash").status_code, 200)  # 回收站是另一回事
         self.assertEqual(self.client.post("/api/whack/data/preview", json={"scope": "all"}).json()["moles"], 1)
 
         self.assertEqual(self.client.post("/api/whack/stop").status_code, 200)
         purged = self.client.post("/api/whack/data/purge", json={"scope": "all"})
         self.assertEqual(purged.status_code, 200, purged.text)
         self.assertEqual((purged.json()["busy"], purged.json()["entry"]["whole_session_ids"]), (None, [session]))
-        # the next session does not take the number of the one in the trash
+        # 下一个场次不会取回收站中那个的编号
         again = self.client.post("/api/whack/start").json()["session"]["id"]
         self.assertEqual(again, session + 1)
         self.client.post("/api/whack/stop")
@@ -784,7 +784,7 @@ class DataCase(WhackCase):
             self.assertFails(self.client.post("/api/whack/data/purge", json={"scope": "all"}), 409, "WHACK_BUSY")
             self.assertFails(self.client.delete("/api/whack/data/trash"), 409, "WHACK_BUSY")
         self.assertIsNone(self.data()["busy"])
-        with self.engine._quiet(records=False):  # emptying the trash holds no session up
+        with self.engine._quiet(records=False):  # 清空回收站不会拖住任何场次
             self.assertEqual(self.client.post("/api/whack/start").status_code, 200)
         self.client.post("/api/whack/stop")
 

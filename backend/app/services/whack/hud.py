@@ -1,38 +1,38 @@
-"""倍率、余额和别的玩家: what the game's own controls say, read from the frame, and what follows from it.
+"""倍率、余额和别的玩家：游戏自身的控件所说的内容，从帧中读取，以及由此得出的结果。
 
-What a tap costs (the stake, 倍率: 100 … 200,000) is written in a box at the bottom middle of the table.
-An arrow on each side of the box goes one stake down or up (the one that leads nowhere is grey); a tap on
-the box opens a row of six buttons, one per stake. Our coins (余额) are written at the bottom left. Another
-player at the table has a card on the left or the right edge, with the stake they play at under it.
+一次点击的花费（倍率：100 … 200,000）写在桌子底部中央的一个框里。
+框两侧各有一个箭头，分别把倍率降一档或升一档（无处可去的那个是灰色的）；点击
+这个框会打开一排六个按钮，每个倍率一个。我们的金币（余额）写在左下角。桌上的另一个
+玩家在左边缘或右边缘有一张卡片，卡片下方是他使用的倍率。
 
-All of these are bright digits on a dark ground, always at the same place: no model is needed to read
-them. Inside its box a number is cut out by brightness (Otsu), its digits are the tall connected pieces,
-and each is matched against the digits of digits.json (cut from recorded frames by
-scripts/whack_hud_digits.py). A box that shows no number says so by itself: too little contrast (the screen
-goes dark under a boss's reward, and its controls are dead meanwhile), pieces that are no digits, or a
-number the game does not have.
+这些都是深色底上的亮色数字，位置总是相同：读取它们不需要模型。
+在它的框内，数字按亮度分割出来（Otsu），它的各个数位是那些较高的连通块，
+每个数位都与 digits.json 中的数字比对（由
+scripts/whack_hud_digits.py 从录制的帧中裁出）。没有显示数字的框会自己表明这一点：对比度太低（屏幕
+在大怪的奖励下变暗，期间它的控件不可用）、不是数字的块，或
+游戏中不存在的数字。
 
-A number partly covered must not be read as a smaller one: 「1,000」 with a zero hidden would be 「100」, and
-taps taken for cheap would cost ten times as much. The coins a kill pays fly into the balance with their
-amount written across it, so this does happen there. The stake and the balance are therefore read
-strictly: their digits stand in one row, are of one size, follow each other at an even step (a comma makes
-one step longer, a digit missing makes it twice as long), and the number sits in the middle of its box,
-which a digit missing at either end would shift. On the 980 recorded frames of the 1280 × 800 table every
-stake, every player and every panel was read right, nothing was read where nothing was, and the 13 balances
-half covered by coins were all turned away.
+被部分遮住的数字不能被读成更小的数字：「1,000」被遮住一个零就会是「100」，
+被当作便宜的点击会花费十倍。一次击杀所给的金币飞入余额时，上面写着它们的
+数额，因此那里确实会发生这种情况。所以倍率和余额的读取
+是严格的：它们的数位在同一行，大小相同，彼此间隔均匀（逗号使
+一个间隔变长，缺少一个数位使它变为两倍长），并且数字位于其框的中央，
+任一端缺少一个数位都会使它偏移。在 1280 × 800 桌子的 980 帧录制画面上，每个
+倍率、每个玩家和每个面板都读取正确，没有内容的地方没有读出任何东西，被金币
+遮住一半的 13 个余额全部被拒绝。
 
-Three things live here, none of them with threads or I/O of their own:
+这里有三样东西，它们都没有自己的线程或 I/O：
 
-    Hud        where the controls are, as fractions of the frame: the default is the 1280 × 800 table, and
-               hud.json in the data directory replaces it (another shape of screen has them elsewhere)
-    Digits     reads a frame: Reading(stake, balance, seats, panel)
-    HudState   the readings of the frames so far made into what can be relied on: the stake we play at
-               (read twice the same), who else is at the table (a seat is taken at once, and free only
-               after a while without a number under it), the balance
+    Hud        控件在哪里，以帧的比例表示：默认是 1280 × 800 的桌子，
+               数据目录中的 hud.json 会替换它（另一种形状的屏幕上它们在别处）
+    Digits     读取一帧：Reading(stake, balance, seats, panel)
+    HudState   把到目前为止各帧的读取结果变成可以信赖的内容：我们使用的倍率
+               （连续两次读到相同）、桌上还有谁（座位一旦有数字就立即算被占用，只有在
+               其下方一段时间没有数字之后才算空闲）、余额
 
-and the rules: what the stake should be (wanted: the low one while somebody else is at the table or while
-that is not known, the low one while no boss is up, and the boss stake, as far as the balance allows,
-while we are alone and a boss is to be hit), and what may be tapped at the stake the game shows (tappable).
+以及规则：倍率应该是多少（wanted：桌上有别人时或
+无法判断时用低倍率，没有大怪在场时用低倍率，独自一人且有大怪可打时
+在余额允许的范围内用大怪倍率），以及在游戏显示的倍率下可以点击什么（tappable）。
 """
 
 from __future__ import annotations
@@ -53,48 +53,48 @@ logger = logging.getLogger("whack")
 STAKES = (100, 1_000, 10_000, 50_000, 100_000, 200_000)
 LOWEST = STAKES[0]
 
-Rect = tuple[float, float, float, float]  # x1, y1, x2, y2 as fractions of the frame
+Rect = tuple[float, float, float, float]  # x1, y1, x2, y2，以帧的比例表示
 Point = tuple[float, float]
 
 DIGITS_FILE = Path(__file__).with_name("digits.json")
-GLYPH = (16, 24)  # every digit is brought to this width × height before it is compared
+GLYPH = (16, 24)  # 每个数字在比较之前都缩放到这个 width × height
 
-_MIN_CONTRAST = 55.0  # digits are at least this much brighter than their ground (of 255); a dimmed screen is not
-_MIN_AREA = 6  # pixels: smaller pieces are specks
-_MIN_TALL = 0.35  # of the box: the tallest piece of a number is at least this tall
-_DIGIT_TALL = 0.72  # of the tallest piece: shorter ones are commas and specks
-_DIGIT_WIDE = (0.12, 1.1)  # of its own height: narrower or wider is a bar of the frame around the number
+_MIN_CONTRAST = 55.0  # 数字至少比其底色亮这么多（满 255）；变暗的屏幕则不是
+_MIN_AREA = 6  # 像素：更小的块是斑点
+_MIN_TALL = 0.35  # 占框的比例：一个数字中最高的块至少这么高
+_DIGIT_TALL = 0.72  # 占最高块的比例：更矮的是逗号和斑点
+_DIGIT_WIDE = (0.12, 1.1)  # 占它自身高度的比例：更窄或更宽的是数字周围边框的一条边
 _MAX_DIGITS = 9
-# Read strictly, a number is one row of digits of one size, evenly set, in the middle of its box
-_SAME_TALL = 0.2  # of the middle digit's height: the digits differ no more than this in height …
-_SAME_ROW = 0.2  # … and in where their tops are
-# From one digit's right edge to the next one's, in digit heights: 0.65–0.75 as a rule, up to 1.18 across a
-# comma; with a digit missing in between at least 1.29
+# 严格读取时，一个数字是一行大小相同、间距均匀、位于框中央的数位
+_SAME_TALL = 0.2  # 占中间数位高度的比例：各数位的高度相差不超过这么多 ……
+_SAME_ROW = 0.2  # …… 顶部位置也一样
+# 从一个数位的右边缘到下一个数位的右边缘，以数位高度计：通常 0.65–0.75，跨过逗号时最多 1.18；
+# 中间缺一个数位时至少 1.29
 _MAX_STEP = 1.25
-_CENTRED = 0.025  # of the box's width: the number's middle is this near the box's (measured: within 0.007)
-# A piece is the digit it correlates best with, less this much per unit its width-to-height differs (a 1
-# is narrow, and its shape alone says little)
+_CENTRED = 0.025  # 占框宽度的比例：数字的中心离框的中心这么近（实测：在 0.007 以内）
+# 一个块是它相关性最好的那个数字，减去它宽高比相差每单位的这么多（1
+# 很窄，单凭形状说明不了多少）
 _ASPECT_WEIGHT = 0.5
-_SURE = 0.62  # the least sure digit of a number is at least this sure, or nothing was read
-_SURE_BALANCE = 0.70  # any number may stand there, so nothing else would catch a digit misread
+_SURE = 0.62  # 一个数字中最不确定的数位至少这么确定，否则就是没有读到
+_SURE_BALANCE = 0.70  # 那里可能是任何数字，因此没有别的东西能发现读错的数位
 
 
-# -- where the controls are ----------------------------------------------------------------------
+# -- 控件的位置 ----------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class Hud:
-    """Where the controls are, as fractions of the frame they were measured on. The box of the stake and
-    that of the balance have the number in their middle (left to right), with room for a longer one."""
+    """控件的位置，以测量时所在帧的比例表示。倍率的框和
+    余额的框把数字放在中间（左右方向），并为更长的数字留有空间。"""
 
     frame_width: int
     frame_height: int
-    stake: Rect  # the number in the box; a tap in its middle opens the panel
-    down: Point  # the arrow to the next lower stake
+    stake: Rect  # 框中的数字；点击它的中间会打开面板
+    down: Point  # 到下一个更低倍率的箭头
     up: Point
-    panel: tuple[Rect, ...]  # the numbers on the panel's buttons, lowest stake first: one per stake
+    panel: tuple[Rect, ...]  # 面板按钮上的数字，最低倍率在前：每个倍率一个
     balance: Rect
-    seats: tuple[Rect, ...]  # the stake under each other player's card
+    seats: tuple[Rect, ...]  # 其他每位玩家卡片下的倍率
 
     def aspect_matches(self, width: int, height: int, tolerance: float = 0.03) -> bool:
         if width <= 0 or height <= 0:
@@ -120,7 +120,7 @@ def _pixels(width: int, height: int, x1: float, y1: float, x2: float, y2: float)
 
 
 def _default_hud() -> Hud:
-    """The table as the 1280 × 800 tablet shows it (measured on a recording of it)."""
+    """1280 × 800 平板显示的桌面（在它的一段录制上测量）。"""
     width, height = 1280, 800
     return Hud(
         frame_width=width, frame_height=height,
@@ -150,7 +150,7 @@ def _point(value: Any) -> Point:
 
 
 def hud_from_json(data: Any) -> Hud | None:
-    """A layout from a parsed hud.json; None when it is not one."""
+    """从解析后的 hud.json 得到的布局；它不是布局时为 None。"""
     try:
         hud = Hud(
             frame_width=int(data["frame_width"]), frame_height=int(data["frame_height"]),
@@ -168,24 +168,24 @@ def hud_from_json(data: Any) -> Hud | None:
     return hud
 
 
-# -- reading a frame -----------------------------------------------------------------------------
+# -- 读取一帧 -----------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class Reading:
-    """What one frame shows. None: no number could be read there."""
+    """一帧显示的内容。None：那里读不到数字。"""
 
     stake: int | None
     balance: int | None
-    seats: tuple[int | None, ...]  # the stake of the player in each seat; None: nobody, or not readable
-    panel: bool | None = None  # the row of stake buttons is open; None: not looked at
+    seats: tuple[int | None, ...]  # 每个座位上玩家的倍率；None：没人，或无法读取
+    panel: bool | None = None  # 倍率按钮那一行是打开的；None：未查看
 
 
 class Digits:
-    """Reads the numbers of the controls. One for the process: reading only looks things up."""
+    """读取控件上的数字。整个进程一个：读取只是查表。"""
 
     def __init__(self, templates: Sequence[tuple[str, float, np.ndarray]]) -> None:
-        """templates: (digit, width / height of the piece it was cut from, its GLYPH-sized picture in 0..1)."""
+        """templates：（数字、它被截取的那块的 width / height、它的 GLYPH 尺寸图像，值在 0..1）。"""
         if not templates:
             raise ValueError("no digit templates")
         rows = []
@@ -194,7 +194,7 @@ class Digits:
             row = row - row.mean()
             norm = float(np.linalg.norm(row))
             rows.append(row / norm if norm > 0 else row)
-        self._matrix = np.stack(rows)  # one row per template: zero mean, length one
+        self._matrix = np.stack(rows)  # 每个模板一行：零均值，长度为 1
         self._aspects = np.array([aspect for _, aspect, _ in templates], np.float32)
         self._values = np.array([int(digit) for digit, _, _ in templates], np.int64)
 
@@ -215,16 +215,16 @@ class Digits:
 
     @staticmethod
     def pieces(image: np.ndarray, rect: Rect, *, strict: bool = False) -> list[tuple[float, np.ndarray]]:
-        """The digits of the bright number inside rect, left to right: (width / height, GLYPH-sized picture
-        in 0..1) of each. Empty when the box shows no number; strict: also when what it shows is not one
-        whole number in the middle of the box."""
+        """rect 内亮色数字的各个数位，从左到右：每个为（width / height、GLYPH 尺寸图像，
+        值在 0..1）。框中没有数字时为空；strict：框中显示的不是位于框中央的一个
+        完整数字时也为空。"""
         height, width = image.shape[:2]
         x1, y1 = int(round(rect[0] * width)), int(round(rect[1] * height))
         x2, y2 = int(round(rect[2] * width)), int(round(rect[3] * height))
         crop = image[max(y1, 0):y2, max(x1, 0):x2]
         if crop.shape[0] < 4 or crop.shape[1] < 4:
             return []
-        if crop.ndim == 3:  # the brightest of blue, green and red: gold digits and white ones alike
+        if crop.ndim == 3:  # 蓝、绿、红中最亮的那个：金色数字和白色数字都适用
             value = np.maximum(np.maximum(crop[:, :, 0], crop[:, :, 1]), crop[:, :, 2])
         else:
             value = np.ascontiguousarray(crop)
@@ -236,7 +236,7 @@ class Digits:
         if bright - (float(value.sum()) - bright * lit) / (mask.size - lit) < _MIN_CONTRAST:
             return []
         count, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
-        # left, top, width, height, area of every piece but the ground, left to right
+        # 除背景外每个块的 left、top、width、height、area，从左到右
         boxes = sorted(box for box in stats[1:count].tolist() if box[4] >= _MIN_AREA)
         if not boxes:
             return []
@@ -263,16 +263,16 @@ class Digits:
         return out
 
     def number(self, image: np.ndarray, rect: Rect, *, sure: float = _SURE, strict: bool = False) -> int | None:
-        """The number written inside rect; None when none can be read there."""
+        """rect 内写着的数字；那里读不到时为 None。"""
         pieces = self.pieces(image, rect, strict=strict)
         if not pieces or len(pieces) > _MAX_DIGITS:
             return None
         number = 0
         for aspect, picture in pieces:
             vector = picture.reshape(-1)
-            # The correlation with every template. Their rows have zero mean, so the piece's own mean drops
-            # out of the products and only its length needs it. einsum, not @: the threads BLAS starts for a
-            # product this small cost twenty times the product
+            # 与每个模板的相关性。它们的行是零均值的，因此块自身的均值
+            # 在乘积中抵消，只有它的长度需要均值。用 einsum，不用 @：BLAS 为这么小的
+            # 乘积启动的线程，代价是乘积本身的二十倍
             total = float(vector.sum())
             spread = float(vector @ vector) - total * total / vector.size
             if spread <= 1e-9:
@@ -286,19 +286,19 @@ class Digits:
         return number
 
     def stake_in(self, image: np.ndarray, rect: Rect, *, strict: bool = False) -> int | None:
-        """A stake written inside rect; None when what stands there is none."""
+        """rect 内写着的倍率；那里的内容不是倍率时为 None。"""
         number = self.number(image, rect, strict=strict)
         return number if number in STAKES else None
 
     def read(self, image: np.ndarray, hud: Hud, *, panel: bool = False) -> Reading:
-        """What the frame shows. The panel's six buttons are only looked at when asked for: nothing but a
-        change of stake by the panel needs them."""
+        """这一帧显示的内容。面板的六个按钮只在被要求时才查看：除了
+        通过面板更改倍率，没有别的地方需要它们。"""
         opened: bool | None = None
         if panel:
             opened = bool(hud.panel) and all(
                 self.number(image, rect) == stake for rect, stake in zip(hud.panel, STAKES, strict=True))
-        # A seat is not read strictly: there, missing somebody is the mistake to avoid, and any stake under a
-        # card says somebody sits there
+        # 座位不做严格读取：那里要避免的错误是漏掉有人，而卡片下的任何倍率
+        # 都说明那里坐着人
         return Reading(
             stake=self.stake_in(image, hud.stake, strict=True),
             balance=self.number(image, hud.balance, sure=_SURE_BALANCE, strict=True),
@@ -307,60 +307,60 @@ class Digits:
         )
 
 
-# -- what can be relied on -----------------------------------------------------------------------
+# -- 可以信赖的内容 -----------------------------------------------------------------------
 
-_STAKE_FRAMES = 2  # after a tap on a control, the stake counts once this many frames in a row showed it
-# A stake nobody asked for (no control was tapped) needs more frames: believing a cheap one that is not
-# there is the one mistake that costs real coins
+_STAKE_FRAMES = 2  # 点击控件之后，连续这么多帧显示同一个倍率时它才算数
+# 没人要求的倍率（没有点击过控件）需要更多帧：采信一个并非
+# 那里是会损失真金币的那个错误
 _STAKE_FRAMES_UNASKED = 5
-_EXPECT_S = 2.0  # a change of stake this long after a tap on a control was asked for
-_STAKE_FRESH_S = 2.0  # a stake not seen for longer is not gone by: something covers the controls
-_BALANCE_FRAMES = 2  # the balance counts once this many frames in a row showed it (its digits roll)
-# A balance with fewer digits than the one before is a number half covered far more often than coins lost:
-# it counts only once nothing longer was read for this long
+_EXPECT_S = 2.0  # 在点击控件被要求之后这么长时间的一次倍率更改
+_STAKE_FRESH_S = 2.0  # 超过这么久没看到的倍率不可信：有东西遮住了控件
+_BALANCE_FRAMES = 2  # 连续这么多帧显示同一个余额时它才算数（它的数字会滚动）
+# 数位比之前少的余额，更常见的是被遮住一半的数字，而不是金币丢失：
+# 只有这么长时间没有读到更长的数字时它才算数
 _BALANCE_SHRINK_S = 1.5
-_BALANCE_FRESH_S = 60.0  # a balance read longer ago says nothing about what we can afford now
-_SEAT_IN_S = 0.3  # a number under a card for this long: somebody sits there
-_SEAT_OUT_S = 2.0  # none for this long, with the controls in sight all the while: nobody does
-_STEADY_S = 0.3  # the controls in sight this long without a break: what the seats show can be relied on
+_BALANCE_FRESH_S = 60.0  # 读到太久之前的余额，对现在能负担什么没有说明力
+_SEAT_IN_S = 0.3  # 卡片下的数字持续这么久：那里坐着人
+_SEAT_OUT_S = 2.0  # 这么久都没有，且期间控件一直可见：没人坐
+_STEADY_S = 0.3  # 控件不间断地可见这么久：座位显示的内容可以信赖
 
 
 @dataclass(slots=True)
 class _Seat:
-    taken: bool | None = None  # None: not known yet
-    since: float | None = None  # since when the frames show the opposite of `taken` (or anything, while unknown)
-    showing: bool | None = None  # what they show since then
-    stake: int | None = None  # the stake read there last
+    taken: bool | None = None  # None：还不知道
+    since: float | None = None  # 从何时起帧显示的内容与 `taken` 相反（未知时：任何内容）
+    showing: bool | None = None  # 从那时起它们显示的内容
+    stake: int | None = None  # 那里最后读到的倍率
 
 
 @dataclass(slots=True)
 class HudState:
-    """The readings of the frames so far, made into what can be relied on. update() once per frame, in
-    order; everything else only reads."""
+    """到目前为止各帧的读数，整理成可以信赖的内容。每帧按顺序调用一次 update()；
+    其他一切只读取。"""
 
-    stake: int | None = None  # the stake we play at; None: not known (never read, or a control was tapped since)
-    t_stake: float = -math.inf  # when a frame last showed it
-    shown: int | None = None  # the stake the newest frame showed; None: none (the controls are out of sight)
+    stake: int | None = None  # 我们使用的倍率；None：未知（从未读到，或之后点击过控件）
+    t_stake: float = -math.inf  # 某一帧最后显示它的时间
+    shown: int | None = None  # 最新一帧显示的倍率；None：没有（控件不可见）
     balance: int | None = None
     t_balance: float = -math.inf
     _candidate: int | None = None
     _candidate_frames: int = 0
-    _hold: tuple[int, float] | None = None  # (stake, until): that stake is not believed again before then
-    _expect_until: float = -math.inf  # a control was tapped: until then another stake is what was asked for
+    _hold: tuple[int, float] | None = None  # (stake, until)：在那之前不再采信那个倍率
+    _expect_until: float = -math.inf  # 点击过控件：在那之前，另一个倍率才是所要求的
     _balance_candidate: int | None = None
     _balance_frames: int = 0
-    _short_since: float | None = None  # since when the balance read has fewer digits than the one we go by
-    _seats: list[_Seat] = field(default_factory=list)  # one per seat of the layout, from the first frame on
-    _read: bool = False  # a frame was read since nothing was known
-    _steady_since: float | None = None  # since when every frame showed the controls
+    _short_since: float | None = None  # 从何时起读到的余额数位比我们依据的那个少
+    _seats: list[_Seat] = field(default_factory=list)  # 布局的每个座位一个，从第一帧起
+    _read: bool = False  # 自什么都不知道以来读取过一帧
+    _steady_since: float | None = None  # 从何时起每一帧都显示控件
 
     @property
     def seen(self) -> bool:
-        """The newest frame showed a stake: the controls are in sight and alive."""
+        """最新一帧显示了倍率：控件可见且有效。"""
         return self.shown is not None
 
     def reset(self) -> None:
-        """Nothing is known any more (the controls are not where the layout says: another screen)."""
+        """不再知道任何东西（控件不在布局所说的位置：另一个屏幕）。"""
         self.stake, self.t_stake, self.shown = None, -math.inf, None
         self.balance, self.t_balance = None, -math.inf
         self._candidate, self._candidate_frames, self._hold, self._expect_until = None, 0, None, -math.inf
@@ -368,15 +368,15 @@ class HudState:
         self._seats, self._read, self._steady_since = [], False, None
 
     def forget(self) -> None:
-        """The stake may be another one by now (something else was done on the screen): it is not known
-        until it is read again."""
+        """倍率现在可能已是另一个（屏幕上做了别的事）：在重新读取之前
+        它是未知的。"""
         self.stake, self._candidate, self._candidate_frames, self._hold = None, None, 0, None
 
     def touched(self, t: float, settle_s: float) -> None:
-        """A control that changes the stake is tapped at t. The stake is not known until the frames show
-        one again; the one that stood there is not believed before settle_s have passed, because the frames
-        right after the tap may still show it although the tap went through. (Tapped again before it was
-        read again: the one that stood there before the first tap.)"""
+        """在 t 点击了一个会更改倍率的控件。在帧再次显示倍率之前倍率未知；
+        之前那里显示的那个在 settle_s 过去之前不被采信，因为点击
+        之后紧接着的帧可能仍然显示它，尽管点击已经生效。（在重新读取之前
+        又点击了一次：第一次点击之前那里显示的那个。）"""
         stood = self.stake if self.stake is not None else (self._hold[0] if self._hold is not None else None)
         self._hold = (stood, t + settle_s) if stood is not None else None
         self.stake, self._candidate, self._candidate_frames = None, None, 0
@@ -406,7 +406,7 @@ class HudState:
         if len(self._seats) != len(reading.seats):
             self._seats = [_Seat() for _ in reading.seats]
         if not self.seen:
-            # The controls are out of sight (a reward dims the screen): an empty box under a card says nothing
+            # 控件不可见（奖励使屏幕变暗）：卡片下的空框说明不了什么
             for seat in self._seats:
                 seat.since = seat.showing = None
             return
@@ -443,17 +443,17 @@ class HudState:
             self.balance, self.t_balance, self._short_since = shown, t, None
 
     def stake_at(self, t: float) -> int | None:
-        """The stake we play at, as far as it can be gone by at t: None when it is not known, was last seen
-        too long ago, or the newest frame shows another one (which of the two it is will be known a few
-        frames on)."""
+        """我们使用的倍率，以在 t 可以信赖的程度为准：未知、上次看到
+        太久之前，或最新一帧显示了另一个倍率（两者中是哪一个，再过几帧
+        就会知道）时为 None。"""
         if self.stake is None or t - self.t_stake > _STAKE_FRESH_S:
             return None
         return self.stake if self.shown is None or self.shown == self.stake else None
 
     @property
     def others(self) -> int | None:
-        """How many other players sit at the table; None: not known (yet). (A layout without seats: nobody
-        is looked for, and nobody counted.)"""
+        """桌上坐着多少其他玩家；None：（还）不知道。（没有座位的布局：不找
+        任何人，也不计数。）"""
         if not self._read:
             return None
         taken = sum(1 for seat in self._seats if seat.taken)
@@ -462,8 +462,8 @@ class HudState:
         return None
 
     def alone(self, t: float) -> bool | None:
-        """Nobody else at the table; None: not known. Known only while the controls have been in sight for a
-        moment: somebody may have sat down while a reward covered the screen."""
+        """桌上没有别人；None：未知。只有在控件已经可见一会儿时才知道：
+        奖励遮住屏幕期间可能有人坐下了。"""
         others = self.others
         if others is None:
             return None
@@ -474,23 +474,23 @@ class HudState:
         return True
 
     def seat_stakes(self) -> list[int | None]:
-        """The stake of the player in each seat; None: nobody there (or not known yet)."""
+        """每个座位上玩家的倍率；None：那里没人（或还不知道）。"""
         return [seat.stake if seat.taken else None for seat in self._seats]
 
     def balance_at(self, t: float) -> int | None:
-        """The balance, unless it was read too long ago to go by."""
+        """余额，除非它是太久之前读到的而不可信赖。"""
         return self.balance if t - self.t_balance <= _BALANCE_FRESH_S else None
 
 
-# -- what the stake should be --------------------------------------------------------------------
+# -- 倍率应该是多少 --------------------------------------------------------------------
 
-_KEEP_SHARE = 0.8  # a stake already set is kept while the balance is this much of what setting it takes
+_KEEP_SHARE = 0.8  # 已经设置的倍率，在余额是设置它所需要的这么多比例时继续保留
 
 
 def affordable(highest: int, lowest: int, balance: int | None, bankroll: int, *, have: int | None = None) -> int:
-    """The highest stake from lowest to highest that the balance allows: one tap may cost at most
-    balance / bankroll. A stake we already play at is kept a little longer (down to _KEEP_SHARE of that),
-    so a balance right at the edge does not switch back and forth. No balance: the lowest."""
+    """从低到高、余额允许的最高倍率：一次点击最多可以花费
+    balance / bankroll。已经在使用的倍率会多保留一会儿（低至它的 _KEEP_SHARE），
+    这样刚好在边缘的余额不会来回切换。没有余额：最低档。"""
     if balance is None:
         return lowest
     best = lowest
@@ -503,20 +503,20 @@ def affordable(highest: int, lowest: int, balance: int | None, bankroll: int, *,
     return best
 
 
-# Why the stake should be what it should be (the page turns these into words)
-OFF = "off"  # automatic stakes are switched off
-MISFIT = "misfit"  # the controls are not where the layout says: another shape of screen
-IDLE = "idle"  # not tapping
-OTHERS = "others"  # somebody else is at the table: the lowest
-UNSURE = "unsure"  # who is at the table is not known yet: the lowest
-QUIET = "quiet"  # alone, no boss to hit: the lowest
-BOSS = "boss"  # alone, a boss to hit: the boss stake
-POOR = "poor"  # alone, a boss to hit, but the balance does not allow more (or cannot be read)
+# 倍率为何应该是它所应该的（页面把这些转成文字）
+OFF = "off"  # 自动倍率已关闭
+MISFIT = "misfit"  # 控件不在布局所说的位置：另一种形状的屏幕
+IDLE = "idle"  # 没有在点击
+OTHERS = "others"  # 桌上有别人：最低档
+UNSURE = "unsure"  # 桌上有谁还不知道：最低档
+QUIET = "quiet"  # 独自一人，没有大怪可打：最低档
+BOSS = "boss"  # 独自一人，有大怪可打：大怪倍率
+POOR = "poor"  # 独自一人，有大怪可打，但余额不允许更高（或无法读取）
 REASONS = (OFF, MISFIT, IDLE, OTHERS, UNSURE, QUIET, BOSS, POOR)
 
 
 def wanted(state: HudState, t: float, *, low: int, boss: int, bankroll: int, boss_up: bool) -> tuple[int, str]:
-    """The stake to play at now, and why."""
+    """现在应使用的倍率，以及原因。"""
     alone = state.alone(t)
     if alone is None:
         return low, UNSURE
@@ -528,16 +528,16 @@ def wanted(state: HudState, t: float, *, low: int, boss: int, bankroll: int, bos
     return best, BOSS if best > low or boss <= low else POOR
 
 
-# What may be tapped at the stake we play at
+# 在我们使用的倍率下可以点击什么
 ALL = "all"
 BOSSES = "bosses"
 NOTHING = "nothing"
 
 
 def tappable(have: int | None, want: int, low: int) -> str:
-    """What may be tapped while the game shows the stake `have` and `want` is the one to play at: anything
-    at no more than the low stake, only bosses at more than that (a small one costs more than it pays),
-    and nothing at more than is wanted or while the stake is not known."""
+    """游戏显示倍率 `have` 且 `want` 是应使用的倍率时，可以点击什么：不高于低倍率时
+    任何东西都可以，高于低倍率时只点大怪（小怪花费多于收益），
+    高于想要的倍率时或倍率未知时什么都不点。"""
     if have is None:
         return NOTHING
     if have <= low:

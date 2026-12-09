@@ -1,4 +1,4 @@
-"""数据管理: records taken out of whack.db into the trash, brought back, and thrown away for good."""
+"""数据管理：把记录从 whack.db 移入回收站、移回，以及彻底丢弃。"""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from app.services.whack.cleanup import Cleanup, selection
 from app.services.whack.store import WhackStore, local_time
 from tests.test_whack_store import INFO, settled
 
-LENGTH = 600.0  # every session here went on for ten minutes
+LENGTH = 600.0  # 这里每个场次都持续了十分钟
 
 
 class CleanupCase(unittest.TestCase):
@@ -30,7 +30,7 @@ class CleanupCase(unittest.TestCase):
 
     def session(self, t_start: float, moles: list[tuple[float, int]], *, keyframes: bool = True,
                 store: WhackStore | None = None) -> int:
-        """A session whose moles were first seen (seconds after its start, taps that knocked it out)."""
+        """一个场次，及其地鼠首次出现的时间（场次开始后的秒数，打掉它所用的点击）。"""
         store = store or self.store
         session = store.begin_session(INFO, t_start)
         for at, taps in moles:
@@ -45,20 +45,20 @@ class CleanupCase(unittest.TestCase):
         return local_time(row["started_at"])
 
     def later(self, session: int, **by: float) -> None:
-        """The session began that much later than the database says: sessions written one after the other
-        here would else all have begun in the same second."""
+        """场次比数据库所说的晚了那么多开始：这里一个接一个写入的场次
+        否则都会在同一秒开始。"""
         moment = (self.started(session) + timedelta(**by)).isoformat(timespec="seconds")
         with closing(sqlite3.connect(self.store.path)) as connection, connection:
             connection.execute("UPDATE sessions SET started_at = ? WHERE id = ?", (moment, session))
 
     def stretch(self, session: int, first: float, last: float | None = None):
-        """The moles first seen from `first` to before `last` seconds after the session began."""
+        """场次开始后从 `first` 到 `last` 秒之前首次出现的地鼠。"""
         start = self.started(session)
         return selection("range", start=start + timedelta(seconds=first),
                          end=None if last is None else start + timedelta(seconds=last))
 
     def tables(self) -> dict[str, list[tuple]]:
-        """Every row of the database (the taps without their ids: those are given anew)."""
+        """数据库的每一行（点击不带它们的 id：那些会重新分配）。"""
         with closing(sqlite3.connect(self.store.path)) as connection:
             return {
                 "sessions": connection.execute("SELECT * FROM sessions ORDER BY id").fetchall(),
@@ -85,9 +85,9 @@ class SelectionCase(unittest.TestCase):
         now = datetime(2026, 12, 8, 12, 0, 0)
         for arguments in (
             {"scope": "week"},
-            {"scope": "sessions"},  # which ones?
+            {"scope": "sessions"},  # 哪些？
             {"scope": "sessions", "session_ids": [1], "start": now},
-            {"scope": "range"},  # from when, or till when?
+            {"scope": "range"},  # 从什么时候，或到什么时候？
             {"scope": "range", "start": now, "end": now},
             {"scope": "range", "start": now, "end": now - timedelta(seconds=1)},
             {"scope": "range", "start": now, "session_ids": [1]},
@@ -114,15 +114,15 @@ class PurgeCase(CleanupCase):
         self.assertEqual(self.cleanup.preview(selection("all"))["moles"], 0)
         self.assertFails("VALIDATION_ERROR", self.cleanup.purge, selection("all"))
         self.assertEqual(self.cleanup.discard(), 0)
-        self.assertFalse(self.directory.exists())  # looking made nothing
+        self.assertFalse(self.directory.exists())  # 查看没有产生任何东西
 
     def test_a_session_goes_to_the_trash_and_comes_back(self) -> None:
         first = self.session(100.0, [(10, 3), (20, 2), (300, 4)])
         second = self.session(1000.0, [(5, 1), (50, 2)])
         before, pictures, began = self.tables(), self.pictures(), self.started(first)
-        self.assertEqual(len(pictures), 15)  # three of each: as it came up, as it was last seen, its effect
+        self.assertEqual(len(pictures), 15)  # 每种三张：它出现时、它最后被看到时、它的特效
 
-        entry = self.cleanup.purge(selection("sessions", session_ids=[first, 99]))  # 99: there is none
+        entry = self.cleanup.purge(selection("sessions", session_ids=[first, 99]))  # 99：没有这个
         self.assertEqual((entry["scope"], entry["session_ids"], entry["whole_session_ids"]), ("sessions", [first], [first]))
         self.assertEqual((entry["moles"], entry["clicks"], entry["keyframes"], entry["left_behind"]), (3, 9, 9, 0))
         self.assertEqual((entry["start"], entry["end"], entry["problem"]), (None, None, None))
@@ -135,7 +135,7 @@ class PurgeCase(CleanupCase):
         folder = self.directory / "trash" / entry["name"]
         self.assertEqual(len(self.pictures(folder / "keyframes")), 9)
         self.assertEqual(self.cleanup.entries(), [entry])
-        self.assertGreater(entry["bytes"], (folder / "whack.db").stat().st_size)  # the pictures count too
+        self.assertGreater(entry["bytes"], (folder / "whack.db").stat().st_size)  # 图片也计入
 
         restored, top = self.cleanup.restore(entry["name"])
         self.assertEqual((restored, top), (entry, (first, 3)))
@@ -155,7 +155,7 @@ class PurgeCase(CleanupCase):
                                              "whole": False, "moles": 2, "clicks": 7, "keyframes": 6, "seconds": 180.0}])
         self.assertEqual((preview["sessions"], preview["whole_sessions"], preview["moles"], preview["clicks"],
                           preview["keyframes"], preview["seconds"]), (1, 0, 2, 7, 6, 180.0))
-        self.assertEqual(self.tables(), before)  # looking changed nothing
+        self.assertEqual(self.tables(), before)  # 查看没有改变任何东西
 
         entry = self.cleanup.purge(picked)
         self.assertEqual((entry["scope"], entry["session_ids"], entry["whole_session_ids"]), ("range", [session], []))
@@ -167,12 +167,12 @@ class PurgeCase(CleanupCase):
         self.assertEqual(self.tables()["purges"], [(session, 220.0, 400.0, entry["name"])])
         self.assertEqual(self.pictures(), [f"{session}/{mole}_{kind}.jpg" for mole in (1, 4)
                                            for kind in ("appear", "effect", "last")])
-        # the stretch no longer counts as time spent tapping: per minute stays right
+        # 这一段不再算作点击所用的时间：每分钟的数值保持正确
         self.assertEqual(self.store.stats()["summary"]["seconds"], 420.0)
         self.assertEqual(self.store.stats(session_id=session)["summary"]["seconds"], 420.0)
         trend = self.store.trend(width=60)
         self.assertEqual([bucket["seconds"] for bucket in trend["buckets"]], [60, 60, 0, 0, 0, 60, 60, 60, 60, 60])
-        self.assertEqual({bucket["span_s"] for bucket in trend["buckets"]}, {60.0})  # as long as they were
+        self.assertEqual({bucket["span_s"] for bucket in trend["buckets"]}, {60.0})  # 和它们原来一样长
         self.assertEqual([(bucket["span_s"], bucket["seconds"]) for bucket in self.store.trend(width=0)["buckets"]],
                          [(600.0, 420.0)])
         self.assertEqual([cell["moles"] for cell in trend["kinds"][0]["cells"]], [1, 0, 0, 0, 0, 0, 1, 0, 0, 0])
@@ -188,17 +188,17 @@ class PurgeCase(CleanupCase):
     def test_a_stretch_that_leaves_no_mole_takes_the_session(self) -> None:
         first = self.session(100.0, [(10, 3), (20, 2)])
         second = self.session(1000.0, [(5, 1)])
-        empty = self.session(2000.0, [])  # started and stopped at once
+        empty = self.session(2000.0, [])  # 开始后立即停止
         self.later(second, hours=2)
         self.later(empty, hours=4)
         before = self.tables()
 
-        entry = self.cleanup.purge(self.stretch(first, 0, 60))  # the first minute of ten: all it had
+        entry = self.cleanup.purge(self.stretch(first, 0, 60))  # 十分钟中的第一分钟：它所有的
         self.assertEqual((entry["session_ids"], entry["whole_session_ids"]), ([first], [first]))
         self.assertEqual([row["id"] for row in self.store.sessions()], [empty, second])
         self.assertEqual(self.tables()["purges"], [])
 
-        # with no end: from then on, and a session without a mole goes when it began in the stretch
+        # 没有结束：从那时起，没有地鼠的场次在它开始于这一段时被移出
         self.assertEqual(self.cleanup.preview(self.stretch(second, 6))["sessions"], 1)
         rest = self.cleanup.purge(self.stretch(second, 0))
         self.assertEqual((rest["session_ids"], rest["whole_session_ids"], rest["moles"]), ([second, empty], [second, empty], 1))
@@ -210,7 +210,7 @@ class PurgeCase(CleanupCase):
         self.assertEqual(self.tables(), before)
 
     def test_a_mole_that_was_up_when_the_session_began(self) -> None:
-        """It was first seen before the session's clock started: it belongs to the session's start."""
+        """它在场次的时钟开始之前就首次出现了：它属于场次的开始。"""
         session = self.store.begin_session(INFO, 100.0)
         self.store.record(settled(session, "小狗", 0, MoleOutcome.UNCERTAIN, reason="started_midway", at=97.5),
                           keyframes=True)
@@ -219,11 +219,11 @@ class PurgeCase(CleanupCase):
         self.assertTrue(self.store.flush())
         before = self.tables()
 
-        # from the session's start on, as the page fills the stretch in: all of it, the session goes whole
+        # 从场次开始起，像页面填入这一段那样：全部，场次整个移出
         self.assertEqual(self.cleanup.preview(self.stretch(session, 0, LENGTH + 1))["parts"][0]["whole"], True)
-        self.assertEqual(self.cleanup.preview(self.stretch(session, 0, 20))["moles"], 1)  # the first seconds: it
-        self.assertEqual(self.cleanup.preview(self.stretch(session, 1))["moles"], 1)  # a second in: no longer
-        self.assertEqual(self.cleanup.preview(self.stretch(session, -60, 0))["sessions"], 0)  # the minute before: nothing
+        self.assertEqual(self.cleanup.preview(self.stretch(session, 0, 20))["moles"], 1)  # 最初几秒：它
+        self.assertEqual(self.cleanup.preview(self.stretch(session, 1))["moles"], 1)  # 一秒之后：不再是
+        self.assertEqual(self.cleanup.preview(self.stretch(session, -60, 0))["sessions"], 0)  # 之前的一分钟：没有
 
         entry = self.cleanup.purge(self.stretch(session, 0, 20))
         self.assertEqual((entry["moles"], entry["whole_session_ids"]), (1, []))
@@ -245,14 +245,14 @@ class PurgeCase(CleanupCase):
         session = self.session(100.0, [(10, 1), (130, 2), (250, 3), (400, 4)])
         before = self.tables()
         one = self.cleanup.purge(self.stretch(session, 120, 240))
-        two = self.cleanup.purge(self.stretch(session, 180, 300))  # a minute of it is gone already
-        self.assertNotEqual(one["name"], two["name"])  # in the same second, and still two entries
+        two = self.cleanup.purge(self.stretch(session, 180, 300))  # 它的一分钟已经不在了
+        self.assertNotEqual(one["name"], two["name"])  # 在同一秒，但仍然是两个条目
         self.assertEqual((one["moles"], two["moles"]), (1, 1))
         self.assertEqual(self.tables()["purges"], [(session, 220.0, 340.0, one["name"]), (session, 340.0, 400.0, two["name"])])
         self.assertEqual(self.store.stats()["summary"]["seconds"], 420.0)
         self.assertEqual([entry["name"] for entry in self.cleanup.entries()], [two["name"], one["name"]])
 
-        self.cleanup.restore(one["name"])  # each gives back the time it took, in any order
+        self.cleanup.restore(one["name"])  # 每个都会归还它占用的时间，顺序任意
         self.assertEqual(self.tables()["purges"], [(session, 340.0, 400.0, two["name"])])
         self.assertEqual(self.store.stats()["summary"]["seconds"], 540.0)
         self.cleanup.restore(two["name"])
@@ -264,7 +264,7 @@ class PurgeCase(CleanupCase):
         part = self.cleanup.purge(self.stretch(session, 120, 300))
         whole = self.cleanup.purge(selection("sessions", session_ids=[session]))
         self.assertEqual((whole["moles"], whole["whole_session_ids"]), (2, [session]))
-        self.assertEqual(self.tables()["purges"], [])  # the stretch went with its session
+        self.assertEqual(self.tables()["purges"], [])  # 这一段随它的场次一起移出
 
         self.assertFails("WHACK_DATA_CONFLICT", self.cleanup.restore, part["name"])
         self.assertEqual(len(self.cleanup.entries()), 2)
@@ -282,7 +282,7 @@ class PurgeCase(CleanupCase):
         self.assertEqual(self.cleanup.discard(entry["name"]), 1)
         self.assertEqual(self.cleanup.entries(), [])
         self.assertFalse((self.directory / "trash").exists())
-        # the stretch stays out of the time spent tapping
+        # 这一段继续不计入点击所用的时间
         self.assertEqual(self.tables()["purges"], [(session, 220.0, 400.0, None)])
         self.assertEqual(self.store.stats()["summary"]["seconds"], 420.0)
         self.assertFails("WHACK_TRASH_NOT_FOUND", self.cleanup.restore, entry["name"])
@@ -292,7 +292,7 @@ class PurgeCase(CleanupCase):
         self.session(1000.0, [(5, 1)])
         self.cleanup.purge(selection("all"))
         self.assertEqual(self.cleanup.overview()["totals"]["moles"], 0)
-        self.assertEqual(self.cleanup.discard(), 2)  # all of it at once
+        self.assertEqual(self.cleanup.discard(), 2)  # 一次全部
         self.assertEqual(self.pictures(self.directory), [])
 
     def test_names_that_are_no_entries(self) -> None:
@@ -334,12 +334,12 @@ class PurgeCase(CleanupCase):
                        lambda: note.write_text('{"name": "elsewhere"}', encoding="utf-8")):
             damage()
             [listed] = self.cleanup.entries()
-            self.assertEqual(listed["scope"], "unknown")  # nobody knows any more what was asked for
+            self.assertEqual(listed["scope"], "unknown")  # 没人再知道要求的是什么
             self.assertEqual({key: listed[key] for key in ("name", "session_ids", "whole_session_ids", "moles",
                                                            "clicks", "keyframes", "bytes", "first_at", "last_at")},
                              {key: entry[key] for key in ("name", "session_ids", "whole_session_ids", "moles",
                                                           "clicks", "keyframes", "bytes", "first_at", "last_at")})
-            self.assertEqual(self.cleanup.entries(), [listed])  # written down again
+            self.assertEqual(self.cleanup.entries(), [listed])  # 再次记下
         self.cleanup.restore(entry["name"])
         self.assertEqual(self.store.stats()["total_moles"], 1)
 
@@ -355,19 +355,19 @@ class IdsCase(CleanupCase):
         first = self.session(100.0, [(10, 3), (20, 2)])
         entry = self.cleanup.purge(selection("all"))
         self.assertEqual(self.store.sessions(), [])
-        second = self.session(1000.0, [(5, 1)])  # the same process goes on counting
+        second = self.session(1000.0, [(5, 1)])  # 同一进程继续计数
         self.assertEqual(second, first + 1)
         self.assertEqual([event["id"] for event in self.store.events()], [3])
         self.cleanup.discard(entry["name"])
         self.cleanup.discard(self.cleanup.purge(selection("all"))["name"])
 
-        store, _ = self.restarted()  # and after a restart the database remembers, the trash empty or not
+        store, _ = self.restarted()  # 重启之后数据库也记得，回收站空不空都一样
         third = self.session(5000.0, [(1, 1)], store=store)
         self.assertEqual(third, second + 1)
         self.assertEqual([event["id"] for event in store.events()], [4])
 
     def test_ids_go_past_those_in_the_trash(self) -> None:
-        """Also when the database is thrown away by hand: what is in the trash can still come back."""
+        """即使数据库被手工丢弃：回收站里的内容仍能恢复。"""
         first = self.session(100.0, [(10, 3), (20, 2)])
         entry = self.cleanup.purge(selection("all"))
         self.store.close()
@@ -382,7 +382,7 @@ class IdsCase(CleanupCase):
         self.assertEqual([row["id"] for row in store.sessions()], [second, first])
 
     def test_what_does_not_fit_stays_in_the_trash(self) -> None:
-        """An entry from somewhere else, with ids that mean other records here."""
+        """来自别处的条目，其 id 在这里对应其他记录。"""
         first = self.session(100.0, [(10, 3)])
         entry = self.cleanup.purge(selection("all"))
         self.store.close()
@@ -392,7 +392,7 @@ class IdsCase(CleanupCase):
             path.unlink()
         store, cleanup = self.restarted()
         other = self.session(7.0, [(1, 2)], keyframes=False, store=store)
-        self.assertEqual(other, first)  # nothing told it of the ids put aside
+        self.assertEqual(other, first)  # 没有东西告诉它那些被另行保存的 id
         shutil.move(aside, self.directory / "trash")
 
         with self.assertRaises(errors.AppError) as raised:
@@ -403,7 +403,7 @@ class IdsCase(CleanupCase):
         self.assertEqual(len(self.pictures(self.directory / "trash")), 3)
 
     def test_bringing_back_twice_does_not_double(self) -> None:
-        """The backend stopped after the rows were back and before the entry was removed."""
+        """行已恢复之后、条目被移除之前，后端停止了。"""
         self.session(100.0, [(10, 3), (130, 2)])
         before, pictures = self.tables(), self.pictures()
         entry = self.cleanup.purge(selection("all"))
@@ -419,7 +419,7 @@ class IdsCase(CleanupCase):
         self.assertEqual(self.cleanup.entries(), [])
 
     def test_an_entry_whose_rows_never_left(self) -> None:
-        """The backend stopped after the rows were copied into the entry and before they were deleted."""
+        """行被复制进条目之后、它们被删除之前，后端停止了。"""
         self.session(100.0, [(10, 3), (130, 2)])
         before, pictures = self.tables(), self.pictures()
         entry = self.cleanup.purge(selection("all"))
@@ -427,17 +427,17 @@ class IdsCase(CleanupCase):
         copy = self.directory.parent / "copy"
         shutil.copytree(folder, copy, ignore=shutil.ignore_patterns("keyframes", "info.json"))
         self.cleanup.restore(entry["name"])
-        shutil.copytree(copy, folder)  # the rows in both places, the pictures still where they were
+        shutil.copytree(copy, folder)  # 行在两个地方都有，图片仍在原来的位置
         [listed] = self.cleanup.entries()
         self.assertEqual((listed["scope"], listed["moles"], listed["keyframes"]), ("unknown", 2, 0))
-        self.assertEqual(self.cleanup.discard(listed["name"]), 1)  # thrown away: nothing is lost
+        self.assertEqual(self.cleanup.discard(listed["name"]), 1)  # 丢弃：什么都没丢
         self.assertEqual(self.tables(), before)
         self.assertEqual(self.pictures(), pictures)
 
     def test_a_late_record_of_a_session_that_is_gone(self) -> None:
         session = self.session(100.0, [(10, 3)])
         entry = self.cleanup.purge(selection("all"))
-        self.store.forget_sessions(entry["whole_session_ids"])  # as the engine does
+        self.store.forget_sessions(entry["whole_session_ids"])  # 像引擎那样
         self.store.record(settled(session, "老鼠", 2, at=130.0), keyframes=True)
         self.assertTrue(self.store.flush())
         self.assertIsNone(self.store.error)

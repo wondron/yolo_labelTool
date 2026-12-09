@@ -1,4 +1,4 @@
-"""The scrcpy protocol against a fake device: socket pairs instead of adb, real H.264 from libx264."""
+"""用假设备测试 scrcpy 协议：用套接字对代替 adb，使用来自 libx264 的真实 H.264。"""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ from app.core import errors
 
 try:
     import av
-except ImportError:  # pragma: no cover - PyAV is in requirements.txt
+except ImportError:  # pragma: no cover - PyAV 在 requirements.txt 中
     av = None
 
 WIDTH, HEIGHT = 320, 240
@@ -42,7 +42,7 @@ COLORS = [(40, 80, 200), (200, 60, 30), (20, 180, 90)]  # BGR
 
 
 def encode(colors: list[tuple[int, int, int]]) -> tuple[bytes, list[tuple[bytes, bool]]]:
-    """SPS/PPS apart (as scrcpy sends them) and one packet per frame."""
+    """SPS/PPS 分开（如 scrcpy 发送的那样），每帧一个数据包。"""
     codec = av.CodecContext.create("libx264", "w")
     codec.width, codec.height, codec.pix_fmt = WIDTH, HEIGHT, "yuv420p"
     codec.time_base = fractions.Fraction(1, 30)
@@ -59,7 +59,7 @@ def encode(colors: list[tuple[int, int, int]]) -> tuple[bytes, list[tuple[bytes,
 
 
 class FakeDevice:
-    """What scrcpy-server would write on the video socket, and what arrives on the control socket."""
+    """scrcpy-server 会在视频套接字上写的内容，以及控制套接字上到达的内容。"""
 
     def __init__(self, colors: list[tuple[int, int, int]], name: str = "Pixel 8") -> None:
         self.config, self.packets = encode(colors)
@@ -125,7 +125,7 @@ class ScrcpyCase(unittest.TestCase):
         self.assertEqual((frame.width, frame.height), (WIDTH, HEIGHT))
         self.assertEqual(frame.image.shape, (HEIGHT, WIDTH, 3))
         self.assertTrue(np.allclose(frame.image.reshape(-1, 3).mean(axis=0), COLORS[-1], atol=12))
-        self.assertEqual(frame.seq, len(COLORS))  # older ones were never converted, only counted
+        self.assertEqual(frame.seq, len(COLORS))  # 更旧的从未被转换，只被计数
         self.assertIsNone(self.controller.grab(frame.seq, timeout=0.05))
 
     def test_device_and_stream_info(self) -> None:
@@ -165,8 +165,8 @@ class ScrcpyCase(unittest.TestCase):
         down, *moves, up = events
         self.assertEqual(down, (2, 0, -2, 10, 200, WIDTH, HEIGHT, 0xFFFF, 0, 0))
         self.assertGreaterEqual(len(moves), 2)
-        self.assertTrue(all(move[1] == 2 and move[7] == 0xFFFF for move in moves))  # moves, pressed
-        self.assertEqual(sorted(move[3] for move in moves), [move[3] for move in moves])  # on the way
+        self.assertTrue(all(move[1] == 2 and move[7] == 0xFFFF for move in moves))  # 移动，按下状态
+        self.assertEqual(sorted(move[3] for move in moves), [move[3] for move in moves])  # 在途中
         self.assertEqual((moves[-1][3:5], up[3:5], up[7]), ((300, 20), (300, 20), 0))
 
     def test_a_swipe_stopped_lifts_the_finger_where_it_is(self) -> None:
@@ -249,7 +249,7 @@ class WireCase(unittest.TestCase):
         message = touch_message(0, 12, 34, 1280, 592, 1.0)
         self.assertEqual(len(message), 32)
         self.assertEqual(message[:2], b"\x02\x00")
-        self.assertEqual(message[2:10], b"\xff" * 7 + b"\xfe")  # pointer id -2: a finger, not a mouse
+        self.assertEqual(message[2:10], b"\xff" * 7 + b"\xfe")  # pointer id -2：手指，不是鼠标
 
     def test_key_message(self) -> None:
         self.assertEqual(key_message(1, 4), b"\x00\x01" + b"\x00\x00\x00\x04" + b"\x00" * 8)

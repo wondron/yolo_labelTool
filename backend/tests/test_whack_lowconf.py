@@ -1,6 +1,6 @@
-"""低置信度截图: which frames of a session are kept (UnsurePicker), the thread that writes them
-(HardFrameKeeper), how they become a video of the save directory (KeepHardFramesUseCase), and all of it in
-the real engine while it plays the game in memory."""
+"""低置信度截图：保留一个场次的哪些帧（UnsurePicker）、写入它们的线程
+（HardFrameKeeper）、它们如何成为保存位置中的一个视频（KeepHardFramesUseCase），以及这一切在
+真实引擎于内存中玩游戏时的表现。"""
 
 from __future__ import annotations
 
@@ -19,9 +19,9 @@ from tests.support import AppCase
 from tests.test_whack_api import WhackCase
 from tests.whack_support import DOG, KEY, MOUSE, NAMES, FakeGame, GameDetector, Spawn, detection, mole_box
 
-CONFIG = WhackConfig()  # boxes of 0.15 up to 0.50; a frame every 2 s at most, 500 of a session
+CONFIG = WhackConfig()  # 0.15 到 0.50 的框；最多每 2 s 一帧，一个场次 500 帧
 KEY_BOX = (0.40, 0.40, 0.50, 0.50)
-NEAR_KEY_BOX = (0.41, 0.40, 0.51, 0.50)  # nearly the same place
+NEAR_KEY_BOX = (0.41, 0.40, 0.51, 0.50)  # 几乎相同的位置
 ELSEWHERE = (0.70, 0.10, 0.80, 0.20)
 
 
@@ -49,7 +49,7 @@ class PickerCase(unittest.TestCase):
     def test_one_frame_every_few_seconds(self) -> None:
         here, there = detection(KEY, KEY_BOX, 0.3), detection(MOUSE, ELSEWHERE, 0.3)
         self.assertTrue(self.picker.pick(1, 10.0, [here], CONFIG))
-        self.assertEqual(self.picker.pick(1, 11.9, [there], CONFIG), [])  # somewhere else, but too soon
+        self.assertEqual(self.picker.pick(1, 11.9, [there], CONFIG), [])  # 在别处，但太早
         self.assertEqual(self.picker.pick(1, 12.0, [there], CONFIG), [there])
         self.assertEqual(self.picker.kept, 2)
 
@@ -57,12 +57,12 @@ class PickerCase(unittest.TestCase):
         here = detection(KEY, KEY_BOX, 0.3)
         self.assertTrue(self.picker.pick(1, 10.0, [here], CONFIG))
         self.assertEqual(self.picker.pick(1, 13.0, [detection(KEY, NEAR_KEY_BOX, 0.2)], CONFIG), [])
-        # another class there is something else; a frame with anything new is kept with all it has
+        # 那里的另一个类别是别的东西；有任何新内容的帧连同它所有的内容一起保留
         other_class = detection(MOUSE, KEY_BOX, 0.3)
         self.assertEqual(self.picker.pick(1, 13.0, [other_class], CONFIG), [other_class])
         both = [detection(KEY, NEAR_KEY_BOX, 0.2), detection(DOG, ELSEWHERE, 0.4)]
         self.assertEqual(self.picker.pick(1, 15.0, both, CONFIG), both)
-        # a while later the same spot is worth a picture again
+        # 过一会儿同一个位置又值得拍一张
         self.assertEqual(self.picker.pick(1, 10.0 + SAME_SPOT_S - 0.1, [here], CONFIG), [])
         self.assertEqual(self.picker.pick(1, 15.0 + SAME_SPOT_S, [here], CONFIG), [here])
 
@@ -73,7 +73,7 @@ class PickerCase(unittest.TestCase):
         self.assertTrue(self.picker.pick(1, 12.0, [detection(MOUSE, ELSEWHERE, 0.3)], config))
         self.assertTrue(self.picker.full(config))
         self.assertEqual(self.picker.pick(1, 30.0, [detection(DOG, KEY_BOX, 0.3)], config), [])
-        # the next session starts over
+        # 下一个场次重新开始
         self.assertTrue(self.picker.pick(2, 30.5, [detection(DOG, KEY_BOX, 0.3)], config))
         self.assertEqual((self.picker.session_id, self.picker.kept, self.picker.full(config)), (2, 1, False))
 
@@ -136,7 +136,7 @@ class KeeperCase(unittest.TestCase):
         keeper = self.keeper(sink)
         self.addCleanup(release.set)
         keeper.offer(hard(t=0.0))
-        self.assertTrue(busy.wait(2.0))  # being written: QUEUE more can wait
+        self.assertTrue(busy.wait(2.0))  # 正在写入：还可以再等 QUEUE 个
         began = time.perf_counter()
         for n in range(QUEUE + 3):
             keeper.offer(hard(t=1.0 + n))
@@ -187,7 +187,7 @@ class ConfigCase(AppCase):
         response = self.put(changes)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual({name: response.json()["config"][name] for name in names}, changes)
-        # a band, each end within its limits
+        # 一个区间，两端都在各自的限制内
         for wrong in ({"lowconf_min": 0.3}, {"lowconf_max": 0.05}, {"lowconf_min": 0.5, "lowconf_max": 0.4},
                       {"lowconf_min": 0.0}, {"lowconf_max": 1.5}, {"lowconf_gap_s": 0}, {"lowconf_max_frames": 2.5}):
             self.assertFails(self.put(wrong), 422, "VALIDATION_ERROR")
@@ -201,7 +201,7 @@ class ConfigCase(AppCase):
 
 
 class KeepCase(AppCase):
-    """Into the save directory: a video per session, to annotate."""
+    """进入保存位置：每个场次一个视频，用于标注。"""
 
     def setUp(self) -> None:
         super().setUp()
@@ -223,9 +223,9 @@ class KeepCase(AppCase):
     def test_a_session_becomes_a_video_to_annotate(self) -> None:
         self.add_classes("老鼠", "钥匙奖励")
         found = (detection(MOUSE, mole_box(DEFAULT_HOLES, 2), 0.9), detection(KEY, KEY_BOX, 0.3),
-                 detection(DOG, ELSEWHERE, 0.2))  # no 小狗 here
+                 detection(DOG, ELSEWHERE, 0.2))  # 这里没有 小狗
         first = self.keep(hard(session_id=7, t0=100.0, t=112.34, found=found))
-        self.assertEqual(first.index, 123)  # 12.34 s after the session started, in tenths
+        self.assertEqual(first.index, 123)  # 场次开始后 12.34 s，以十分之一秒计
         self.assertTrue(first.video_name.startswith("打地鼠低置信度 第7次 "), first.video_name)
         video = self.video(first.video_key)
         self.assertEqual((video["source"], video["name"], video["status"]), ("whack_lowconf", first.video_name, "ready"))
@@ -237,14 +237,14 @@ class KeepCase(AppCase):
         x1, y1, x2, y2 = KEY_BOX
         self.assertEqual([round(annotation["boxes"][1][name], 4) for name in ("x1", "y1", "x2", "y2")], [x1, y1, x2, y2])
 
-        # the next one of the session: the same video; within the same tenth of a second, the next number
+        # 场次的下一个：同一个视频；在同一个十分之一秒内，下一个编号
         second = self.keep(hard(session_id=7, t0=100.0, t=112.33, found=found[1:]))
         self.assertEqual((second.video_key, second.index), (first.video_key, 124))
         video = self.video(first.video_key)
         self.assertEqual((video["frame_count"], video["suggested_count"], video["duration_seconds"]), (2, 2, 12.5))
         sizes = [len(self.client.get(f"/api/videos/{first.video_key}/frames/{index}/image").content) for index in (123, 124)]
         self.assertEqual(video["size_bytes"], sum(sizes))
-        # confirmed like any suggestion, they go into the dataset
+        # 像任何建议一样确认后，它们进入数据集
         self.assertEqual(self.client.post(f"/api/videos/{first.video_key}/suggestions/confirm").status_code, 200)
         self.assertEqual(self.video(first.video_key)["done_count"], 2)
 
@@ -258,17 +258,17 @@ class KeepCase(AppCase):
     def test_a_new_video_when_it_has_to_be(self) -> None:
         first = self.keep(hard(session_id=1, t=105.0))
         self.assertEqual(self.keep(hard(session_id=1, t=107.0)).video_key, first.video_key)
-        second = self.keep(hard(session_id=2, t=105.0))  # the next session
+        second = self.keep(hard(session_id=2, t=105.0))  # 下一个场次
         self.assertNotEqual(second.video_key, first.video_key)
-        turned = self.keep(hard(session_id=2, t=107.0, size=(148, 320)))  # one size of picture a video
+        turned = self.keep(hard(session_id=2, t=107.0, size=(148, 320)))  # 一个视频一种画面尺寸
         self.assertNotEqual(turned.video_key, second.video_key)
         self.assertEqual((self.video(turned.video_key)["width"], self.video(turned.video_key)["height"]), (148, 320))
-        response = self.client.delete(f"/api/videos/{turned.video_key}")  # deleted on the page meanwhile
+        response = self.client.delete(f"/api/videos/{turned.video_key}")  # 期间在页面上被删除
         self.assertEqual(response.status_code, 200, response.text)
         again = self.keep(hard(session_id=2, t=109.0, size=(148, 320)))
         self.assertNotEqual(again.video_key, turned.video_key)
         self.assertEqual(self.video(again.video_key)["frame_count"], 1)
-        other = self.temp / "另一个 位置"  # another save directory
+        other = self.temp / "另一个 位置"  # 另一个保存位置
         self.assertEqual(self.client.put("/api/workspace", json={"path": str(other)}).status_code, 200)
         moved = self.keep(hard(session_id=2, t=111.0, size=(148, 320)))
         self.assertNotEqual(moved.video_key, again.video_key)
@@ -291,13 +291,13 @@ class KeepCase(AppCase):
         self.assertEqual(caught.exception.code, "STORAGE_ERROR")
         self.assertEqual(list((self.save_dir / "images").iterdir()), [])
         self.assertEqual(list((self.save_dir / "labels").iterdir()), [])
-        kept = self.keep(hard())  # the next one starts the video
+        kept = self.keep(hard())  # 下一个开始这个视频
         self.assertEqual(self.video(kept.video_key)["suggested_count"], 1)
 
 
 class UnsureDetector(GameDetector):
-    """The game's model, which also sees things it is not sure of in every frame; remembers how sure it was
-    asked to be."""
+    """游戏的模型，它在每一帧中也会看到它不确定的东西；记住它被要求
+    有多确定。"""
 
     def __init__(self, game: FakeGame, unsure: list) -> None:
         super().__init__(game)
@@ -312,29 +312,29 @@ class UnsureDetector(GameDetector):
 
 
 class EngineCase(WhackCase):
-    """The loop while it taps."""
+    """点击期间的循环。"""
 
-    FLOOR = 0.30  # what the tracker follows: min(confidence, effect_confidence) by default
+    FLOOR = 0.30  # 跟踪器跟踪的内容：默认 min(confidence, effect_confidence)
 
     def test_unsure_frames_of_a_session_become_a_video(self) -> None:
         self.fast()
         self.client.put("/api/whack/config", json={"lowconf_max_frames": 1})
         self.add_classes("老鼠", "钥匙奖励")
         game = FakeGame(script=[Spawn(1.0, 2, MOUSE, 2)])
-        # A key the tracker would take for a reward on the screen (no taps meanwhile), were it sure enough
+        # 如果足够确定，跟踪器会把它当作屏幕上的奖励（期间不点击）的钥匙
         detector = UnsureDetector(game, [detection(KEY, (0.45, 0.02, 0.55, 0.12), 0.2)])
         self.connect(game, detector)
         time.sleep(0.3)
         self.assertEqual(self.status()["lowconf"], {"session_id": None, "saved": 0, "full": False, "video_key": None,
                                                     "video_name": None, "dropped": 0, "error": None})
-        self.assertEqual(set(detector.asked), {self.FLOOR})  # not tapping: nothing more is asked for
+        self.assertEqual(set(detector.asked), {self.FLOOR})  # 没有在点击：不再要求更多
 
         session = self.client.post("/api/whack/start").json()["session"]["id"]
         lowconf = self.wait_for(lambda status: status["lowconf"]["saved"] >= 1)["lowconf"]
         self.assertEqual((lowconf["session_id"], lowconf["dropped"], lowconf["error"]), (session, 0, None))
         self.assertIn(0.15, detector.asked)
         self.wait_for(lambda status: status["lowconf"]["full"])
-        # the unsure key was not followed: the mouse is knocked out all the same
+        # 不确定的钥匙没有被跟踪：老鼠照样被打掉
         self.wait_for(lambda status: bool(game.kills))
         self.assertFalse(self.status()["reward_showing"])
         self.client.post("/api/whack/stop")

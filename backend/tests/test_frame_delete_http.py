@@ -1,5 +1,5 @@
-"""Deleting frames on the annotation page: every file of a frame goes, the counts follow, and importing the
-video again does not bring the frames back."""
+"""在标注页面上删除帧：一帧的每个文件都会被删除，计数随之更新，再次导入
+视频不会把这些帧带回来。"""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ class FrameDeleteTest(AppCase):
         self.data = self.video_bytes(frames=50, fps=10)
         response = self.upload(self.data, interval=1.0)
         self.assertEqual(response.status_code, 201, response.text)
-        self.key = self.wait(response.json()["video"]["key"])["key"]  # frames 0, 10, 20, 30, 40
+        self.key = self.wait(response.json()["video"]["key"])["key"]  # 帧 0, 10, 20, 30, 40
         runtime = self.client.app.state.runtime
         self.labels, self.workspace = runtime.labels, runtime.workspaces.require()
 
@@ -32,7 +32,7 @@ class FrameDeleteTest(AppCase):
         return [frame["index"] for frame in self.client.get(f"/api/videos/{self.key}/frames").json()["frames"]]
 
     def files(self, index: int) -> list[Path]:
-        """Every file a frame may have."""
+        """一帧可能拥有的每个文件。"""
         name = f"{self.key}_{index:06d}"
         labels = self.workspace.labels_dir / self.key
         return [
@@ -50,7 +50,7 @@ class FrameDeleteTest(AppCase):
         for index in (10, 20, 30, 40):
             self.assertEqual(self.client.get(f"/api/videos/{self.key}/frames/{index}/thumb").status_code, 200)
         before = {index: [path for path in self.files(index) if path.exists()] for index in (10, 20, 30)}
-        self.assertEqual([len(paths) for paths in before.values()], [3, 4, 3])  # image, thumbnail and labels
+        self.assertEqual([len(paths) for paths in before.values()], [3, 4, 3])  # 图像、缩略图和标注
         url = f"/api/videos/{self.key}/frames/10/annotation"
         version = self.client.get(url).json()["version"]
 
@@ -65,11 +65,11 @@ class FrameDeleteTest(AppCase):
         )
         self.assertEqual(self.indexes(), [0, 40])
         self.assertEqual([path for index in (10, 20, 30) for path in self.files(index) if path.exists()], [])
-        self.assertTrue(self.files(40)[1].exists())  # the others keep theirs
+        self.assertTrue(self.files(40)[1].exists())  # 其他的保留它们的
         record = json.loads((self.workspace.videos_dir / f"{self.key}.json").read_text("utf-8"))
         self.assertEqual(record["deleted_frames"], [10, 20, 30])
 
-        # a page that still shows the frame learns it is gone
+        # 仍显示该帧的页面会得知它已不在
         self.assertFails(self.client.get(f"/api/videos/{self.key}/frames/10/image"), 404, "FRAME_NOT_FOUND")
         self.assertFails(self.client.get(url), 404, "FRAME_NOT_FOUND")
         saved = self.client.put(url, json={"version": version, "status": "done", "boxes": [box()]})
@@ -79,7 +79,7 @@ class FrameDeleteTest(AppCase):
     def test_what_is_not_there_is_ignored(self) -> None:
         body = self.delete(10, 10, 99_999).json()
         self.assertEqual((body["deleted"], body["video"]["frame_count"]), (1, 4))
-        body = self.delete(10).json()  # sent again, e.g. after the answer was lost
+        body = self.delete(10).json()  # 再次发送，例如在响应丢失之后
         self.assertEqual((body["deleted"], body["video"]["frame_count"]), (0, 4))
 
     def test_refused_requests(self) -> None:
@@ -92,7 +92,7 @@ class FrameDeleteTest(AppCase):
 
     def test_importing_again_does_not_bring_them_back(self) -> None:
         self.delete(10, 20)
-        response = self.upload(self.data, interval=0.5)  # denser: 0, 5, 10 … 45
+        response = self.upload(self.data, interval=0.5)  # 更密：0, 5, 10 … 45
         self.assertEqual(response.status_code, 201, response.text)
         video = self.wait(self.key)
         self.assertEqual((video["status"], video["added"]), ("ready", 5))

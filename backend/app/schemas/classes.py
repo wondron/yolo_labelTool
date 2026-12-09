@@ -1,4 +1,4 @@
-"""/api/classes: classes.txt."""
+"""/api/classes: classes.txt。"""
 
 from typing import Annotated
 
@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.repositories.classes import CLASS_NAME_MAX_LEN
 
-# One line of classes.txt, so nothing that breaks or hides a line
+# classes.txt 的一行，因此不能有任何会破坏或隐藏一行的内容
 ClassName = Annotated[str, Field(min_length=1, max_length=CLASS_NAME_MAX_LEN, pattern=r"^[^\p{C}\p{Zl}\p{Zp}]+$")]
 
 

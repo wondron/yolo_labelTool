@@ -1,1 +1,1 @@
-"""File-based storage: everything lives in the save directory, there is no database."""
+"""基于文件的存储：一切都在保存位置里，没有数据库。"""

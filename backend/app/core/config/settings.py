@@ -130,7 +130,7 @@ def _integer(section: Mapping[str, Any], name: str, key: str, default: int, low:
 
 
 def _path(section: Mapping[str, Any], name: str, key: str, default: Path) -> Path:
-    """Relative paths start at backend/."""
+    """相对路径从 backend/ 起算。"""
     raw = section.get(key, str(default))
     text = "" if raw is None else str(raw).strip()
     if not text:
@@ -139,7 +139,7 @@ def _path(section: Mapping[str, Any], name: str, key: str, default: Path) -> Pat
 
 
 def _optional_path(section: Mapping[str, Any], key: str) -> Path | None:
-    """Empty or missing: None. Relative paths start at backend/."""
+    """为空或缺失：None。相对路径从 backend/ 起算。"""
     raw = section.get(key)
     text = "" if raw is None else str(raw).strip()
     return (BACKEND_DIR / Path(text).expanduser()).resolve() if text else None

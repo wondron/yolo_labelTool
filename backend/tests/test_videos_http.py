@@ -1,4 +1,4 @@
-"""Uploading, extracting, browsing and deleting videos, through the real API and real files."""
+"""通过真实 API 和真实文件上传、抽帧、浏览和删除视频。"""
 
 import time
 import unittest
@@ -11,7 +11,7 @@ from tests.support import AppCase, box
 
 class ImportTest(AppCase):
     def test_frames_land_in_the_save_directory(self):
-        video = self.import_video(frames=50, fps=10)  # 5 seconds, one frame per second
+        video = self.import_video(frames=50, fps=10)  # 5 秒，每秒一帧
         key = video["key"]
         self.assertRegex(key, r"^厨房_01_[0-9a-f]{8}$")
         self.assertEqual((video["frame_count"], video["added"], video["done_count"]), (5, 5, 0))
@@ -21,7 +21,7 @@ class ImportTest(AppCase):
         images = sorted(path.name for path in (self.save_dir / "images" / key).iterdir())
         self.assertEqual(images, [f"{key}_{index:06d}.jpg" for index in (0, 10, 20, 30, 40)])
         self.assertTrue((self.save_dir / "videos" / f"{key}.json").is_file())
-        self.assertEqual(list((self.save_dir / ".cache" / "uploads").iterdir()), [])  # the upload is gone
+        self.assertEqual(list((self.save_dir / ".cache" / "uploads").iterdir()), [])  # 上传的文件已不在
 
         frames = self.client.get(f"/api/videos/{key}/frames").json()["frames"]
         self.assertEqual([frame["index"] for frame in frames], [0, 10, 20, 30, 40])
@@ -42,7 +42,7 @@ class ImportTest(AppCase):
         self.add_classes("锅")
         video = self.import_video(interval=1.0)
         self.annotate(video["key"], 10, [box()])
-        # same content under another name: still the same video
+        # 换了名字的相同内容：仍是同一个视频
         again = self.import_video(name="另一个名字.mp4", interval=0.5)
         self.assertEqual((again["key"], again["name"]), (video["key"], "厨房 01.mp4"))
         self.assertEqual((again["frame_count"], again["added"], again["done_count"]), (10, 5, 1))
@@ -68,7 +68,7 @@ class ImportTest(AppCase):
     def test_damaged_tail_is_reported(self):
         data = self.video_bytes(frames=300, fps=10)
         with patch.object(video_reader.SampleReader, "_seconds", lambda self, capture, index, fps: index / 100):
-            key = self.upload(data).json()["video"]["key"]  # 300 frames that look like 3 of 30 seconds
+            key = self.upload(data).json()["video"]["key"]  # 300 帧，看起来像 30 秒中的 3 帧
             video = self.wait(key)
         self.assertEqual(video["status"], "ready")
         self.assertIn("标称 30 秒，只解码到第 3 秒", video["warning"])
@@ -86,7 +86,7 @@ class ImportTest(AppCase):
             while not self.client.get("/api/videos").json()["videos"][0]["frame_count"]:
                 time.sleep(0.01)
             self.assertFails(self.upload(data, interval=0.1), 409, "VIDEO_BUSY")
-            self.client.__exit__(None, None, None)  # the service stops in the middle
+            self.client.__exit__(None, None, None)  # 服务在中途停止
         self.client = self.start()
         video = self.client.get("/api/videos").json()["videos"][0]
         self.assertEqual(video["status"], "interrupted")
@@ -109,7 +109,7 @@ class FrameLimitTest(AppCase):
 
     def test_limit_holds_when_the_duration_is_wrong(self):
         data = self.video_bytes(frames=50, fps=10)
-        info = video_reader.VideoInfo(320, 180, 10.0, 0.0)  # a file that does not state its duration
+        info = video_reader.VideoInfo(320, 180, 10.0, 0.0)  # 没有声明时长的文件
         with patch("app.services.import_video.probe_video", return_value=info):
             video = self.wait(self.upload(data, interval=0.1).json()["video"]["key"])
         self.assertEqual((video["status"], video["frame_count"]), ("failed", 10))
@@ -143,7 +143,7 @@ class DeleteTest(AppCase):
         self.assertEqual(self.client.get("/api/videos").json()["videos"], [])
         self.assertEqual([path for path in self.save_dir.rglob("*") if key in path.name], [])
         self.assertEqual(list((self.save_dir / ".cache" / "uploads").iterdir()), [])
-        video = self.import_video(frames=20, fps=10)  # the worker is still alive
+        video = self.import_video(frames=20, fps=10)  # worker 仍然存活
         self.assertEqual(video["frame_count"], 2)
 
     def test_keys_cannot_leave_the_save_directory(self):

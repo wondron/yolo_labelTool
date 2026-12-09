@@ -1,1 +1,1 @@
-"""Adapters to the outside: local files, video decoding."""
+"""与外部的适配：本地文件、视频解码。"""

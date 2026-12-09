@@ -1,27 +1,27 @@
-"""数据管理: taking records out of whack.db, and bringing them back.
+"""数据管理：把记录从 whack.db 移出，以及把它们移回。
 
-What is taken out is not thrown away. It goes to the trash, one entry each time:
+移出的内容不会被丢弃。它进入回收站，每次一个条目：
 
-    <data>/trash/<name>/whack.db      the rows, in tables like those they left, and which sessions went whole
-    <data>/trash/<name>/keyframes/    their keyframes, under the paths they had
-    <data>/trash/<name>/info.json     what was asked for and how much it came to, for the page
+    <data>/trash/<name>/whack.db      这些行，存放在与它们离开时类似的表中，以及哪些场次是整个移出的
+    <data>/trash/<name>/keyframes/    它们的关键帧，在它们原来的路径下
+    <data>/trash/<name>/info.json     请求了什么以及结果有多少，供页面使用
 
-and stays there until it is brought back (restore) or thrown away for good (discard): only that frees the
-space.
+并一直留在那里，直到被移回（restore）或被彻底丢弃（discard）：只有后者才会释放
+空间。
 
-Three things can be asked for: sessions by their ids, everything, or a stretch of time, which means the
-moles first seen in it with the taps on them. A moment of the day becomes a moment on a session's clock
-through the session's started_at and t_start; a mole that was up already when its session began belongs to
-the session's start, as on the timeline of the statistics. A session that a stretch leaves without a mole
-goes whole; one that keeps some has the stretch written down in purges, and it no longer counts as time
-spent tapping (see store.py).
+可以请求三种内容：按 id 指定的场次、全部，或一段时间，即在这段时间内
+首次出现的地鼠以及落在它们身上的点击。一天中的某个时刻通过场次的 started_at 和 t_start
+换算成场次时钟上的时刻；在其场次开始时就已经在场上的地鼠归到
+场次开始时，与统计时间线上一样。被一段时间弄得一只地鼠都不剩的场次
+整个移出；仍保留一些地鼠的场次会把这段时间记入 purges，并且它不再计入
+点击所用的时间（见 store.py）。
 
-A crash loses nothing: the rows are copied into the entry and committed there before they are deleted
-here, and the keyframes move last. An entry whose rows are still in the database (the crash came in
-between) does no harm, since bringing it back skips what is there. info.json can always be made again.
+崩溃不会丢失任何东西：这些行在从这里删除之前，先被复制进条目并在那里提交，
+关键帧最后移动。其行仍在数据库中的条目（崩溃发生在
+中间）没有害处，因为移回时会跳过已有的内容。info.json 总是可以重新生成。
 
-Only one of these runs at a time, and neither taking out nor bringing back while a session is under way:
-the engine sees to both.
+这些操作一次只运行一个，并且在场次进行期间既不移出也不移回：
+两者都由引擎负责。
 """
 
 from __future__ import annotations
@@ -59,18 +59,18 @@ TRASH_DIR = "trash"
 INFO_NAME = "info.json"
 ENTRY_NAME = re.compile(r"^[0-9A-Za-z_-]{1,64}$")
 SCOPES = ("sessions", "range", "all")
-SCOPE_UNKNOWN = "unknown"  # an entry nobody wrote an info.json for
-MAX_LISTED = 100_000  # sessions on the page
-# An entry's database: the tables of whack.db, and which of its sessions left whole (1) or only lost some
-# of their moles (0). A session that is not in `taken` (an entry put there by hand) counts as whole.
+SCOPE_UNKNOWN = "unknown"  # 没有人为它写 info.json 的条目
+MAX_LISTED = 100_000  # 页面上的场次
+# 一个条目的数据库：whack.db 的各个表，以及其中哪些场次是整个移出的 (1)，或只失去了部分
+# 地鼠 (0)。不在 `taken` 中的场次（手工放进去的条目）按整个计。
 ENTRY_TABLES = TABLES + """
 CREATE TABLE IF NOT EXISTS taken (
     session_id INTEGER PRIMARY KEY,
     whole INTEGER NOT NULL CHECK (whole IN (0, 1))
 );
 """
-# The moles a plan takes, read from temp.picked: those of a session in it that were first seen within its
-# bounds (NULL: no bound). {m} is the table or alias of mole_events.
+# 一个计划要移出的地鼠，从 temp.picked 读取：其中某个场次里首次出现时间落在其
+# 范围内的那些（NULL：不设边界）。{m} 是 mole_events 的表名或别名。
 _PICKED = ("EXISTS (SELECT 1 FROM temp.picked p WHERE p.session_id = {m}.session_id"
            " AND (p.low IS NULL OR {m}.t_appear >= p.low) AND (p.high IS NULL OR {m}.t_appear < p.high))")
 _WHOLE = ("(SELECT s.id FROM trash.sessions s LEFT JOIN trash.taken t ON t.session_id = s.id"
@@ -82,7 +82,7 @@ _SESSIONS = (
     " FROM sessions s ORDER BY s.id"
 )
 _KEYFRAME_PATH = re.compile(rf"^{KEYFRAME_DIR}/(\d{{1,12}})/(\d{{1,12}}_(?:appear|last|effect)\.jpg)$")
-_MOVE_TRIES = 3  # a picture somebody is just reading cannot be moved: tried again a moment later
+_MOVE_TRIES = 3  # 有人正在读取的图片无法移动：稍后再试
 
 
 def _now() -> str:
@@ -93,13 +93,13 @@ def _iso(moment: datetime | None) -> str | None:
     return None if moment is None else moment.isoformat(timespec="seconds")
 
 
-# -- what to take out ----------------------------------------------------------------------------
+# -- 要移出的内容 ----------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class Selection:
-    """What to take out: sessions by id, the moles first seen from `start` to before `end` (either may be
-    left open), or all there is."""
+    """要移出的内容：按 id 指定的场次、从 `start` 到 `end` 之前首次出现的地鼠（任一端都可
+    不设），或全部。"""
 
     scope: str
     session_ids: tuple[int, ...] = ()
@@ -109,7 +109,7 @@ class Selection:
 
 def selection(scope: str, *, session_ids: Iterable[int] = (), start: datetime | None = None,
               end: datetime | None = None) -> Selection:
-    """A selection that makes sense, or VALIDATION_ERROR. A moment without a zone is local time."""
+    """一个合理的选择，否则 VALIDATION_ERROR。不带时区的时刻按本地时间。"""
     if scope not in SCOPES:
         raise errors.validation_error(f"scope 只能是 {' / '.join(SCOPES)}")
     ids = tuple(sorted(set(session_ids)))
@@ -134,22 +134,22 @@ def selection(scope: str, *, session_ids: Iterable[int] = (), start: datetime | 
 
 @dataclass(frozen=True, slots=True)
 class Part:
-    """What a selection takes of one session."""
+    """一个选择会从一个场次中移出的内容。"""
 
     session_id: int
     started_at: str
-    whole: bool  # the session goes with its moles
-    low: float | None  # the session's clock: the moles first seen in [low, high) go; None: no bound
+    whole: bool  # 场次随它的地鼠一起移出
+    low: float | None  # 场次的时钟：首次出现在 [low, high) 内的地鼠被移出；None：不设边界
     high: float | None
     moles: int
     clicks: int
-    keyframes: int  # how many pictures those moles have, by the database
-    seconds: float  # how much of the time that still counted goes with them
-    cuts: tuple[tuple[float, float], ...]  # a session that stays: the stretches to write down in purges
+    keyframes: int  # 按数据库统计，那些地鼠有多少张图片
+    seconds: float  # 仍然计入的时间中有多少随它们一起移出
+    cuts: tuple[tuple[float, float], ...]  # 保留下来的场次：要写入 purges 的时间段
 
 
 def _count(connection: sqlite3.Connection, session_id: int, low: float | None, high: float | None) -> tuple[int, int, int]:
-    """The moles of a session first seen in [low, high): how many, their taps and their pictures."""
+    """一个场次中首次出现在 [low, high) 内的地鼠：数量、它们的点击和它们的图片。"""
     where, params = "session_id = ?", [session_id]
     if low is not None:
         where, params = where + " AND t_appear >= ?", [*params, low]
@@ -162,8 +162,8 @@ def _count(connection: sqlite3.Connection, session_id: int, low: float | None, h
 
 
 def plan(connection: sqlite3.Connection, picked: Selection) -> list[Part]:
-    """What `picked` takes of each session, by the database as it is now. Sessions it leaves alone (and
-    ids there are no sessions for) are not in it."""
+    """`picked` 会从每个场次中移出的内容，按数据库当前的样子。它不动的场次（以及
+    不存在对应场次的 id）不在其中。"""
     cuts = cuts_of(connection)
     wanted = set(picked.session_ids)
     parts: list[Part] = []
@@ -176,24 +176,24 @@ def plan(connection: sqlite3.Connection, picked: Selection) -> list[Part]:
         elif picked.scope == "range":
             started = local_time(row["started_at"])
             if started is None:
-                continue  # no telling when it was: it can only go whole, by its id
+                continue  # 无法知道它是什么时候的：只能按它的 id 整个移出
             if picked.start is not None:
                 low = t_start + (picked.start - started).total_seconds()
             if picked.end is not None:
                 high = t_start + (picked.end - started).total_seconds()
             if high is not None and high <= t_start:
-                continue  # the stretch was over before it began
+                continue  # 这一段在开始之前就结束了
             if low is not None and low <= t_start:
-                low = None  # from its very start: also the moles that were up already when it began
+                low = None  # 从它最开始起：也包括它开始时已经在场上的地鼠
         moles, clicks, keyframes = _count(connection, sid, low, high)
         whole = True
         if picked.scope == "range":
-            # A session without a mole is in the stretch when its start is
+            # 没有地鼠的场次，当它的开始时间在这一段内时也算在这一段内
             if moles == 0 and not (row["moles"] == 0 and low is None):
                 continue
             whole = moles == row["moles"]
         duration = duration_of(row)
-        still = kept(duration, cuts.get(sid, ()))  # what counted until now, in seconds from its start
+        still = kept(duration, cuts.get(sid, ()))  # 到目前为止计入的内容，从它开始起的秒数
         if whole:
             low = high = None
             gone = still
@@ -210,7 +210,7 @@ def plan(connection: sqlite3.Connection, picked: Selection) -> list[Part]:
 
 
 def summary(parts: list[Part]) -> dict[str, Any]:
-    """A plan in numbers, for the page to show before anything is taken out."""
+    """用数字表示的计划，供页面在移出任何内容之前显示。"""
     return {
         "sessions": len(parts), "whole_sessions": sum(part.whole for part in parts),
         "moles": sum(part.moles for part in parts), "clicks": sum(part.clicks for part in parts),
@@ -223,19 +223,19 @@ def summary(parts: list[Part]) -> dict[str, Any]:
 
 
 def _pick(connection: sqlite3.Connection, parts: list[Part]) -> None:
-    """The plan as a table (temp.picked) the statements of this connection can read."""
+    """作为表（temp.picked）的计划，此连接的语句可以读取它。"""
     connection.execute("CREATE TEMP TABLE picked (session_id INTEGER PRIMARY KEY, whole INTEGER NOT NULL,"
                        " low REAL, high REAL)")
     connection.executemany("INSERT INTO temp.picked VALUES (?, ?, ?, ?)",
                            [(part.session_id, int(part.whole), part.low, part.high) for part in parts])
 
 
-# -- databases and files ---------------------------------------------------------------------------
+# -- 数据库和文件 ---------------------------------------------------------------------------
 
 
 @contextmanager
 def _failing(what: str) -> Iterator[None]:
-    """What goes wrong with a database or a file while `what` is done, as the service's errors."""
+    """执行 `what` 时数据库或文件出的问题，转换为服务的错误。"""
     try:
         yield
     except errors.AppError:
@@ -254,7 +254,7 @@ def _failing(what: str) -> Iterator[None]:
 
 @contextmanager
 def _writing(connection: sqlite3.Connection) -> Iterator[None]:
-    """One transaction that holds the database's write lock from the start: all of it, or none."""
+    """从一开始就持有数据库写锁的一个事务：要么全部完成，要么全不做。"""
     connection.execute("BEGIN IMMEDIATE")
     try:
         yield
@@ -266,8 +266,8 @@ def _writing(connection: sqlite3.Connection) -> Iterator[None]:
 
 
 def _shared(connection: sqlite3.Connection, table: str, one: str, other: str, *, skip: tuple[str, ...] = ()) -> str:
-    """The columns `table` has in both databases (an entry may be older than this version), for an INSERT
-    that names them."""
+    """`table` 在两个数据库中都有的列（条目可能比这个版本旧），用于指名这些列的
+    INSERT。"""
     def columns(schema: str) -> list[str]:
         return [row[1] for row in connection.execute(f"PRAGMA {schema}.table_info({table})")]
 
@@ -276,7 +276,7 @@ def _shared(connection: sqlite3.Connection, table: str, one: str, other: str, *,
 
 
 def _scan(folder: Path) -> tuple[int, int]:
-    """The files under a folder and their bytes (none when it is not there)."""
+    """一个文件夹下的文件及其字节数（文件夹不存在时没有）。"""
     files = size = 0
     stack = [folder]
     while stack:
@@ -294,8 +294,7 @@ def _scan(folder: Path) -> tuple[int, int]:
 
 
 def _move_file(source: Path, target: Path) -> int:
-    """Moves one file into a folder that is there; 1 when it could not be moved (0 also when there is no
-    such file)."""
+    """把一个文件移入一个已存在的文件夹；无法移动时为 1（没有这个文件时也为 0）。"""
     for attempt in range(_MOVE_TRIES):
         try:
             os.replace(source, target)
@@ -311,8 +310,8 @@ def _move_file(source: Path, target: Path) -> int:
 
 
 def _move_folder(source: Path, target: Path) -> int:
-    """Moves the files of a folder into another (at once when that one is not there yet); how many could
-    not be moved."""
+    """把一个文件夹的文件移入另一个文件夹（后者尚不存在时立即完成）；无法
+    移动的数量。"""
     if not source.is_dir():
         return 0
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -321,7 +320,7 @@ def _move_folder(source: Path, target: Path) -> int:
             os.rename(source, target)
             return 0
         except OSError:
-            pass  # a file of it is open somewhere: one by one, then
+            pass  # 它的某个文件在某处被打开着：那就逐个移动
     target.mkdir(exist_ok=True)
     with os.scandir(source) as entries:
         names = [entry.name for entry in entries if entry.is_file(follow_symlinks=False)]
@@ -334,7 +333,7 @@ def _move_folder(source: Path, target: Path) -> int:
 
 
 def _info_problem(info: Any, name: str) -> bool:
-    """Whether an info.json is not what the page can be given."""
+    """info.json 是否不是能交给页面的内容。"""
     if not isinstance(info, dict) or info.get("name") != name:
         return True
     for key, kind in (("created_at", str), ("scope", str), ("moles", int), ("clicks", int), ("keyframes", int),
@@ -355,19 +354,19 @@ class Cleanup:
         self.store = store
         self.directory = store.directory
         self.trash = store.directory / TRASH_DIR
-        # session → (when its keyframe folder last changed, its files, their bytes)
+        # session → (它的关键帧文件夹最后变化的时间、它的文件、它们的字节数)
         self._sizes: dict[int, tuple[int, int, int]] = {}
-        # What is in the trash keeps its ids: new records go past them, or it could not come back
+        # 回收站里的内容保留它们的 id：新记录要越过这些 id，否则它无法恢复
         store.id_floor = self.highest_ids
 
     def _live(self) -> sqlite3.Connection:
-        """A connection to whack.db that commits when told to."""
+        """到 whack.db 的连接，在被告知时提交。"""
         connection = sqlite3.connect(self.store.path, timeout=30.0, isolation_level=None)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
-    # -- the trash ----------------------------------------------------------------------------
+    # -- 回收站 ----------------------------------------------------------------------------
 
     def _folders(self) -> list[Path]:
         try:
@@ -397,10 +396,10 @@ class Cleanup:
         try:
             self.trash.rmdir()
         except OSError:
-            pass  # not empty, or not there
+            pass  # 非空，或不存在
 
     def highest_ids(self) -> tuple[int, int]:
-        """The highest session and mole ids in the trash."""
+        """回收站中最大的场次 id 和地鼠 id。"""
         session = mole = 0
         for folder in self._folders():
             try:
@@ -413,9 +412,9 @@ class Cleanup:
 
     def _describe(self, folder: Path, *, scope: str = SCOPE_UNKNOWN, start: datetime | None = None,
                   end: datetime | None = None, created_at: str | None = None, left_behind: int = 0) -> dict[str, Any]:
-        """An entry as the page reads it, counted from what is in it."""
+        """页面读取的一个条目，根据其中的内容统计。"""
         with closing(sqlite3.connect(folder / DB_NAME)) as entry:
-            entry.executescript(ENTRY_TABLES)  # one put there by hand may lack tables
+            entry.executescript(ENTRY_TABLES)  # 手工放进去的可能缺少表
             rows = entry.execute(
                 "SELECT s.id, s.started_at, s.t_start, COALESCE(t.whole, 1),"
                 " (SELECT COUNT(*) FROM mole_events m WHERE m.session_id = s.id),"
@@ -428,7 +427,7 @@ class Cleanup:
             started = local_time(started_at)
             if started is None:
                 continue
-            if first is None:  # a session without a mole
+            if first is None:  # 没有地鼠的场次
                 moments.append(started)
             else:
                 moments += [started + timedelta(seconds=first - t_start), started + timedelta(seconds=last - t_start)]
@@ -451,7 +450,7 @@ class Cleanup:
         os.replace(temporary, folder / INFO_NAME)
 
     def _info(self, folder: Path) -> dict[str, Any]:
-        """An entry as the page reads it: its info.json, made again when it is missing or damaged."""
+        """页面读取的一个条目：它的 info.json，缺失或损坏时重新生成。"""
         try:
             info = json.loads((folder / INFO_NAME).read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -479,14 +478,14 @@ class Cleanup:
         return info
 
     def entries(self) -> list[dict[str, Any]]:
-        """What is in the trash, the latest first."""
+        """回收站里的内容，最新的在前。"""
         return sorted((self._info(folder) for folder in self._folders()),
                       key=lambda info: (info["created_at"], info["name"]), reverse=True)
 
-    # -- what the page shows -------------------------------------------------------------------
+    # -- 页面显示的内容 -------------------------------------------------------------------
 
     def _keyframes_of(self, session_id: int) -> tuple[int, int]:
-        """The pictures of a session and their bytes; counted again only when its folder changed."""
+        """一个场次的图片及其字节数；只在它的文件夹变化时重新统计。"""
         folder = self.directory / KEYFRAME_DIR / str(session_id)
         try:
             stamp = folder.stat().st_mtime_ns
@@ -508,7 +507,7 @@ class Cleanup:
         return size
 
     def overview(self) -> dict[str, Any]:
-        """The sessions (newest first) with what each takes on the disk, what there is in all, and the trash."""
+        """各个场次（最新的在前）及每个在磁盘上占用的空间、全部内容的总量，以及回收站。"""
         sessions = self.store.sessions(MAX_LISTED)
         moments: list[datetime] = []
         for row in sessions:
@@ -534,17 +533,17 @@ class Cleanup:
         }
 
     def preview(self, picked: Selection) -> dict[str, Any]:
-        """What `picked` would take out, in numbers."""
+        """`picked` 会移出的内容，用数字表示。"""
         if not self.store.ensure_schema():
             return summary([])
         with _failing("查看要清理的记录"), closing(self._live()) as live:
             return summary(plan(live, picked))
 
-    # -- taking out ---------------------------------------------------------------------------
+    # -- 移出 ---------------------------------------------------------------------------
 
     def _copy(self, folder: Path, parts: list[Part]) -> tuple[int, int, int, int]:
-        """Copies what the plan takes into the entry's database and commits it there: the taps, moles,
-        purges and sessions that are to leave whack.db."""
+        """把计划要移出的内容复制到条目的数据库并在那里提交：要从 whack.db 离开的
+        点击、地鼠、purges 和场次。"""
         with closing(sqlite3.connect(folder / DB_NAME, isolation_level=None)) as entry:
             entry.executescript(ENTRY_TABLES)
             entry.execute("ATTACH DATABASE ? AS live", (str(self.store.path),))
@@ -569,7 +568,7 @@ class Cleanup:
         return clicks, moles, purges, sessions
 
     def _move_out(self, folder: Path, parts: list[Part]) -> int:
-        """The keyframes of what was taken follow it into the entry; how many could not be moved."""
+        """被移出内容的关键帧随之进入条目；无法移动的数量。"""
         left = 0
         with closing(sqlite3.connect(folder / DB_NAME)) as entry:
             for part in parts:
@@ -592,7 +591,7 @@ class Cleanup:
         return left
 
     def _compact(self) -> None:
-        """Gives the room the rows took back to the disk. Nothing depends on it."""
+        """把这些行占用的空间归还给磁盘。没有任何东西依赖它。"""
         try:
             with closing(sqlite3.connect(self.store.path, timeout=5.0, isolation_level=None)) as connection:
                 connection.execute("VACUUM")
@@ -601,8 +600,8 @@ class Cleanup:
             logger.info("whack.db was not compacted: %s", exc)
 
     def purge(self, picked: Selection) -> dict[str, Any]:
-        """Takes what `picked` asks for out of the database, into a new entry of the trash: the entry, as
-        the page reads it. VALIDATION_ERROR when it asks for nothing that is there."""
+        """把 `picked` 要求的内容从数据库移出，放入回收站的一个新条目：该条目，按
+        页面读取的样子。它要求的内容都不存在时为 VALIDATION_ERROR。"""
         nothing = errors.validation_error("这个范围里没有记录，没有可以清理的")
         if not self.store.ensure_schema():
             raise nothing
@@ -615,7 +614,7 @@ class Cleanup:
                     if not parts:
                         raise nothing
                     _pick(live, parts)
-                    copied = self._copy(folder, parts)  # in the trash, for good, before anything leaves
+                    copied = self._copy(folder, parts)  # 在任何东西离开之前，先确保已在回收站里
                     keep_ids(live)
                     whole = "(SELECT session_id FROM temp.picked WHERE whole = 1)"
                     deleted = (
@@ -637,7 +636,7 @@ class Cleanup:
                 if not taken:
                     shutil.rmtree(folder, ignore_errors=True)
                     self._drop_empty_trash()
-            # The rows are in the trash and nowhere else: what follows only tidies up
+            # 这些行只在回收站里，别处都没有：接下来只是整理
             left = self._move_out(folder, parts)
             for part in parts:
                 self._sizes.pop(part.session_id, None)
@@ -652,11 +651,11 @@ class Cleanup:
                     info["moles"], info["clicks"], len(info["whole_session_ids"]))
         return info
 
-    # -- bringing back ------------------------------------------------------------------------
+    # -- 恢复 ------------------------------------------------------------------------
 
     @staticmethod
     def _check(live: sqlite3.Connection) -> None:
-        """WHACK_DATA_CONFLICT when the entry attached as `trash` cannot go back into the database."""
+        """以 `trash` 附加的条目无法放回数据库时为 WHACK_DATA_CONFLICT。"""
         row = live.execute(
             "SELECT t.id FROM trash.sessions t JOIN main.sessions s ON s.id = t.id"
             " WHERE s.started_at != t.started_at OR s.t_start != t.t_start ORDER BY t.id LIMIT 1").fetchone()
@@ -679,16 +678,16 @@ class Cleanup:
                 "如果整场已经彻底删除，这些记录就恢复不了了")
 
     def restore(self, name: str) -> tuple[dict[str, Any], tuple[int, int]]:
-        """Brings an entry of the trash back into the database and removes it from the trash: the entry
-        as it was, and the highest session and mole ids that came back. WHACK_DATA_CONFLICT when it does
-        not fit what is there now; nothing is changed then."""
+        """把回收站的一个条目放回数据库，并从回收站中移除它：条目
+        原来的样子，以及恢复回来的最大场次 id 和地鼠 id。它与现在已有的内容
+        不匹配时为 WHACK_DATA_CONFLICT；那时什么都不改。"""
         folder = self._entry(name)
         with _failing("恢复记录"):
             info = self._info(folder)
             if info["problem"] is not None:
                 raise errors.whack_data_conflict(info["problem"])
             with closing(sqlite3.connect(folder / DB_NAME)) as entry:
-                entry.executescript(ENTRY_TABLES)  # one put there by hand may lack tables
+                entry.executescript(ENTRY_TABLES)  # 手工放进去的可能缺少表
             self.store.ensure_schema(create=True)
             with closing(self._live()) as live:
                 live.execute("ATTACH DATABASE ? AS trash", (str(folder / DB_NAME),))
@@ -701,17 +700,17 @@ class Cleanup:
                         columns = _shared(live, "mole_events", "main", "trash")
                         live.execute(f"INSERT OR IGNORE INTO main.mole_events ({columns}) SELECT {columns}"
                                      " FROM trash.mole_events")
-                        # The taps get new ids (nothing refers to them): the old ones may be taken by now
+                        # 点击会得到新的 id（没有任何东西引用它们）：旧的 id 现在可能已被占用
                         columns = _shared(live, "clicks", "main", "trash", skip=("id",))
                         live.execute(f"INSERT OR IGNORE INTO main.clicks ({columns}) SELECT {columns} FROM trash.clicks")
-                        # The stretches this entry stood for count again; those the whole sessions had come back
+                        # 这个条目所代表的时间段重新计入；整个场次的那些已随之恢复
                         live.execute("DELETE FROM main.purges WHERE trash = ?", (name,))
                         columns = _shared(live, "purges", "main", "trash", skip=("id",))
                         live.execute(
                             f"INSERT INTO main.purges ({columns}) SELECT {columns} FROM trash.purges t"
                             f" WHERE t.session_id IN {_WHOLE} AND NOT EXISTS (SELECT 1 FROM main.purges p"
                             " WHERE p.session_id = t.session_id AND p.t_from = t.t_from AND p.t_to = t.t_to)")
-                        # OR IGNORE passes over a row that breaks a rule of the table: none may be lost so
+                        # OR IGNORE 会跳过违反表规则的行：不能这样丢掉任何一行
                         missing = sum(live.execute(statement).fetchone()[0] for statement in (
                             f"SELECT COUNT(*) FROM trash.sessions t WHERE t.id IN {_WHOLE}"
                             " AND NOT EXISTS (SELECT 1 FROM main.sessions s WHERE s.id = t.id)",
@@ -729,7 +728,7 @@ class Cleanup:
                 except sqlite3.IntegrityError as exc:
                     logger.warning("the trash entry %s does not fit the database: %s", name, exc)
                     raise errors.whack_data_conflict("回收站里的这一条和现在的记录对不上，没有恢复") from exc
-            # The rows are back; their keyframes follow, and the entry is done with
+            # 这些行已恢复；它们的关键帧随之恢复，条目就此处理完毕
             left = 0
             keyframes = folder / KEYFRAME_DIR
             if keyframes.is_dir():
@@ -745,17 +744,17 @@ class Cleanup:
         logger.info("whack records brought back from %s: %d moles, %d taps", name, info["moles"], info["clicks"])
         return info, (top[0], top[1])
 
-    # -- for good ------------------------------------------------------------------------------
+    # -- 彻底删除 ------------------------------------------------------------------------------
 
     def discard(self, name: str | None = None) -> int:
-        """Throws an entry of the trash away for good (None: all of them); how many went. A stretch it
-        stood for stays out of the time spent tapping, now for good too."""
+        """彻底丢弃回收站的一个条目（None：全部）；丢弃了多少个。它所代表的时间段
+        继续不计入点击所用的时间，现在也是永久的。"""
         folders = [self._entry(name)] if name is not None else self._folders()
         with _failing("彻底删除"):
             for folder in folders:
                 keyframes = folder / KEYFRAME_DIR
                 if keyframes.is_dir():
-                    shutil.rmtree(keyframes)  # the pictures first: while its rows are there it is still listed
+                    shutil.rmtree(keyframes)  # 先删图片：只要它的行还在，它仍会被列出
                 shutil.rmtree(folder)
                 if self.store.ensure_schema():
                     with closing(self._live()) as live:

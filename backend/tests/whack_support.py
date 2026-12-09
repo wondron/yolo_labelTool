@@ -1,18 +1,18 @@
-"""A whack-a-mole game in memory, for the engine and the API: it streams frames and reacts to taps.
+"""内存中的打地鼠游戏，供引擎和 API 使用：它持续输出帧，并对点击作出反应。
 
-FakeGame is a Controller: moles come up in holes as scripted, a tap inside a mole takes one of its hits,
-a mole without hits left goes down and its kill effect (小怪打掉) shows where it was a moment later; a
-boss knocked down shows its 「X打掉」 where it stood, then its reward (「X奖励」) big in the middle; an
-animal that is not knocked out goes back after its lifetime (LIFETIME unless the script says otherwise).
-A tap on the door (when there is one) leaves the room: everything in it is gone, the screen shows nothing
-while the next room loads, then the next room's script plays from then on (switching rooms, for flows).
-GameDetector plays the model: it answers, for a frame, what the game showed in it (the frame number is
-written into its first pixels).
+FakeGame 是一个 Controller：地鼠按脚本在洞中出现，落在地鼠身上的一次点击消耗它的一次可承受次数，
+没有剩余次数的地鼠倒下，片刻之后它的击杀特效（小怪打掉）显示在它所在的位置；
+被打倒的大怪在它所站的位置显示它的「X打掉」，然后在中央大大地显示它的奖励（「X奖励」）；
+没有被打掉的动物在它的存活时长之后回去（除非脚本另有说明，否则为 LIFETIME）。
+点击门（如果有）会离开房间：房间里的一切都消失，下一个房间加载期间屏幕什么都不显示，
+然后下一个房间的脚本从那时起开始播放（切换房间，供流程使用）。
+GameDetector 扮演模型：对一帧，它回答游戏在该帧中显示的内容（帧号
+写在它的最初几个像素里）。
 
-With a Table the game also has its own controls, drawn into every frame as the real game draws them (bright
-digits on a dark ground): the stake with an arrow on each side and the panel a tap on it opens, the balance,
-and the stake under each other player's card. Taps on the arrows and the panel set the stake; while a
-reward is on the screen the controls are dim and dead.
+有 Table 时，游戏还有它自己的控件，像真实游戏那样画在每一帧中（深色底上的
+亮色数字）：两侧各有一个箭头的倍率以及点击它打开的面板、余额，
+以及每个其他玩家卡片下方的倍率。点击箭头和面板会设置倍率；屏幕上有
+奖励时，控件变暗且不可用。
 """
 
 from __future__ import annotations
@@ -32,30 +32,30 @@ from app.clients.detector import Detection
 from app.services.whack.config import DEFAULT_HOLES, Holes
 from app.services.whack.hud import DIGITS_FILE, STAKES, Hud, Rect
 
-# As in the real model
+# 与真实模型中一样
 NAMES = {0: "老鼠", 1: "鼹鼠", 2: "小狗", 8: "白熊", 10: "狮子", 14: "龙", 15: "小怪打掉", 16: "小怪被抢",
          17: "狮子打掉", 18: "狮子奖励", 19: "白熊被抢", 20: "白熊奖励", 29: "白熊打掉", 30: "钥匙奖励"}
 MOUSE, MOLE, DOG, BEAR, LION, DRAGON = 0, 1, 2, 8, 10, 14
-KNOCKED, STOLEN = 15, 16  # a small mole's kill effects: ours, somebody else's
+KNOCKED, STOLEN = 15, 16  # 小怪的击杀特效：我们的，别人的
 LION_HIT, LION_REWARD, BEAR_STOLEN, BEAR_REWARD, BEAR_HIT = 17, 18, 19, 20, 29
-KEY = 30  # a bonus that comes at random
+KEY = 30  # 随机出现的奖励道具
 BOSS_EFFECTS = {LION: (LION_HIT, LION_REWARD), BEAR: (BEAR_HIT, BEAR_REWARD)}
-COVERS = (LION_REWARD, BEAR_REWARD, KEY)  # on the screen: it is dim, and takes no taps
+COVERS = (LION_REWARD, BEAR_REWARD, KEY)  # 在屏幕上：它是暗的，不接受点击
 FRAME = (1280, 592)
 
-# A boss standing in each place of DEFAULT_HOLES (left: holes 1·4·5, middle: 2·5·6, right: 3·6·7), by slot
+# DEFAULT_HOLES 的每个位置上站着的大怪（左：洞 1·4·5，中：2·5·6，右：3·6·7），按槽位
 BOSS_BOXES = {
     -2: (0.22, 0.22, 0.44, 0.58),
     -3: (0.39, 0.22, 0.61, 0.58),
     -4: (0.57, 0.22, 0.79, 0.58),
 }
-REWARD_BOX = (0.25, 0.30, 0.75, 0.95)  # big, in the middle, wherever the boss stood
-LIFETIME = 4.0  # how long an animal stays up when nobody knocks it out
+REWARD_BOX = (0.25, 0.30, 0.75, 0.95)  # 大，在中间，无论大怪站在哪里
+LIFETIME = 4.0  # 没人打掉时动物在场上停留多久
 
 
 def _table_hud() -> Hud:
-    """The controls of the real 1280 × 800 table moved up into a frame of FRAME: below the lowest hole, where
-    no tap on an animal lands."""
+    """真实 1280 × 800 桌面的控件上移到 FRAME 尺寸的帧中：在最低的洞下面，那里
+    没有对动物的点击会落下。"""
     width, height = FRAME
 
     def box(x1: float, y1: float, x2: float, y2: float) -> Rect:
@@ -74,7 +74,7 @@ TABLE_HUD = _table_hud()
 
 
 class _Glyphs:
-    """The digits the reader knows (digits.json), to write numbers with."""
+    """读取器认识的数字（digits.json），用来写数字。"""
 
     def __init__(self) -> None:
         self._pictures: dict[str, tuple[float, np.ndarray]] = {}
@@ -83,7 +83,7 @@ class _Glyphs:
             self._pictures.setdefault(str(entry["digit"]), (float(entry["aspect"]), picture))
 
     def stamp(self, digit: str, tall: int) -> np.ndarray:
-        """The digit `tall` pixels high: True where it is bright."""
+        """高 `tall` 像素的数字：亮的地方为 True。"""
         aspect, picture = self._pictures[digit]
         wide = max(2, round(tall * aspect))
         return cv2.resize(picture, (wide, tall), interpolation=cv2.INTER_LINEAR) > 0.5
@@ -94,9 +94,9 @@ _GLYPHS: _Glyphs | None = None
 
 def draw_number(image: np.ndarray, rect: Rect, text: str, *, tall: float = 0.56, bright: int = 255,
                 shift: int = 0, skip: Sequence[int] = ()) -> None:
-    """text (digits and commas) written into rect as the game writes its numbers: in the middle, the digits
-    `tall` of the box high. shift: pixels to the right of the middle; skip: the digits (counted from 0) that
-    something covers, left dark."""
+    """text（数字和逗号）像游戏写它的数字那样写入 rect：居中，数字
+    高为框的 `tall`。shift：向右偏离中心的像素；skip：被
+    遮住的数位（从 0 开始数），保持暗色。"""
     global _GLYPHS
     if _GLYPHS is None:
         _GLYPHS = _Glyphs()
@@ -105,7 +105,7 @@ def draw_number(image: np.ndarray, rect: Rect, text: str, *, tall: float = 0.56,
     x2, y2 = round(rect[2] * width), round(rect[3] * height)
     size = max(8, round((y2 - y1) * tall))
     gap = max(2, round(size * 0.1))
-    pieces: list[np.ndarray | None] = []  # None: a comma
+    pieces: list[np.ndarray | None] = []  # None：逗号
     for char in text:
         pieces.append(None if char == "," else _GLYPHS.stamp(char, size))
     comma = (max(2, round(size * 0.12)), max(2, round(size * 0.3)))
@@ -126,21 +126,21 @@ def draw_number(image: np.ndarray, rect: Rect, text: str, *, tall: float = 0.56,
 
 @dataclass(slots=True)
 class Table:
-    """The game's own controls: what they show and how they take taps."""
+    """游戏自己的控件：它们显示什么，以及它们如何接受点击。"""
 
     hud: Hud = TABLE_HUD
-    stake: int = STAKES[0]  # what a tap costs now
+    stake: int = STAKES[0]  # 现在一次点击的花费
     balance: int | None = 843_000
-    seats: list[int | None] = field(default_factory=lambda: [None, None])  # the stake of the player in each seat
-    hidden: bool = False  # nothing of the controls shows (something else is in front), and nothing takes taps
-    arrows_dead: bool = False  # taps on the arrows change nothing
-    panel_dead: bool = False  # a tap on the stake does not open the panel
-    panel_stays: bool = False  # the panel stays open after a stake was chosen: a tap on the stake closes it
-    lag: float = 0.0  # the stake written follows the stake set this much later
+    seats: list[int | None] = field(default_factory=lambda: [None, None])  # 每个座位上玩家的倍率
+    hidden: bool = False  # 控件什么都不显示（别的东西在前面），也不接受点击
+    arrows_dead: bool = False  # 点击箭头没有任何变化
+    panel_dead: bool = False  # 点击倍率不会打开面板
+    panel_stays: bool = False  # 选择倍率之后面板保持打开：点击倍率会关闭它
+    lag: float = 0.0  # 写出的倍率比设置的倍率晚这么多才跟上
     panel_open: bool = False
-    shown: int | None = None  # the stake written; None: the one set
-    pending: tuple[float, int] | None = None  # (when, the stake written from then on)
-    taps: list[str] = field(default_factory=list)  # the taps the controls took: down, up, box, or the stake chosen
+    shown: int | None = None  # 写出的倍率；None：设置的那个
+    pending: tuple[float, int] | None = None  # (when, 从那时起写出的倍率)
+    taps: list[str] = field(default_factory=list)  # 控件接受的点击：按下、抬起、框，或选择的倍率
 
     def set(self, stake: int, now: float) -> None:
         if self.lag > 0:
@@ -157,7 +157,7 @@ class Table:
         return self.stake if self.shown is None else self.shown
 
     def tap(self, fx: float, fy: float, now: float) -> bool:
-        """A tap at (fx, fy): True when it fell on a control."""
+        """在 (fx, fy) 的一次点击：落在控件上时为 True。"""
         hud = self.hud
 
         def near(point: tuple[float, float]) -> bool:
@@ -207,7 +207,7 @@ class Table:
 
 
 def mole_box(holes: Holes, hole: int, *, width: float = 0.1, height: float = 0.28) -> tuple[float, float, float, float]:
-    """A mole standing in a hole: the bottom middle of its box on the hole."""
+    """站在洞里的地鼠：它的框的底部中央在洞上。"""
     point = holes.points[hole]
     return (point.x - width / 2, point.y - height, point.x + width / 2, point.y)
 
@@ -223,8 +223,8 @@ def detection(class_id: int, box: tuple[float, float, float, float], confidence:
 
 @dataclass(frozen=True, slots=True)
 class Spawn:
-    at: float  # seconds after the game started
-    hole: int  # a boss: its place (-2 left, -3 middle, -4 right; -1 middle too)
+    at: float  # 游戏开始后的秒数
+    hole: int  # 大怪：它的位置（-2 左，-3 中，-4 右；-1 也是中）
     class_id: int
     hits: int
     lifetime: float = LIFETIME
@@ -257,21 +257,21 @@ class Kill:
 class FakeGame(Controller):
     script: list[Spawn]
     holes: Holes = DEFAULT_HOLES
-    size: tuple[int, int] = (320, 148)  # the shape of DEFAULT_HOLES' frames, smaller
+    size: tuple[int, int] = (320, 148)  # DEFAULT_HOLES 的帧的形状，更小
     fps: float = 30.0
     effect_delay: float = 0.3
     effect_length: float = 0.5
-    hit_length: float = 0.5  # a boss's 「X打掉」 where it stood
-    reward_delay: float = 0.3  # then nothing for this long
+    hit_length: float = 0.5  # 大怪的「X打掉」在它所站的位置
+    reward_delay: float = 0.3  # 然后这么长时间什么都没有
     reward_length: float = 0.8
-    door: tuple[float, float, float, float] | None = None  # a tap in here goes to the next room
-    next_room: list[Spawn] = field(default_factory=list)  # its script, from when it has loaded
+    door: tuple[float, float, float, float] | None = None  # 这里的点击会进入下一个房间
+    next_room: list[Spawn] = field(default_factory=list)  # 它的脚本，从它加载完成起
     loading: float = 0.2
-    rooms: int = 0  # rooms left
-    table: Table | None = None  # the game's own controls; None: it draws none and has one price
-    costs: list[tuple[int, int]] = field(default_factory=list)  # (class, stake) of every tap that fell on an animal
+    rooms: int = 0  # 剩下的房间
+    table: Table | None = None  # 游戏自己的控件；None：它不画控件，只有一个价格
+    costs: list[tuple[int, int]] = field(default_factory=list)  # 落在动物上的每次点击的 (class, stake)
     taps: list[tuple[float, float]] = field(default_factory=list)
-    tapped_at: list[float] = field(default_factory=list)  # game time of each tap
+    tapped_at: list[float] = field(default_factory=list)  # 每次点击的游戏时间
     swipes: list[tuple[float, float, float, float]] = field(default_factory=list)
     backs: int = 0
     kills: list[Kill] = field(default_factory=list)
@@ -348,7 +348,7 @@ class FakeGame(Controller):
             self._stop.wait(period)
 
     def _covered(self, now: float) -> bool:
-        """A reward is on the screen (with the lock held)."""
+        """奖励在屏幕上（持锁）。"""
         return any(effect.class_id in COVERS and effect.start <= now < effect.end for effect in self._effects)
 
     def tap(self, x: float, y: float, *, width: int, height: int, press_s: float,
@@ -392,7 +392,7 @@ class FakeGame(Controller):
         return TapTiming(t_down, time.perf_counter())
 
     def _leave(self, now: float) -> None:
-        """Through the door: the animals and effects of this room are never seen again."""
+        """穿过门：这个房间的动物和特效不会再被看到。"""
         self._animals.clear()
         self._effects.clear()
         self.script = [dataclasses.replace(spawn, at=now + self.loading + spawn.at)
@@ -419,8 +419,8 @@ class FakeGame(Controller):
 
 
 class GameDetector:
-    """The model, played by the game: what the frame showed. twice: classes it also reads as another class on
-    the same box, and surer of that (a standing boss as its 「X打掉」, say)."""
+    """由游戏扮演的模型：该帧显示的内容。twice：它在同一个框上还读成另一个类别、
+    并且对那个更确定的类别（比如把站着的大怪读成它的「X打掉」）。"""
 
     device = "CPU"
 
@@ -439,7 +439,7 @@ class GameDetector:
         return [d for d in shown + misread if d.confidence >= confidence and d.class_id in classes]
 
 
-# Fast enough for tests, strict enough to mean the same
+# 对测试来说足够快，足够严格以表示同样的意思
 FAST_CONFIG = {
     "appear_frames": 2, "appear_ms": 40, "vanish_frames": 2, "vanish_ms": 70, "tap_interval_ms": 40,
     "hole_interval_ms": 150, "press_ms": 10, "cooldown_ms": 100, "effect_wait_ms": 900, "effect_lead_ms": 300,

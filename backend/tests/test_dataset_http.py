@@ -1,4 +1,4 @@
-"""生成数据集: the split, and the files YOLO26 reads."""
+"""生成数据集：划分，以及 YOLO26 读取的文件。"""
 
 import unittest
 from pathlib import Path
@@ -13,7 +13,7 @@ from tests.support import AppCase, box
 
 class SplitTest(unittest.TestCase):
     def split(self, sizes, mode, ratio=0.2):
-        """Frames as (video, position)."""
+        """帧表示为 (video, position)。"""
         videos = [[(video, position) for position in range(size)] for video, size in enumerate(sizes)]
         train, val = split_frames(videos, mode, ratio)
         self.assertEqual(sorted(train + val), sorted(frame for frames in videos for frame in frames))
@@ -55,8 +55,8 @@ class SplitTest(unittest.TestCase):
 class BuildDatasetTest(AppCase):
     def setUp(self):
         super().setUp()
-        self.add_classes("锅", "yes")  # YAML would read a bare yes as true
-        self.key = self.import_video(frames=60, fps=10)["key"]  # frames 0, 10 .. 50
+        self.add_classes("锅", "yes")  # YAML 会把单独的 yes 读成 true
+        self.key = self.import_video(frames=60, fps=10)["key"]  # 帧 0, 10 .. 50
         self.annotate(self.key, 0, [box(0), box(1)])
         self.annotate(self.key, 10, [box(0)])
         self.annotate(self.key, 20, [])
@@ -76,16 +76,16 @@ class BuildDatasetTest(AppCase):
         self.assertEqual(body["classes"], [
             {"id": 0, "name": "锅", "train": 2, "val": 0}, {"id": 1, "name": "yes", "train": 1, "val": 1},
         ])
-        # Only annotated frames: 30 is skipped, 50 is not annotated
+        # 只有已标注的帧：30 被跳过，50 未标注
         train = (self.save_dir / "train.txt").read_text("utf-8").splitlines()
         self.assertEqual(train, [f"./images/{self.key}/{self.key}_{index:06d}.jpg" for index in (0, 10, 20)])
         self.assertEqual((self.save_dir / "val.txt").read_text("utf-8").splitlines(), [f"./images/{self.key}/{self.key}_000040.jpg"])
-        for line in train:  # where YOLO looks for images and labels
+        for line in train:  # YOLO 查找图像和标注的位置
             self.assertTrue((self.save_dir / line).is_file())
             self.assertTrue((self.save_dir / line.replace("/images/", "/labels/")).with_suffix(".txt").is_file())
         data = yaml.safe_load((self.save_dir / "data.yaml").read_text("utf-8"))
         self.assertEqual(data, {"train": "train.txt", "val": "val.txt", "names": {0: "锅", 1: "yes"}})
-        self.assertEqual(self.build().status_code, 200)  # its own files may be overwritten
+        self.assertEqual(self.build().status_code, 200)  # 它自己的文件可以被覆盖
 
     def test_never_overwrites_a_foreign_data_yaml(self):
         mine = "path: D:/my/dataset\nnames: [a]\n"
@@ -100,7 +100,7 @@ class BuildDatasetTest(AppCase):
         self.assertFails(self.client.post("/api/dataset", json={"video_keys": []}), 422, "VALIDATION_ERROR")
         self.assertFails(self.client.post("/api/dataset", json={"video_keys": ["nope"]}), 404, "VIDEO_NOT_FOUND")
         self.assertFails(self.client.post("/api/dataset", json={"video_keys": ["../x"]}), 404, "VIDEO_NOT_FOUND")
-        (self.save_dir / "classes.txt").write_text("锅\n", "utf-8")  # class 1 disappeared by hand
+        (self.save_dir / "classes.txt").write_text("锅\n", "utf-8")  # 类别 1 被手工删掉了
         self.assertIn("类别编号 1", self.assertFails(self.build(), 409, "LABEL_FILE_INVALID")["detail"])
         (self.save_dir / "classes.txt").unlink()
         self.assertFails(self.build(), 422, "DATASET_EMPTY")

@@ -1,15 +1,15 @@
-"""Every error code of the service, and the exception that carries one.
+"""服务的全部错误码，以及携带错误码的异常。
 
-ERROR_CODES is the one registry: code -> HTTP status, and whether its detail may reach
-the client. Raise AppError through the constructors below; app.core.exceptions renders
-every failure as one envelope:
+ERROR_CODES 是唯一的登记表：code -> HTTP 状态，以及它的 detail 是否可以到达
+客户端。通过下面的构造函数抛出 AppError；app.core.exceptions 把
+每个失败渲染成同一个信封：
 
     {"ok": false, "error": "<CODE>", "detail": "<message>", "trace_id": "<id>"}
 
-Detail policy: codes registered with a public message wrap internal failures. Clients get
-the public message; the log keeps the detail and the cause, with the trace id. Every other
-detail is written for the person using the page, in Chinese. Framework-free: any layer may
-raise these.
+Detail 策略：登记了公开消息的错误码用于包装内部失败。客户端得到
+公开消息；日志保留 detail 和原因，并带上 trace id。其他所有
+detail 都是为使用页面的人写的，用中文。不依赖框架：任何层都可以
+抛出这些异常。
 """
 
 from __future__ import annotations
@@ -20,50 +20,50 @@ from dataclasses import dataclass
 @dataclass(frozen=True, slots=True)
 class ErrorSpec:
     http_status: int
-    # Set for codes whose detail is internal: clients get this text instead of the detail.
+    # 为 detail 属于内部信息的错误码设置：客户端得到这段文字而不是 detail。
     public_detail: str | None = None
 
 
 ERROR_CODES: dict[str, ErrorSpec] = {
-    # -- generic; these are also the codes of the framework's own HTTP errors
+    # -- 通用；这些也是框架自身 HTTP 错误的错误码
     "BAD_REQUEST": ErrorSpec(400),
     "NOT_FOUND": ErrorSpec(404),
     "METHOD_NOT_ALLOWED": ErrorSpec(405),
     "VALIDATION_ERROR": ErrorSpec(422),
     "INTERNAL_ERROR": ErrorSpec(500, "服务内部错误，请查看后端日志"),
-    # -- the save directory
+    # -- 保存位置
     "WORKSPACE_INVALID": ErrorSpec(422),
     "WORKSPACE_UNAVAILABLE": ErrorSpec(503),
     "STORAGE_ERROR": ErrorSpec(500),
-    # -- uploads
+    # -- 上传
     "EMPTY_FILE": ErrorSpec(400),
     "FILE_TOO_LARGE": ErrorSpec(413),
     "UNSUPPORTED_MEDIA_TYPE": ErrorSpec(415),
     "INSUFFICIENT_STORAGE": ErrorSpec(507),
-    # -- label classes (classes.txt)
+    # -- 标注类别 (classes.txt)
     "CLASS_NOT_FOUND": ErrorSpec(404),
     "CLASS_NAME_EXISTS": ErrorSpec(409),
     "CLASS_IN_USE": ErrorSpec(409),
     "CLASSES_FILE_INVALID": ErrorSpec(409),
-    # -- videos
+    # -- 视频
     "VIDEO_NOT_FOUND": ErrorSpec(404),
     "VIDEO_BUSY": ErrorSpec(409),
     "VIDEO_UNREADABLE": ErrorSpec(422),
     "TOO_MANY_FRAMES": ErrorSpec(422),
-    # -- frames and their label files
+    # -- 帧及其标注文件
     "FRAME_NOT_FOUND": ErrorSpec(404),
     "FRAME_CONFLICT": ErrorSpec(409),
     "LABEL_FILE_INVALID": ErrorSpec(409),
-    # -- auto-labelling with a YOLO26 model
+    # -- 用 YOLO26 模型自动标注
     "MODEL_NOT_FOUND": ErrorSpec(404),
     "MODEL_INVALID": ErrorSpec(422),
     "MODEL_RUNTIME_MISSING": ErrorSpec(503),
     "AUTO_LABEL_BUSY": ErrorSpec(409),
     "AUTO_LABEL_EMPTY": ErrorSpec(422),
-    # -- dataset (data.yaml, train.txt, val.txt)
+    # -- 数据集 (data.yaml, train.txt, val.txt)
     "DATASET_EMPTY": ErrorSpec(422),
     "DATASET_FILE_EXISTS": ErrorSpec(409),
-    # -- train / export (scripts via onnxgpu; see train-export contract)
+    # -- 训练 / 导出（通过 onnxgpu 的脚本；见 train-export 契约）
     "TRAIN_EXPORT_BUSY": ErrorSpec(409),
     "DATA_YAML_NOT_FOUND": ErrorSpec(404),
     "WEIGHTS_NOT_FOUND": ErrorSpec(404),
@@ -71,11 +71,11 @@ ERROR_CODES: dict[str, ErrorSpec] = {
     "EXPORT_SIMPLIFY_UNAVAILABLE": ErrorSpec(422),
     "ONNX_INVALID": ErrorSpec(422),
     "PATH_NOT_ALLOWED": ErrorSpec(422),
-    # -- video detect demo (ONNX overlay video; process-global)
+    # -- 视频检测演示（ONNX 叠框视频；进程全局）
     "VIDEO_DETECT_BUSY": ErrorSpec(409),
     "VIDEO_DETECT_SOURCE_NOT_FOUND": ErrorSpec(404),
     "VIDEO_DETECT_RESULT_NOT_FOUND": ErrorSpec(404),
-    # -- whack-a-mole on an Android device (scrcpy video + touch)
+    # -- Android 设备上的打地鼠（scrcpy 视频 + 触摸）
     "ADB_NOT_FOUND": ErrorSpec(503),
     "DEVICE_NOT_FOUND": ErrorSpec(404),
     "DEVICE_UNAUTHORIZED": ErrorSpec(403),
@@ -91,7 +91,7 @@ ERROR_CODES: dict[str, ErrorSpec] = {
     "WHACK_FLOW_MISFIT": ErrorSpec(409),
     "WHACK_STAKE_UNREADABLE": ErrorSpec(409),
     "KEYFRAME_NOT_FOUND": ErrorSpec(404),
-    # -- its records taken out and brought back (数据管理)
+    # -- 它的记录被移出和移回（数据管理）
     "WHACK_TRASH_NOT_FOUND": ErrorSpec(404),
     "WHACK_DATA_CONFLICT": ErrorSpec(409),
 }
@@ -101,7 +101,7 @@ _UNREGISTERED = ERROR_CODES["INTERNAL_ERROR"].public_detail or "internal server 
 
 
 class AppError(Exception):
-    """A failure with a stable code; http_status is the code's registered status."""
+    """带有稳定错误码的失败；http_status 是该错误码登记的状态。"""
 
     def __init__(self, code: str, detail: str) -> None:
         super().__init__(detail)
@@ -115,20 +115,20 @@ class AppError(Exception):
 
 
 def is_internal(exc: AppError) -> bool:
-    """True when the detail must stay in the log (registered as internal, or not registered)."""
+    """detail 必须留在日志中时为 True（登记为内部，或未登记）。"""
     spec = ERROR_CODES.get(exc.code)
     return spec is None or spec.public_detail is not None
 
 
 def client_detail(exc: AppError) -> str:
-    """The detail a client may see: an internal code's public message, otherwise the detail."""
+    """客户端可以看到的 detail：内部错误码的公开消息，否则就是 detail 本身。"""
     if not is_internal(exc):
         return exc.detail
     spec = ERROR_CODES.get(exc.code)
     return spec.public_detail if spec is not None and spec.public_detail else _UNREGISTERED
 
 
-# -- generic ---------------------------------------------------------------------
+# -- 通用 ---------------------------------------------------------------------
 
 def bad_request(detail: str) -> AppError:
     return AppError("BAD_REQUEST", detail)
@@ -142,24 +142,24 @@ def internal_error(detail: str) -> AppError:
     return AppError("INTERNAL_ERROR", detail)
 
 
-# -- the save directory ----------------------------------------------------------
+# -- 保存位置 ----------------------------------------------------------
 
 def workspace_invalid(detail: str) -> AppError:
-    """The path the user gave cannot be used as the save directory."""
+    """用户给出的路径不能用作保存位置。"""
     return AppError("WORKSPACE_INVALID", detail)
 
 
 def workspace_unavailable(detail: str) -> AppError:
-    """No usable save directory right now (e.g. its drive is not connected)."""
+    """当前没有可用的保存位置（例如它所在的盘未连接）。"""
     return AppError("WORKSPACE_UNAVAILABLE", detail)
 
 
 def storage_error(exc: OSError) -> AppError:
-    """A file operation failed: full disk, no permission, drive gone. The reason is the system's own text."""
+    """文件操作失败：磁盘已满、没有权限、盘已不在。原因是系统自己的文字。"""
     return AppError("STORAGE_ERROR", f"读写保存目录失败：{exc.strerror or type(exc).__name__}")
 
 
-# -- uploads ---------------------------------------------------------------------
+# -- 上传 ---------------------------------------------------------------------
 
 def empty_file(detail: str) -> AppError:
     return AppError("EMPTY_FILE", detail)
@@ -177,7 +177,7 @@ def insufficient_storage(detail: str) -> AppError:
     return AppError("INSUFFICIENT_STORAGE", detail)
 
 
-# -- label classes ---------------------------------------------------------------
+# -- 标注类别 ---------------------------------------------------------------
 
 def class_not_found(detail: str) -> AppError:
     return AppError("CLASS_NOT_FOUND", detail)
@@ -188,23 +188,23 @@ def class_name_exists(detail: str) -> AppError:
 
 
 def class_in_use(detail: str) -> AppError:
-    """Delete refused: it would shift the ids of other classes, or boxes still use it."""
+    """拒绝删除：它会让其他类别的 id 错位，或仍有框在使用它。"""
     return AppError("CLASS_IN_USE", detail)
 
 
 def classes_file_invalid(detail: str) -> AppError:
-    """classes.txt was edited by hand into something that cannot be read."""
+    """classes.txt 被手工改成了无法读取的内容。"""
     return AppError("CLASSES_FILE_INVALID", detail)
 
 
-# -- videos ----------------------------------------------------------------------
+# -- 视频 ----------------------------------------------------------------------
 
 def video_not_found(detail: str) -> AppError:
     return AppError("VIDEO_NOT_FOUND", detail)
 
 
 def video_busy(detail: str) -> AppError:
-    """Frames are being extracted into this video, so it cannot be changed right now."""
+    """正在向这个视频抽帧，因此现在不能改动它。"""
     return AppError("VIDEO_BUSY", detail)
 
 
@@ -216,35 +216,35 @@ def too_many_frames(detail: str) -> AppError:
     return AppError("TOO_MANY_FRAMES", detail)
 
 
-# -- frames ----------------------------------------------------------------------
+# -- 帧 ----------------------------------------------------------------------
 
 def frame_not_found(detail: str) -> AppError:
     return AppError("FRAME_NOT_FOUND", detail)
 
 
 def frame_conflict(detail: str) -> AppError:
-    """The label file changed after this client loaded it (another tab, another tool)."""
+    """此客户端加载之后，标注文件被改动过（另一个标签页、另一个工具）。"""
     return AppError("FRAME_CONFLICT", detail)
 
 
 def label_file_invalid(detail: str) -> AppError:
-    """A label file holds something other than `class cx cy w h` lines; saving would lose it."""
+    """标注文件里有 `class cx cy w h` 行以外的内容；保存会丢失它。"""
     return AppError("LABEL_FILE_INVALID", detail)
 
 
-# -- auto-labelling --------------------------------------------------------------
+# -- 自动标注 --------------------------------------------------------------
 
 def model_not_found(detail: str) -> AppError:
     return AppError("MODEL_NOT_FOUND", detail)
 
 
 def model_invalid(detail: str) -> AppError:
-    """The file is there but cannot be used: not ONNX, damaged, or not a detection model."""
+    """文件存在但无法使用：不是 ONNX、已损坏，或不是检测模型。"""
     return AppError("MODEL_INVALID", detail)
 
 
 def model_runtime_missing(detail: str) -> AppError:
-    """onnxruntime is not installed; everything but auto-labelling works without it."""
+    """未安装 onnxruntime；除自动标注外，其他功能没有它也能工作。"""
     return AppError("MODEL_RUNTIME_MISSING", detail)
 
 
@@ -253,19 +253,19 @@ def auto_label_busy(detail: str) -> AppError:
 
 
 def auto_label_empty(detail: str) -> AppError:
-    """Nothing to do: no frame left to label, or no class to look for."""
+    """无事可做：没有剩余的帧可标注，或没有要查找的类别。"""
     return AppError("AUTO_LABEL_EMPTY", detail)
 
 
-# -- dataset ---------------------------------------------------------------------
+# -- 数据集 ---------------------------------------------------------------------
 
 def dataset_empty(detail: str) -> AppError:
-    """Nothing to train on, or too little to split."""
+    """没有可训练的内容，或内容太少无法划分。"""
     return AppError("DATASET_EMPTY", detail)
 
 
 def dataset_file_exists(detail: str) -> AppError:
-    """data.yaml exists and was not written by this tool."""
+    """data.yaml 已存在，且不是本工具写出的。"""
     return AppError("DATASET_FILE_EXISTS", detail)
 
 
@@ -298,7 +298,7 @@ def path_not_allowed(detail: str) -> AppError:
 
 
 
-# -- video detect demo -----------------------------------------------------------
+# -- 视频检测演示 -----------------------------------------------------------
 
 def video_detect_busy(detail: str) -> AppError:
     return AppError("VIDEO_DETECT_BUSY", detail)
@@ -312,7 +312,7 @@ def video_detect_result_not_found(detail: str) -> AppError:
     return AppError("VIDEO_DETECT_RESULT_NOT_FOUND", detail)
 
 
-# -- whack-a-mole ----------------------------------------------------------------
+# -- 打地鼠 ----------------------------------------------------------------
 
 def adb_not_found(detail: str) -> AppError:
     return AppError("ADB_NOT_FOUND", detail)
@@ -355,7 +355,7 @@ def whack_calibration_empty(detail: str) -> AppError:
 
 
 def whack_clip_empty(detail: str) -> AppError:
-    """保留数据 with nothing in memory: never connected, or every frame was kept already."""
+    """保留数据在内存中没有任何内容：从未连接，或每一帧都已被保留。"""
     return AppError("WHACK_CLIP_EMPTY", detail)
 
 
@@ -364,7 +364,7 @@ def whack_flow_not_found(detail: str) -> AppError:
 
 
 def whack_flow_misfit(detail: str) -> AppError:
-    """A flow set up on a frame of another aspect: its points would land elsewhere."""
+    """流程是在另一种宽高比的帧上设置的：它的点会落在别处。"""
     return AppError("WHACK_FLOW_MISFIT", detail)
 
 
@@ -373,7 +373,7 @@ def keyframe_not_found(detail: str) -> AppError:
 
 
 def whack_stake_unreadable(detail: str) -> AppError:
-    """The game's stake cannot be read off this screen (another shape of screen, no digits): it is not set."""
+    """无法从这个屏幕读出游戏的倍率（屏幕形状不同、没有数字）：不设置它。"""
     return AppError("WHACK_STAKE_UNREADABLE", detail)
 
 
@@ -382,10 +382,10 @@ def whack_trash_not_found(detail: str) -> AppError:
 
 
 def whack_data_conflict(detail: str) -> AppError:
-    """What is in the trash does not fit the records there are now: it cannot be brought back."""
+    """回收站里的内容与现在已有的记录不匹配：无法恢复。"""
     return AppError("WHACK_DATA_CONFLICT", detail)
 
-# Codes for HTTPExceptions raised by the framework itself (404 route, 405 method, ...)
+# 框架自身抛出的 HTTPException 所用的错误码（404 路由、405 方法……）
 _STATUS_CODES = {
     400: "BAD_REQUEST",
     404: "NOT_FOUND",

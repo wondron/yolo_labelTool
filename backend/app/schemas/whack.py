@@ -1,4 +1,4 @@
-"""Wire shapes of /api/whack (whack-a-mole on an Android device)."""
+"""/api/whack 的通信结构（Android 设备上的打地鼠）。"""
 
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -26,7 +26,7 @@ EffectRoleWire = Literal["kill_self", "kill_other"]
 ResultFilter = Literal["killed", "stolen", "escaped", "uncertain"]
 HoleStateWire = Literal["empty", "confirmed", "hitting", "beaten", "ended", "cooldown"]
 KeyframeModeWire = Literal["all", "uncertain", "none"]
-StakeWire = Literal[100, 1000, 10000, 50000, 100000, 200000]  # the stakes the game has
+StakeWire = Literal[100, 1000, 10000, 50000, 100000, 200000]  # 游戏拥有的倍率档位
 StakeMethodWire = Literal["arrows", "panel"]
 StakeWhyWire = Literal["off", "misfit", "idle", "others", "unsure", "quiet", "boss", "poor"]
 EffectFilter = Literal["all", "kill_self", "kill_other"]
@@ -41,7 +41,7 @@ def _limited(name: str, kind: type) -> Any:
     return Annotated[kind | None, Field(ge=low, le=high)]
 
 
-# -- config ---------------------------------------------------------------------------------------
+# -- 配置 ---------------------------------------------------------------------------------------
 
 
 class WhackConfigItem(BaseModel):
@@ -91,8 +91,8 @@ class WhackConfigItem(BaseModel):
 
 
 class WhackConfigPatch(BaseModel):
-    """Only what changes; class_roles and class_life_ms, when given, replace the whole map (classes they do
-    not name get their default role and lifetime; unlisted ones beyond those are moles of no known lifetime)."""
+    """只包含要改动的内容；给出 class_roles 和 class_life_ms 时，它们会替换整张映射（它们
+    没有列出的类别得到默认作用和存活时长；除此之外未列出的都是存活时长未知的地鼠）。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -151,10 +151,10 @@ class WhackConfigResponse(BaseModel):
     config: WhackConfigItem
     defaults: WhackConfigItem
     limits: dict[str, tuple[float, float]]
-    classes: list[WhackClassItem]  # the model's classes and what each one does
+    classes: list[WhackClassItem]  # 模型的类别，以及每个类别的作用
 
 
-# -- holes ----------------------------------------------------------------------------------------
+# -- 洞 ----------------------------------------------------------------------------------------
 
 
 class HolePoint(BaseModel):
@@ -165,7 +165,7 @@ class HolePoint(BaseModel):
 
 
 class WhackHolesItem(BaseModel):
-    """Where a mole of each hole stands (bottom middle of its box), as fractions of the frame."""
+    """每个洞里的地鼠站立的位置（其框的底部中央），以帧的比例表示。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -183,7 +183,7 @@ class FrameSize(BaseModel):
     height: int
 
 
-# -- flows ----------------------------------------------------------------------------------------
+# -- 流程 ----------------------------------------------------------------------------------------
 
 FlowTriggerKindWire = Literal["seen", "absent", "manual"]
 FlowStepKindWire = Literal["tap", "swipe", "back", "wait", "wait_for"]
@@ -250,7 +250,7 @@ class WhackFlowsResponse(BaseModel):
 
 
 class WhackOperateRequest(BaseModel):
-    """One operation on the device now, by hand (recording a flow on the page)."""
+    """现在手动对设备执行的一次操作（在页面上录制流程）。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -263,7 +263,7 @@ class WhackOperateRequest(BaseModel):
 
 
 class WhackStakeRequest(BaseModel):
-    """Set the game's stake now, by hand."""
+    """现在手动设置游戏的倍率。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -275,7 +275,7 @@ class WhackHolesResponse(BaseModel):
     ok: bool = True
     holes: WhackHolesItem
     is_default: bool
-    frame: FrameSize | None  # the current frame, while connected
+    frame: FrameSize | None  # 当前帧，连接期间
     matches_frame: bool | None
 
 
@@ -285,7 +285,7 @@ class WhackCalibrateRequest(BaseModel):
     seconds: float = Field(20.0, ge=5, le=120, description="收集多少秒的地鼠位置")
 
 
-# -- connection and status ------------------------------------------------------------------------
+# -- 连接与状态 ------------------------------------------------------------------------
 
 
 class WhackConnectRequest(BaseModel):
@@ -381,7 +381,7 @@ class WhackRegionItem(BaseModel):
 
 
 class WhackLayoutItem(BaseModel):
-    """The holes (as the hole editor has them) and the boss places, for drawing the board."""
+    """洞（按洞编辑器中的样子）和大怪位置，用于绘制棋盘。"""
 
     points: list[HolePoint]
     regions: list[WhackRegionItem]
@@ -411,7 +411,7 @@ class WhackCalibrationItem(BaseModel):
 
 
 class WhackClipItem(BaseModel):
-    """保留数据: the frames in memory now. Kept from the connection on; still there after it ended."""
+    """保留数据：当前在内存中的帧。从连接开始一直保留；连接结束后仍在。"""
 
     frames: int = Field(description="内存里有几帧")
     seconds: float = Field(description="这些帧覆盖多少秒")
@@ -421,7 +421,7 @@ class WhackClipItem(BaseModel):
 
 
 class WhackLowconfItem(BaseModel):
-    """低置信度截图 of the latest session that kept any (the one under way, else the one before)."""
+    """保留了任何低置信度截图的最近一个场次的低置信度截图（正在进行的那个，否则是它之前的那个）。"""
 
     session_id: int | None = Field(description="下面的数是第几次点击的；这次运行后端以来还没存过时为 null")
     saved: int = Field(description="存进保存位置的张数")
@@ -433,7 +433,7 @@ class WhackLowconfItem(BaseModel):
 
 
 class WhackFlowRunItem(BaseModel):
-    """The flow ordered or running."""
+    """已下达或正在运行的流程。"""
 
     flow_id: str
     name: str
@@ -461,7 +461,7 @@ class WhackFlowLogItem(BaseModel):
 
 
 class WhackStakeChange(BaseModel):
-    """A change of the stake ordered or under way."""
+    """已下达或正在进行的倍率更改。"""
 
     target: int
     origin: Literal["auto", "manual", "restore"] = Field(description="auto：自动倍率；manual：手动；restore：停止后调回低倍率")
@@ -487,8 +487,8 @@ class WhackStakeLogItem(BaseModel):
 
 
 class WhackStakeItem(BaseModel):
-    """倍率: what the game's own controls show (read off every frame while connected), and what 自动倍率
-    makes of it."""
+    """倍率：游戏自身控件显示的内容（连接期间从每一帧读取），以及 自动倍率
+    据此得出的结果。"""
 
     ready: bool = Field(description="读数能用：数字模板加载了。false 时什么都读不了")
     auto: bool = Field(description="参数 stake_auto")
@@ -517,7 +517,7 @@ class WhackStakeItem(BaseModel):
 
 
 class WhackStatusResponse(BaseModel):
-    """Also what /api/whack/ws pushes, a few times a second."""
+    """也是 /api/whack/ws 每秒推送几次的内容。"""
 
     ok: bool = True
     state: Literal["idle", "connecting", "connected", "error"]
@@ -550,7 +550,7 @@ class WhackClipResponse(BaseModel):
     seconds: float = Field(description="覆盖多少秒")
 
 
-# -- records --------------------------------------------------------------------------------------
+# -- 记录 --------------------------------------------------------------------------------------
 
 
 class HistogramBin(BaseModel):
@@ -559,7 +559,7 @@ class HistogramBin(BaseModel):
 
 
 class WhackTapSplit(BaseModel):
-    """Where the taps on a type went, by what became of the animal they fell on."""
+    """对某个类型的点击分别落到了哪里，按被点到的动物的结果划分。"""
 
     killed: int = Field(description="点在自己打掉的那些上")
     stolen: int = Field(description="点在被抢的那些上")
@@ -568,7 +568,7 @@ class WhackTapSplit(BaseModel):
 
 
 class WhackForecast(BaseModel):
-    """How many taps the next one of a type will take, from the latest samples."""
+    """根据最近的样本，某个类型的下一只需要多少次点击。"""
 
     expected: float = Field(description="预计要几下：最近 recent 个样本的中位数")
     low: float = Field(description="多数落在的范围：最近样本的下四分位")
@@ -625,7 +625,7 @@ class WhackStatsResponse(BaseModel):
 
 
 class WhackTrendBucket(BaseModel):
-    """One piece of time: a piece of one session (timeline), or one hour of the day (hour)."""
+    """一段时间：一个场次的一段（timeline），或一天中的一个小时（hour）。"""
 
     session_id: int | None = Field(description="timeline：这一段属于第几次；hour：null")
     start: str | None = Field(description="timeline：这一段开始的本地时间（ISO 8601）")
@@ -637,7 +637,7 @@ class WhackTrendBucket(BaseModel):
 
 
 class WhackTrendCell(BaseModel):
-    """The moles of one series first seen in one piece of time."""
+    """某个系列在一段时间内首次出现的地鼠。"""
 
     moles: int
     killed: int = Field(description="打掉（自己）")
@@ -760,7 +760,7 @@ class WhackEventResponse(BaseModel):
 
 
 class WhackDataSelection(BaseModel):
-    """What to take out of the records."""
+    """要从记录中移出的内容。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -773,7 +773,7 @@ class WhackDataSelection(BaseModel):
 
 
 class WhackDataPart(BaseModel):
-    """What a selection takes of one session."""
+    """一个选择会从一个场次中移出的内容。"""
 
     session_id: int
     started_at: str
@@ -803,7 +803,7 @@ class WhackDataSessionRow(WhackSessionRow):
 
 
 class WhackTrashEntry(BaseModel):
-    """One time records were taken out: what the trash holds of it."""
+    """一次移出记录的操作：回收站中属于它的内容。"""
 
     name: str = Field(description="这一条的名字（清理的时刻），恢复和彻底删除时用它")
     created_at: str = Field(description="什么时候清理的")

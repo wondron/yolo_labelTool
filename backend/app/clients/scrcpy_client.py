@@ -1,42 +1,42 @@
-"""Screen and touch through scrcpy (https://github.com/Genymobile/scrcpy), protocol of server 3.x.
+"""通过 scrcpy（https://github.com/Genymobile/scrcpy）获取画面和触摸，协议为 server 3.x。
 
-Frames come from the server's H.264 stream and are decoded here with PyAV; taps are touch events on its
-control socket. Nothing goes through `adb shell screencap` or `adb shell input tap`.
+帧来自 server 的 H.264 流，在这里用 PyAV 解码；点击是其
+控制套接字上的触摸事件。不经过 `adb shell screencap` 或 `adb shell input tap`。
 
-The connection, made the way the official client makes it with tunnel_forward=true:
+连接方式与官方客户端在 tunnel_forward=true 时的做法相同：
 
     adb push scrcpy-server /data/local/tmp/scrcpy-server.jar
     adb shell CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server <version> scid=<hex> …
-    open localabstract:scrcpy_<scid> twice through the adb server: video first, then control
+    通过 adb server 打开 localabstract:scrcpy_<scid> 两次：先是视频，然后是控制
 
-The version argument must equal the server's own version, which is read from the jar (see read_server_version).
+version 参数必须等于 server 自身的版本，该版本从 jar 中读取（见 read_server_version）。
 
-Video socket: one dummy byte (first socket only: adb accepts a connection even before the server
-listens, so the byte proves it is really there), 64 bytes device name, codec id + width + height
-(3 × u32), then packets, each after a 12-byte header:
+视频套接字：一个哑字节（仅第一个套接字：即使 server 还没开始监听，adb 也会接受连接，
+因此这个字节证明它确实在那里），64 字节设备名，codec id + width + height
+（3 × u32），然后是数据包，每个前面有一个 12 字节的头：
 
-    u64  bit 63: config packet (SPS/PPS), bit 62: key frame, the other bits: PTS in µs
-    u32  size of the packet that follows
+    u64  第 63 位：配置包（SPS/PPS），第 62 位：关键帧，其余位：PTS（µs）
+    u32  紧随其后的数据包大小
 
-A config packet is decoded together with the next packet, as the official client does.
+配置包与下一个数据包一起解码，与官方客户端的做法相同。
 
-Control socket, INJECT_TOUCH_EVENT (32 bytes, big-endian):
+控制套接字，INJECT_TOUCH_EVENT（32 字节，大端）：
 
-    u8 type = 2, u8 action (0 down, 1 up), u64 pointer id, i32 x, i32 y, u16 width, u16 height,
+    u8 type = 2, u8 action (0 按下, 1 抬起), u64 pointer id, i32 x, i32 y, u16 width, u16 height,
     u16 pressure (0xffff = 1.0), u32 action button, u32 buttons
 
-x and y are pixels of the video as received and width × height its size: the server maps them onto
-the real screen (rotation and max_size included) and drops events made for another size, so taps
-always use the size of the frame they were aimed at. A swipe is a finger down, moves (action 2) and up.
+x 和 y 是所接收视频的像素，width × height 是它的尺寸：server 把它们映射到
+真实屏幕（包括旋转和 max_size），并丢弃为其他尺寸生成的事件，因此点击
+总是使用它们所瞄准的那一帧的尺寸。滑动是手指按下、移动（action 2）和抬起。
 
-INJECT_KEYCODE (14 bytes, big-endian), for the back key of flows:
+INJECT_KEYCODE（14 字节，大端），用于流程的返回键：
 
-    u8 type = 0, u8 action (0 down, 1 up), i32 keycode (4: back), i32 repeat, i32 metastate
+    u8 type = 0, u8 action (0 按下, 1 抬起), i32 keycode (4：返回), i32 repeat, i32 metastate
 
-Why not the scrcpy-core package (scrcpy.Client)? It leaves the server's 12-byte packet headers inside
-the bytes it hands to the H.264 parser, gives frames without their arrival time, and keeps its
-connection steps in name-mangled private methods that cannot be replaced. Its bundled server jar is
-still used when no other scrcpy is installed (find_server_jar).
+为什么不用 scrcpy-core 包（scrcpy.Client）？它把 server 的 12 字节数据包头留在
+交给 H.264 解析器的字节里，给出的帧不带到达时间，并且把
+连接步骤放在名称修饰的私有方法里，无法替换。当没有安装其他 scrcpy 时，
+仍会使用它自带的 server jar（find_server_jar）。
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ TYPE_INJECT_TOUCH_EVENT = 2
 ACTION_DOWN, ACTION_UP, ACTION_MOVE = 0, 1, 2
 KEY_ACTION_DOWN, KEY_ACTION_UP = 0, 1
 AKEYCODE_BACK = 4
-# The server's "generic finger": a touchscreen event, not a mouse click (games may ignore mice)
+# server 的「通用手指」：触摸屏事件，而不是鼠标点击（游戏可能忽略鼠标）
 POINTER_ID_GENERIC_FINGER = -2
 
 PACKET_HEADER = struct.Struct(">QI")
@@ -87,7 +87,7 @@ TOUCH_EVENT = struct.Struct(">BBqiiHHHII")
 KEYCODE_EVENT = struct.Struct(">BBiii")
 _VERSION_IN_DEX = re.compile(rb"The server version \(([0-9][0-9A-Za-z.+\-]*)\) does not match the client")
 _READ_TIMEOUT = 0.5
-_SWIPE_STEP_S = 0.016  # a swipe moves the finger this often
+_SWIPE_STEP_S = 0.016  # 滑动时手指以这个频率移动
 
 
 def touch_message(action: int, x: int, y: int, width: int, height: int, pressure: float) -> bytes:
@@ -100,18 +100,18 @@ def key_message(action: int, keycode: int) -> bytes:
     return KEYCODE_EVENT.pack(TYPE_INJECT_KEYCODE, action, keycode, 0, 0)
 
 
-# -- the server jar ---------------------------------------------------------------------------
+# -- server jar ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True, slots=True)
 class ServerJar:
     path: Path
     version: str
-    source: str  # config | scrcpy (an installed scrcpy) | scrcpy-core (the Python package's copy)
+    source: str  # config | scrcpy（已安装的 scrcpy） | scrcpy-core（Python 包自带的副本）
 
 
 def read_server_version(path: Path) -> str | None:
-    """The version a scrcpy-server jar insists on, from the message it would give on a mismatch."""
+    """scrcpy-server jar 所坚持的版本，取自版本不匹配时它会给出的消息。"""
     try:
         with zipfile.ZipFile(path) as jar:
             dex = jar.read("classes.dex")
@@ -127,7 +127,7 @@ def _major(version: str) -> int:
 
 
 def find_server_jar(configured: Path | None) -> ServerJar:
-    """The configured scrcpy-server; else the one next to scrcpy on PATH; else scrcpy-core's copy."""
+    """配置的 scrcpy-server；否则是 PATH 上 scrcpy 旁边的那个；否则是 scrcpy-core 自带的副本。"""
     candidates: list[tuple[Path, str]] = []
     if configured is not None:
         candidates.append((configured, "config"))
@@ -136,7 +136,7 @@ def find_server_jar(configured: Path | None) -> ServerJar:
         if exe:
             candidates.append((Path(exe).resolve().parent / "scrcpy-server", "scrcpy"))
         try:
-            spec = importlib.util.find_spec("scrcpy")  # the scrcpy-core package; not imported
+            spec = importlib.util.find_spec("scrcpy")  # scrcpy-core 包；不导入
         except (ImportError, ValueError):
             spec = None
         if spec is not None and spec.origin:
@@ -158,11 +158,11 @@ def find_server_jar(configured: Path | None) -> ServerJar:
         "找不到 scrcpy-server：请安装 scrcpy 3.x 并把它的目录加入 PATH，或在 config.yaml 的 WHACK_CONFIG.scrcpy_server 填写 scrcpy-server 文件的路径")
 
 
-# -- the controller ---------------------------------------------------------------------------
+# -- 控制器 ---------------------------------------------------------------------------
 
 
 class _Closed(Exception):
-    """close() was called while a read was waiting."""
+    """读取正在等待时 close() 被调用。"""
 
 
 def _to_bgr(frame: Any) -> np.ndarray:
@@ -170,7 +170,7 @@ def _to_bgr(frame: Any) -> np.ndarray:
 
 
 class ScrcpyController(Controller):
-    """One device through one scrcpy server: a capture thread decoding the stream, taps on the control socket."""
+    """通过一个 scrcpy server 连接的一台设备：一个解码流的采集线程，点击走控制套接字。"""
 
     def __init__(self, *, serial: str, adb: str, server: ServerJar, max_size: int = 1280,
                  video_bit_rate: int = 8_000_000, max_fps: int = 60, connect_timeout: float = 10.0) -> None:
@@ -201,7 +201,7 @@ class ScrcpyController(Controller):
         self._fps_count = 0
         self._fps_since = time.perf_counter()
 
-    # -- what tests replace -------------------------------------------------------------------
+    # -- 测试会替换的部分 -------------------------------------------------------------------
 
     def _start_server(self, scid: int) -> subprocess.Popen[bytes] | None:
         adb_client.push(self._adb, self.serial, self._server.path, DEVICE_JAR)
@@ -222,7 +222,7 @@ class ScrcpyController(Controller):
     def _open_socket(self, name: str, timeout: float) -> socket.socket:
         return adb_client.open_local_abstract(self.serial, name, timeout=timeout)
 
-    # -- connecting ---------------------------------------------------------------------------
+    # -- 连接 ---------------------------------------------------------------------------
 
     def open(self) -> None:
         scid = random.getrandbits(31)
@@ -263,7 +263,7 @@ class ScrcpyController(Controller):
         return self._process is not None and self._process.poll() is not None
 
     def _why(self) -> str:
-        """What the server said last, put the way people can act on."""
+        """server 最后说的话，整理成人们可以据此处理的形式。"""
         lines = [line for line in self._server_log if line.strip()]
         text = " ".join(lines[-3:])
         if "does not match the client" in text:
@@ -279,7 +279,7 @@ class ScrcpyController(Controller):
             if self._closing.is_set():
                 raise ConnectionError("closed")
             if self._server_exited():
-                time.sleep(0.2)  # let the log thread read the server's last words
+                time.sleep(0.2)  # 让日志线程读到 server 最后的输出
                 raise errors.scrcpy_failed(f"scrcpy-server 没有启动：{self._why()}")
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
@@ -298,7 +298,7 @@ class ScrcpyController(Controller):
                 byte = b""
             if byte == b"\x00":
                 return sock
-            sock.close()  # adb accepted before the server listened: try again
+            sock.close()  # adb 在 server 开始监听之前就接受了：再试一次
             time.sleep(0.1)
 
     def _read_open(self, sock: socket.socket, size: int) -> bytes:
@@ -319,10 +319,10 @@ class ScrcpyController(Controller):
                 self._server_log.append(line)
                 logger.info("[device] %s", line)
 
-    # -- reading ------------------------------------------------------------------------------
+    # -- 读取 ------------------------------------------------------------------------------
 
     def _read(self, sock: socket.socket, size: int) -> bytes:
-        """Exactly size bytes; wakes up regularly to notice close()."""
+        """恰好 size 个字节；定期醒来以发现 close()。"""
         buffer = bytearray(size)
         view = memoryview(buffer)
         got = 0
@@ -345,7 +345,7 @@ class ScrcpyController(Controller):
             self._fail("后端环境里没有 PyAV（pip install av），无法解码画面")
             return
         codec = av.CodecContext.create("h264", "r")
-        try:  # frames out as soon as they are decoded, not after a reorder delay
+        try:  # 帧解码后立即输出，不等重排序延迟
             codec.flags = int(codec.flags) | int(av.codec.context.Flags.low_delay)
         except (AttributeError, TypeError, ValueError):
             pass
@@ -375,7 +375,7 @@ class ScrcpyController(Controller):
         except (OSError, ConnectionError):
             if not self._closing.is_set():
                 self._fail("画面连接断开了：设备可能被拔出、锁屏或 scrcpy-server 已退出")
-        except Exception:  # noqa: BLE001 - the thread must report, not die silently
+        except Exception:  # noqa: BLE001 - 线程必须报告，而不是静默死掉
             logger.exception("scrcpy video loop failed")
             self._fail("解码画面失败，请查看后端日志")
 
@@ -391,7 +391,7 @@ class ScrcpyController(Controller):
             self._fps_count, self._fps_since = 0, now
 
     def _control_loop(self) -> None:
-        """Device messages (clipboard and the like) are not used, but must be read so the server never blocks."""
+        """设备消息（剪贴板之类）不会被使用，但必须读取，这样 server 永远不会阻塞。"""
         assert self._control is not None
         try:
             while not self._closing.is_set():
@@ -414,7 +414,7 @@ class ScrcpyController(Controller):
                 logger.warning("scrcpy %s: %s", self.serial, reason)
         self._slot.close()
 
-    # -- the Controller interface ----------------------------------------------------------------
+    # -- Controller 接口 ----------------------------------------------------------------
 
     @property
     def alive(self) -> bool:
@@ -450,7 +450,7 @@ class ScrcpyController(Controller):
                 t_down = time.perf_counter()
                 if press_s > 0:
                     (abort if abort is not None else self._closing).wait(press_s)
-                control.sendall(up)  # always lifted, even when abort cut the press short
+                control.sendall(up)  # 总会抬起，即使 abort 提前截断了按下
                 t_up = time.perf_counter()
             except OSError as exc:
                 self._fail("点击发送失败：控制连接已断开")
@@ -475,11 +475,11 @@ class ScrcpyController(Controller):
                 t_down = time.perf_counter()
                 for index in range(1, moves + 1):
                     if stop.wait(max(0.0, t_down + duration_s * index / moves - time.perf_counter())):
-                        break  # stopped where it is
+                        break  # 停在当前位置
                     share = index / moves
                     px, py = pixel(x1 + (x2 - x1) * share, y1 + (y2 - y1) * share)
                     control.sendall(touch_message(ACTION_MOVE, px, py, width, height, 1.0))
-                control.sendall(touch_message(ACTION_UP, px, py, width, height, 0.0))  # always lifted
+                control.sendall(touch_message(ACTION_UP, px, py, width, height, 0.0))  # 总会抬起
                 t_up = time.perf_counter()
             except OSError as exc:
                 self._fail("滑动发送失败：控制连接已断开")

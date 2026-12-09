@@ -1,31 +1,31 @@
-"""The whack-a-mole engine: one device, one model, and the loop that sees and taps.
+"""打地鼠引擎：一台设备、一个模型，以及负责观察和点击的循环。
 
-    connect()      adb → scrcpy (screen and touch) → the model; the loop starts: frames are detected and
-                   followed, the page sees them, nothing is tapped yet
-    start()        a session: the loop taps, and every mole of it is recorded
-    stop()         the session ends after the tap under way; moles still up are recorded as uncertain
-    estop()        emergency: the finger is lifted at once, the session ends and the device is let go
-    disconnect()   everything stops
+    connect()      adb → scrcpy（画面和触摸）→ 模型；循环启动：对帧进行检测和
+                   跟踪，页面能看到它们，但还不点击
+    start()        一个场次：循环开始点击，其中每只地鼠都被记录
+    stop()         场次在正在进行的点击之后结束；仍在场上的地鼠记为不确定
+    estop()        紧急停止：手指立即抬起，场次结束并释放设备
+    disconnect()   一切停止
 
-    run_flow()     a flow (app.services.whack.flows) now, by hand; during a session flows also come by
-                   their triggers. No mole is tapped while one runs; cancel_flow() stops it
-    operate()      one tap, swipe or back key by hand, outside sessions (recording a flow on the page)
+    run_flow()     立即手动运行一个流程（app.services.whack.flows）；场次期间流程也会由其
+                   触发条件触发。流程运行期间不点击地鼠；cancel_flow() 停止它
+    operate()      手动进行一次点击、滑动或返回键，在场次之外（在页面上录制流程）
 
-    set_stake()    the game's stake (倍率: what a tap costs) set now, by hand, outside sessions. During a
-                   session 自动倍率 sets it (app.services.whack.hud): every frame the stake, the balance and
-                   who else is at the table are read off the game's own controls; alone with a boss up the
-                   loop plays at the boss stake and taps bosses only, otherwise at the low one; while the
-                   stake cannot be read nothing is tapped; stop() puts the low stake back
+    set_stake()    立即手动设置游戏的倍率（倍率：一次点击的花费），在场次之外。场次
+                   期间由 自动倍率 设置它（app.services.whack.hud）：每一帧都从游戏自身的控件读取
+                   倍率、余额和桌上还有谁；独自一人且有大怪在场时，
+                   循环以大怪倍率进行并只点击大怪，否则以低倍率进行；倍率
+                   无法读取时什么都不点；stop() 恢复低倍率
 
     purge_records(), restore_records(), discard_records()
-                   数据管理 (app.services.whack.cleanup): records out of the database into the trash, back
-                   again, or gone for good. The first two only between sessions, and no session starts
-                   while one of them runs
+                   数据管理（app.services.whack.cleanup）：把记录从数据库移入回收站、移回，
+                   或彻底删除。前两者只在场次之间进行，并且其中一个运行期间
+                   不允许开始场次
 
-Threads: the loop (newest frame → detect → track → pick a mole, or a flow or a change of stake that is due →
-order it), the tapper (one tap, one flow or one change of stake at a time, so a press never holds up
-detection), the preview (draws and encodes JPEG only while somebody watches), the recorder (keeps the last seconds of the screen for 保留数据, see
-app.services.whack.clip) and the store's writer. The tracker is only touched with the engine's lock held.
+线程：循环（最新的帧 → 检测 → 跟踪 → 挑选一只地鼠，或到期的流程或倍率更改 →
+下令执行）、点击线程（一次只进行一次点击、一个流程或一次倍率更改，因此按压永远不会拖慢
+检测）、预览（只在有人观看时绘制并编码 JPEG）、录制线程（为 保留数据 保留屏幕最近几秒的画面，见
+app.services.whack.clip）和存储的写入线程。只有在持有引擎的锁时才触碰跟踪器。
 """
 
 from __future__ import annotations
@@ -83,19 +83,19 @@ from app.services.whack.tracker import EFFECT_ROLES, TARGET_ROLES, Click, Settle
 logger = logging.getLogger("whack")
 
 CALIBRATION_SECONDS = (5.0, 120.0)
-_MISFIT_REST_S = 30.0  # a flow due on a frame of another aspect is not tried again for this long
-_WAIT_POLL_S = 0.03  # wait_for looks at the newest frame this often
-_STAKE_SETTLE_S = 0.5  # the stake that stood there before a tap on a control is not believed again this soon
-_STAKE_STABLE_S = 0.5  # another stake is set once it has been the one to play at for this long
-_STAKE_CHANGE_S = 8.0  # a change of stake takes at most this long …
-_STAKE_RESTORE_S = 20.0  # … the one back to the low stake when tapping ends longer: a reward may cover the controls
-# How long after a change that failed the next one is tried: after the first, the second … in a row
+_MISFIT_REST_S = 30.0  # 在另一种宽高比的帧上到期的流程，这么长时间内不再重试
+_WAIT_POLL_S = 0.03  # wait_for 以这个频率查看最新的帧
+_STAKE_SETTLE_S = 0.5  # 点击控件之前那里显示的倍率，这么短时间内不会再被采信
+_STAKE_STABLE_S = 0.5  # 另一个倍率成为应使用的倍率这么久之后，才设置它
+_STAKE_CHANGE_S = 8.0  # 一次倍率更改最多用这么长时间 ……
+_STAKE_RESTORE_S = 20.0  # …… 点击结束时回到低倍率的那次更长：奖励可能遮住控件
+# 一次更改失败后多久尝试下一次：连续的第一次之后、第二次之后 ……
 _STAKE_RETRY_S = (5.0, 20.0, 60.0, 300.0)
-_STAKE_MISSES = 3  # taps on an arrow in a row that changed nothing: it does not work
-_STAKE_TAPS = 12  # taps on the controls for one change, at most (five lead from the lowest stake to the highest)
-_PANEL_LOOK_S = 0.6  # this long to see whether the panel is open
-_PANEL_MOVE_S = 1.5  # the panel opens, or closes, within this long after the tap, or it does not
-_PANEL_FRAMES = 2  # frames in a row that show the panel open (or closed) before it counts as that
+_STAKE_MISSES = 3  # 连续这么多次点击箭头却没有任何变化：它不起作用
+_STAKE_TAPS = 12  # 一次更改最多对控件点击这么多次（五次就能从最低倍率到最高倍率）
+_PANEL_LOOK_S = 0.6  # 这么长时间用来看面板是否打开
+_PANEL_MOVE_S = 1.5  # 面板在点击后这么长时间内打开或关闭，否则就不会了
+_PANEL_FRAMES = 2  # 连续这么多帧显示面板打开（或关闭）之后，才算是那样
 
 
 class Detector(Protocol):
@@ -114,7 +114,7 @@ def _now() -> str:
 
 
 class PreviewBuffer:
-    """The newest preview JPEG. Frames are drawn only while somebody watches (or just asked for one)."""
+    """最新的预览 JPEG。只有在有人观看（或刚请求过）时才绘制帧。"""
 
     def __init__(self) -> None:
         self._cond = threading.Condition()
@@ -175,47 +175,47 @@ class PreviewBuffer:
 
 
 class _FlowFailed(Exception):
-    """A flow cannot go on; the message is for people."""
+    """流程无法继续；消息是给人看的。"""
 
 
 @dataclass(eq=False, slots=True)
 class _FlowJob:
-    """A flow ordered to run, by its trigger (auto) or by hand (manual)."""
+    """被下令运行的流程，由其触发条件（auto）或手动（manual）下达。"""
 
     flow: Flow
     trigger: str  # auto | manual
     started_at: str
     cancel: threading.Event = field(default_factory=threading.Event)
-    why: str | None = None  # why it was cancelled
-    t_start: float | None = None  # None: still waiting for the tap under way
-    step: int = 0  # the step under way, from 0
+    why: str | None = None  # 它为何被取消
+    t_start: float | None = None  # None：仍在等待正在进行的点击
+    step: int = 0  # 正在进行的步骤，从 0 开始
     steps_done: int = 0
 
 
 class _StakeFailed(Exception):
-    """A change of the stake cannot go on; the message is for people."""
+    """倍率更改无法继续；消息是给人看的。"""
 
 
 @dataclass(eq=False, slots=True)
 class _StakeJob:
-    """A change of the stake ordered: by the loop (auto), by hand (manual), or back to the low stake when
-    tapping ends (restore)."""
+    """被下令的倍率更改：由循环（auto）、手动（manual），或点击结束时回到低倍率
+    （restore）。"""
 
     target: int
     origin: str  # auto | manual | restore
     method: str  # arrows | panel
     started_at: str
     cancel: threading.Event = field(default_factory=threading.Event)
-    why: str | None = None  # why it was cancelled
-    t_start: float | None = None  # None: still waiting for the tap under way
-    before: int | None = None  # the stake it found
-    taps: int = 0  # on the controls
-    fell_back: bool = False  # the panel did not do it: by the arrows
+    why: str | None = None  # 它为何被取消
+    t_start: float | None = None  # None：仍在等待正在进行的点击
+    before: int | None = None  # 它发现的倍率
+    taps: int = 0  # 在控件上
+    fell_back: bool = False  # 面板没能完成：改用箭头
 
 
 @dataclass(eq=False, slots=True)
 class _Run:
-    """One connection: its device, its model, its threads."""
+    """一个连接：它的设备、它的模型、它的线程。"""
 
     controller: Controller
     detector: Detector
@@ -225,28 +225,28 @@ class _Run:
     model_label: str
     classes: dict[int, int] = field(default_factory=dict)
     stop: threading.Event = field(default_factory=threading.Event)
-    # A tap ordered by the loop (one at a time: tap_busy), a flow (one at a time: flow) and a change of
-    # stake (one at a time: stake_job)
+    # 循环下令的点击（一次一个：tap_busy）、流程（一次一个：flow）和倍率
+    # 更改（一次一个：stake_job）
     orders: queue.Queue[Click | _FlowJob | _StakeJob] = field(default_factory=lambda: queue.Queue(maxsize=4))
     threads: list[threading.Thread] = field(default_factory=list)
     tap_busy: bool = False
-    flow: _FlowJob | None = None  # ordered or running; no mole is tapped meanwhile
-    # The game's controls (app.services.whack.hud)
+    flow: _FlowJob | None = None  # 已下令或正在运行；期间不点击地鼠
+    # 游戏的控件（app.services.whack.hud）
     hud: HudState = field(default_factory=HudState)
-    hud_fits: bool = False  # the newest frame was read: the controls can be where the layout says
-    hud_broken: bool = False  # reading failed (and was logged): not tried again on this connection
-    panel_wanted: bool = False  # a change by the panel is under way: the loop looks at the panel too
-    panel_open: bool | None = None  # what the newest frames show of it; None: not looked at
-    panel_frames: int = 0  # … for how many frames in a row
-    stake_job: _StakeJob | None = None  # ordered or running; no mole is tapped meanwhile
-    stake_want: int | None = None  # the stake to play at now; None: 自动倍率 leaves it alone
+    hud_fits: bool = False  # 最新的帧已读取：控件可能在布局所说的位置
+    hud_broken: bool = False  # 读取失败（已记入日志）：这个连接上不再重试
+    panel_wanted: bool = False  # 通过面板的更改正在进行：循环也会查看面板
+    panel_open: bool | None = None  # 最新的帧显示的关于它的内容；None：未查看
+    panel_frames: int = 0  # …… 连续这么多帧
+    stake_job: _StakeJob | None = None  # 已下令或正在运行；期间不点击地鼠
+    stake_want: int | None = None  # 现在应使用的倍率；None：自动倍率 不改动它
     stake_why: str = OFF
-    stake_want_since: float = -math.inf  # since when it is that one
-    stake_may: str | None = None  # what may be tapped at the stake the game shows (hud.tappable); None: anything
-    stake_error: str | None = None  # why the last change failed; gone once one worked
-    stake_failures: int = 0  # changes that failed in a row
+    stake_want_since: float = -math.inf  # 从什么时候起是那一个
+    stake_may: str | None = None  # 在游戏显示的倍率下可以点击什么（hud.tappable）；None：任何东西
+    stake_error: str | None = None  # 上一次更改失败的原因；有一次成功后消失
+    stake_failures: int = 0  # 连续失败的更改次数
     stake_retry_at: float = -math.inf
-    stake_changes: int = 0  # changes done on this connection
+    stake_changes: int = 0  # 这个连接上完成的更改次数
     frames: int = 0
     fps: float = 0.0
     detect_ms: float = 0.0
@@ -261,7 +261,7 @@ class _Latest:
     frame: Frame
     detections: list[Detection]
     view: list[SlotView]
-    reward_showing: bool  # a reward (a boss's, or a bonus such as the key) on the screen: no taps
+    reward_showing: bool  # 屏幕上有奖励（大怪的，或像钥匙这样的奖励）：不点击
 
 
 @dataclass(slots=True)
@@ -272,9 +272,9 @@ class _Session:
     ended_at: str | None = None
     t_end: float | None = None
     taps: int = 0
-    killed: int = 0  # by us
-    stolen: int = 0  # killed by somebody else
-    escaped: int = 0  # timed out
+    killed: int = 0  # 我们打掉的
+    stolen: int = 0  # 被别人打掉
+    escaped: int = 0  # 超时
     uncertain: int = 0
 
 
@@ -307,14 +307,14 @@ class WhackEngine:
         self.store = WhackStore(settings.data_dir)
         self.cleanup = Cleanup(self.store)
         self.preview = PreviewBuffer()
-        # 保留数据: the last seconds of the screen, as JPEG of the quality the extracted frames have
+        # 保留数据：屏幕最近几秒的画面，JPEG 质量与抽出的帧相同
         self.clip = ClipBuffer()
         self._jpeg_quality = jpeg_quality
-        # 低置信度截图: which frames of a session to keep (the loop's thread picks them, under the lock), and the
-        # thread that writes them (through hard.sink: the application points it at the save directory)
+        # 低置信度截图：保留一个场次的哪些帧（由循环的线程挑选，在锁下），以及
+        # 写入它们的线程（通过 hard.sink：应用把它指向保存位置）
         self.unsure = UnsurePicker()
         self.hard = HardFrameKeeper()
-        # Replaceable (tests, offline replays): how a device is opened and a model loaded
+        # 可替换（测试、离线回放）：如何打开设备和加载模型
         self.open_device: OpenDevice = self._open_scrcpy
         self.load_detector: LoadDetector = self._load_onnx
         self._lock = threading.RLock()
@@ -324,9 +324,9 @@ class WhackEngine:
         self._run: _Run | None = None
         self._latest: _Latest | None = None
         self._session: _Session | None = None
-        self._ended: _Session | None = None  # the last session, still collecting late outcomes
+        self._ended: _Session | None = None  # 上一个场次，仍在收集迟到的结果
         self._scheduler = Scheduler()
-        self._abort = threading.Event()  # cuts a press short
+        self._abort = threading.Event()  # 提前截断按下
         self._cancel_connect = threading.Event()
         self._recent: deque[dict[str, Any]] = deque(maxlen=30)
         self._taps_shown: deque[tuple[float, float, float]] = deque(maxlen=16)
@@ -334,8 +334,8 @@ class WhackEngine:
         self._names_cache: dict[int, str] | None = None
         self._watcher = FlowWatcher()
         self._flow_log: deque[dict[str, Any]] = deque(maxlen=20)
-        # 自动倍率: where the game's controls are (hud.json in the data directory, read at start; else the
-        # 1280 × 800 table) and what reads them (None: its digits could not be loaded, nothing is read)
+        # 自动倍率：游戏控件在哪里（数据目录中的 hud.json，启动时读取；否则为
+        # 1280 × 800 桌面）以及读取它们的对象（None：它的数字无法加载，什么都不读取）
         self.hud: Hud = self._files.load_hud()
         self._digits: Digits | None = None
         try:
@@ -343,10 +343,10 @@ class WhackEngine:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             logger.error("the digits for reading the game's controls could not be loaded: %s", exc)
         self._stake_log: deque[dict[str, Any]] = deque(maxlen=20)
-        # 数据管理 at work: "records" (taken out or brought back: no session may start) or "trash"
+        # 数据管理 正在进行："records"（移出或移回：不允许开始场次）或 "trash"
         self._tidying: str | None = None
 
-    # -- opening ------------------------------------------------------------------------------
+    # -- 打开 ------------------------------------------------------------------------------
 
     def _open_scrcpy(self, serial: str | None) -> tuple[Controller, str]:
         from app.clients.scrcpy_client import ScrcpyController, find_server_jar
@@ -388,7 +388,7 @@ class WhackEngine:
             raise errors.video_detect_busy("正在检测展示视频，请稍候再连接或先取消")
 
     def connect(self, *, serial: str | None = None, model_path: str | None = None) -> None:
-        """Blocks until the screen streams and the model is loaded (a few seconds)."""
+        """阻塞直到屏幕开始推流且模型已加载（几秒）。"""
         with self._lock:
             if self._state is WhackState.CONNECTING:
                 raise errors.whack_busy("正在连接设备，请稍候")
@@ -415,7 +415,7 @@ class WhackEngine:
                    names=names, device_label=device_label, model_label=path.name,
                    classes={class_id: class_id for class_id in names})
         with self._lock:
-            if self._cancel_connect.is_set():  # emergency stop while connecting
+            if self._cancel_connect.is_set():  # 连接期间的紧急停止
                 self._state, self._notice = WhackState.IDLE, "已急停：连接已取消"
                 cancelled = True
             else:
@@ -445,7 +445,7 @@ class WhackEngine:
         self._shutdown(run, error=None)
 
     def estop(self) -> None:
-        """Lift the finger now, end the session, let go of the device."""
+        """立即抬起手指，结束场次，释放设备。"""
         self._abort.set()
         self._cancel_connect.set()
         with self._lock:
@@ -463,20 +463,20 @@ class WhackEngine:
             self._shutdown(run, error=None, notice="已急停：点击已停止，设备已断开")
 
     def close(self) -> None:
-        """At shutdown of the backend."""
+        """后端关闭时。"""
         self.disconnect()
         self.hard.close()
         self.store.close()
 
     def _shutdown(self, run: _Run, *, error: str | None, notice: str | None = None) -> None:
-        """Stop one connection; from any thread, also its own, any number of times."""
+        """停止一个连接；从任何线程，包括它自己的线程，任意次数。"""
         with self._lock:
             if self._run is not run:
                 return
             self._end_session(time.perf_counter())
             self._run, self._latest = None, None
             self._state = WhackState.ERROR if error else WhackState.IDLE
-            # 自动倍率 could not put the low stake back: the game is left at the one it played at
+            # 自动倍率 没能恢复低倍率：游戏停留在它当时使用的倍率
             left, low = (run.hud.stake if run.hud_fits else None), self.config.stake_low
             if self.config.stake_auto and left is not None and left > low:
                 hint = f"断开时游戏里的倍率是 {left:,}，没有调回 {low:,}"
@@ -503,7 +503,7 @@ class WhackEngine:
                 self._record(settled)
         self.preview.clear()
 
-    # -- sessions -----------------------------------------------------------------------------
+    # -- 场次 -----------------------------------------------------------------------------
 
     def start(self) -> None:
         with self._lock:
@@ -535,9 +535,9 @@ class WhackEngine:
             self._session, self._ended, self._notice = _Session(session_id, t, _now()), None, None
             self._abort.clear()
             self._scheduler.reset()
-            self._watcher.reset()  # a trigger's condition counts from now
+            self._watcher.reset()  # 触发条件从此刻开始计时
             run.tracker.begin_session(session_id)
-            if run.stake_job is not None:  # by hand, or back to the low stake: the session sees to it now
+            if run.stake_job is not None:  # 手动，或回到低倍率：由场次现在来处理
                 self._cancel_job(run.stake_job, "开始点击时取消了")
             run.stake_want, run.stake_want_since, run.stake_may = None, -math.inf, None
             run.stake_error, run.stake_failures, run.stake_retry_at = None, 0, -math.inf
@@ -549,8 +549,8 @@ class WhackEngine:
         logger.info("whack session %d started", session_id)
 
     def stop(self) -> None:
-        """The tap under way is finished, no other one follows; a flow running is stopped too, and so is a
-        change of stake. With 自动倍率 the game is then put back to the low stake."""
+        """正在进行的点击会完成，之后不再有别的点击；正在运行的流程也会被停止，倍率
+        更改也一样。启用 自动倍率 时，之后游戏会被恢复到低倍率。"""
         with self._lock:
             run, tapping = self._run, self._session is not None
             if run is not None:
@@ -564,7 +564,7 @@ class WhackEngine:
                 self._restore_stake(run, self.config.stake_low)
 
     def _drop_order(self, run: _Run) -> None:
-        """Orders not taken up yet are dropped: a tap is not sent, a flow does not start, a stake stays."""
+        """尚未接手的命令会被丢弃：点击不会发出，流程不会开始，倍率保持不变。"""
         while True:
             try:
                 order = run.orders.get_nowait()
@@ -619,7 +619,7 @@ class WhackEngine:
             "effect_role": settled.effect_role.value if settled.effect_role else None, "at": _now(),
         })
 
-    # -- the threads --------------------------------------------------------------------------
+    # -- 线程 --------------------------------------------------------------------------
 
     def _loop(self, run: _Run) -> None:
         last_seq, counted, since = 0, 0, time.perf_counter()
@@ -633,9 +633,9 @@ class WhackEngine:
                     continue
                 last_seq = frame.seq
                 config = self.config
-                # What the tracker follows starts at `floor`. While tapping, 低置信度截图 asks for less sure boxes
-                # as well; they leave the others as they are (no box suppresses a surer one), and only
-                # _look_for_unsure gets them
+                # 跟踪器跟踪的内容从 `floor` 开始。点击期间，低置信度截图 还会要求不太确定的框
+                # 也一样；它们不改变其他框（没有框会压制更确定的框），只有
+                # _look_for_unsure 会拿到它们
                 floor = min(config.confidence, config.effect_confidence)
                 low = min(floor, config.lowconf_min) if config.lowconf and self._session is not None else floor
                 started = time.perf_counter()
@@ -660,21 +660,21 @@ class WhackEngine:
             self._shutdown(run, error="打地鼠循环出错，请查看后端日志")
 
     def _read_hud(self, run: _Run, frame: Frame) -> Reading | None:
-        """What the game's controls show in the frame (the loop's thread, without the lock). None: they are
-        not read, because the frame is not of the shape the layout was measured on, or reading does not work."""
+        """这一帧中游戏控件显示的内容（循环的线程，不持锁）。None：不读取它们，
+        因为这一帧不是布局所测量的形状，或读取不起作用。"""
         digits, hud = self._digits, self.hud
         if digits is None or run.hud_broken or not hud.aspect_matches(frame.width, frame.height):
             return None
         try:
             return digits.read(frame.image, hud, panel=run.panel_wanted)
-        except Exception:  # noqa: BLE001 - what the controls show is not worth the connection
+        except Exception:  # noqa: BLE001 - 控件显示什么不值得赔上这个连接
             logger.exception("reading the game's controls failed: not read again on this connection")
             run.hud_broken = True
             return None
 
     @staticmethod
     def _see_controls(run: _Run, t: float, reading: Reading | None) -> None:
-        """With the lock held: what a frame showed of the game's controls, added to what is known of them."""
+        """持锁：一帧显示的游戏控件内容，加入对它们已知的内容中。"""
         if reading is None:
             if run.hud_fits:
                 run.hud.reset()
@@ -695,13 +695,13 @@ class WhackEngine:
         with self._lock:
             if self._run is not run:
                 return
-            found = run.tracker.dedupe(found)  # a boss read twice is one, for the preview and the flows as well
+            found = run.tracker.dedupe(found)  # 被读到两次的大怪只算一只，对预览和流程也一样
             run.frames += 1
             config = self.config
             run.holes_match = self.holes.aspect_matches(frame.width, frame.height)
             self._see_controls(run, frame.t, reading)
             job = run.flow
-            away = job is not None and job.t_start is not None and job.flow.leaves_board  # off the board
+            away = job is not None and job.t_start is not None and job.flow.leaves_board  # 不在棋盘上
             if run.holes_match and not away:
                 for settled in run.tracker.update(t=frame.t, width=frame.width, height=frame.height,
                                                   detections=found, image=frame.image):
@@ -709,18 +709,18 @@ class WhackEngine:
             self._gather(run, frame, found, now)
             self._latest = _Latest(frame, found, run.tracker.view(now), run.tracker.reward_showing)
             session = self._session
-            # 自动倍率: the stake to play at, the one the game shows, and what may be tapped at that one
+            # 自动倍率：应使用的倍率、游戏显示的倍率，以及在该倍率下可以点击什么
             want, why = self._stake_wanted(run, frame.t, config)
             if want != run.stake_want or not run.hud.seen:
-                # Only time with the controls in sight counts: behind a reward nobody knows who is at the
-                # table, and that the low stake was "wanted" all the while is no reason to set it
+                # 只有看得到控件的时间才计入：奖励遮住时没人知道桌上有谁，
+                # 而低倍率一直是「想要的」并不能成为设置它的理由
                 run.stake_want_since = frame.t
             have = run.hud.stake_at(frame.t) if run.hud_fits else None
             run.stake_want, run.stake_why = want, why
             run.stake_may = None if want is None else tappable(have, want, config.stake_low)
             due = self._due_flow(run, frame, found) if session is not None and job is None else None
             if due is not None:
-                if not run.tap_busy and run.stake_job is None:  # else what is under way first, and no other tap
+                if not run.tap_busy and run.stake_job is None:  # 否则先处理正在进行的，不做其他点击
                     order = run.flow = _FlowJob(due, "auto", _now())
                     logger.info("flow %r is due", due.name)
             elif (session is not None and job is None and run.stake_job is None and run.holes_match
@@ -732,7 +732,7 @@ class WhackEngine:
                     targets = run.tracker.targets()
                     if run.stake_may == NOTHING:
                         targets = []
-                    elif run.stake_may == BOSSES:  # a boss stands in a boss place: the slots below 0
+                    elif run.stake_may == BOSSES:  # 大怪站在大怪位置上：小于 0 的槽位
                         targets = [target for target in targets if target.slot < 0]
                     target = self._scheduler.pick(targets, now, config)
                     if target is not None:
@@ -750,9 +750,9 @@ class WhackEngine:
             run.orders.put(order)
 
     def _look_for_unsure(self, run: _Run, frame: Frame, found: list[Detection], config: WhackConfig) -> None:
-        """低置信度截图: a frame of the session the model was unsure of something in goes to be kept. Only frames
-        of the board as the tracker sees it: not while the holes do not fit the screen, nor while a flow has
-        left the board."""
+        """低置信度截图：场次中模型对其中某些内容不确定的帧会被保留。只保留
+        跟踪器所看到的棋盘的帧：洞与屏幕不匹配时不保留，流程
+        离开了棋盘时也不保留。"""
         with self._lock:
             session, job = self._session, run.flow
             if (session is None or self._run is not run or not run.holes_match
@@ -800,10 +800,10 @@ class WhackEngine:
                 self._shutdown(run, error=f"点击失败：{error}")
                 return
 
-    # -- flows --------------------------------------------------------------------------------
+    # -- 流程 --------------------------------------------------------------------------------
 
     def _due_flow(self, run: _Run, frame: Frame, found: list[Detection]) -> Flow | None:
-        """The flow whose trigger has held long enough, if it fits this frame (else it rests a while)."""
+        """触发条件已持续足够久的流程，如果它适合这一帧（否则它会休息一会儿）。"""
         if not any(flow.automatic for flow in self.flows):
             return None
         sightings = [Sighting(run.names.get(d.class_id, str(d.class_id)), float(d.confidence),
@@ -838,13 +838,13 @@ class WhackEngine:
             f": {error}" if error else "")
 
     def _flow_over(self, run: _Run, job: _FlowJob, status: str, error: str | None) -> None:
-        """With the lock held. Every trigger starts over (the screen is another one), the flow rests."""
+        """持锁。每个触发条件都重新开始（屏幕已是另一个了），流程休息。"""
         t = time.perf_counter()
         if run.flow is job:
             run.flow = None
         if job.t_start is not None:
-            # It did things on the screen. On another board somebody else may sit at the table; on this one
-            # a tap of it may have landed on the stake's controls
+            # 它在屏幕上做了事。在另一个棋盘上桌上可能坐着别人；在这个棋盘上
+            # 它的一次点击可能落在了倍率控件上
             if job.flow.leaves_board:
                 run.hud.reset()
             else:
@@ -855,8 +855,8 @@ class WhackEngine:
                        t - job.t_start if job.t_start is not None else 0.0, job.steps_done)
 
     def _play(self, run: _Run, job: _FlowJob) -> bool:
-        """A flow's steps one after the other, in the tap thread. False: the device failed (the connection
-        is shut down)."""
+        """在点击线程中依次执行流程的步骤。False：设备失败（连接
+        被关闭）。"""
         flow = job.flow
         with self._lock:
             latest = self._latest if self._run is run else None
@@ -875,7 +875,7 @@ class WhackEngine:
                 return True
             t = time.perf_counter()
             job.t_start = t
-            if flow.leaves_board:  # the animals on the board are not seen again
+            if flow.leaves_board:  # 棋盘上的动物不会再被看到
                 for settled in run.tracker.leave(t):
                     self._record(settled)
             else:
@@ -906,7 +906,7 @@ class WhackEngine:
         return True
 
     def _screen(self, run: _Run) -> tuple[int, int]:
-        """The size of the newest frame: touches are sent for it (the device drops those for another size)."""
+        """最新一帧的尺寸：触摸按它发送（设备会丢弃为其他尺寸生成的触摸）。"""
         with self._lock:
             latest = self._latest if self._run is run else None
         if latest is None:
@@ -924,7 +924,7 @@ class WhackEngine:
             self._touch(run, step, job.cancel)
 
     def _touch(self, run: _Run, step: FlowStep, abort: threading.Event) -> None:
-        """A tap or a swipe of a flow, or done by hand."""
+        """流程的一次点击或滑动，或手动完成的。"""
         width, height = self._screen(run)
         if step.kind == "tap":
             press = step.ms / 1000 if step.ms > 0 else self.config.press_ms / 1000
@@ -940,7 +940,7 @@ class WhackEngine:
                 self._taps_shown.append((x, y, timing.t_down))
 
     def _wait_for(self, run: _Run, job: _FlowJob, step: FlowStep, index: int) -> None:
-        """Until one of the step's classes shows (gone: none does) for SURE_S, at most step.ms."""
+        """直到步骤的某个类别出现（gone：一个都不出现）并持续 SURE_S，最多 step.ms。"""
         deadline = time.perf_counter() + step.ms / 1000
         since: float | None = None
         seq = -1
@@ -970,7 +970,7 @@ class WhackEngine:
             job.cancel.wait(_WAIT_POLL_S)
 
     def run_flow(self, flow_id: str) -> None:
-        """A flow now, by hand; it starts after the tap under way."""
+        """现在手动执行一个流程；它在正在进行的点击之后开始。"""
         with self._lock:
             run = self._run
             if run is None or self._state is not WhackState.CONNECTED:
@@ -989,18 +989,18 @@ class WhackEngine:
             if not flow.aspect_matches(latest.frame.width, latest.frame.height):
                 raise errors.whack_flow_misfit(self._misfit(flow, latest.frame.width, latest.frame.height))
             job = run.flow = _FlowJob(flow, "manual", _now())
-            run.orders.put_nowait(job)  # room for it: at most one tap waits
+            run.orders.put_nowait(job)  # 给它留位置：最多只有一个点击在等待
         logger.info("flow %r ordered by hand", flow.name)
 
     def cancel_flow(self) -> None:
-        """Stop the flow that runs (a press under way is cut short); nothing when none does."""
+        """停止正在运行的流程（正在进行的按下会被提前截断）；没有流程在运行时什么都不做。"""
         with self._lock:
             run = self._run
             if run is not None and run.flow is not None:
                 self._cancel_job(run.flow, "手动停止")
 
     def set_flows(self, flows: Sequence[Flow]) -> None:
-        """A flow running goes on as it was."""
+        """正在运行的流程照原样继续。"""
         with self._lock:
             self.flows = list(flows)
             try:
@@ -1009,8 +1009,8 @@ class WhackEngine:
                 raise errors.storage_error(exc) from exc
 
     def operate(self, step: FlowStep) -> None:
-        """One tap, swipe or back key now, by hand: to record a flow on the page. Not while tapping or while a
-        flow runs, it would get in their way."""
+        """现在手动执行一次点击、滑动或返回键：用于在页面上录制流程。不在点击期间或
+        流程运行期间执行，那会妨碍它们。"""
         if step.kind not in ("tap", "swipe", "back"):
             raise errors.validation_error("只能手动点击、滑动或按返回键")
         with self._lock:
@@ -1025,7 +1025,7 @@ class WhackEngine:
                 raise errors.whack_busy("正在切换倍率，请等它结束")
             if self._latest is None:
                 raise errors.whack_not_connected("还没有收到设备画面，请稍候再试")
-            run.hud.forget()  # the tap may land on the stake's controls: it is read again
+            run.hud.forget()  # 点击可能落在倍率控件上：要重新读取
         try:
             if step.kind == "back":
                 run.controller.back()
@@ -1038,7 +1038,7 @@ class WhackEngine:
             raise errors.whack_not_connected(f"手动操作失败：{exc.detail}") from exc
         finally:
             with self._lock:
-                run.hud.forget()  # … and what was read while the finger was down does not count
+                run.hud.forget()  # …… 手指按下期间读到的内容不算
 
     # -- 自动倍率 (app.services.whack.hud) ------------------------------------------------------
 
@@ -1047,8 +1047,8 @@ class WhackEngine:
                 f"现在的画面是 {width}×{height}，比例不同，读不了倍率")
 
     def _stake_wanted(self, run: _Run, t: float, config: WhackConfig) -> tuple[int | None, str]:
-        """With the lock held: the stake 自动倍率 plays at now, and why. None: it leaves the stake alone, and
-        what is tapped does not depend on it."""
+        """在持有锁的情况下：自动倍率 现在使用的倍率，以及原因。None：它不改动倍率，
+        点击什么也不取决于它。"""
         if not config.stake_auto:
             return None, OFF
         if self._session is None:
@@ -1060,25 +1060,25 @@ class WhackEngine:
 
     @staticmethod
     def _stake_due(run: _Run, t: float, now: float, want: int, have: int | None) -> bool:
-        """With the lock held: the stake is to be changed now. It is known and not the one to play at, that
-        one has been it for a moment (who is at the table is unsure for an instant after every reward), the
-        controls are in sight and alive, and the last change that failed is a while ago."""
+        """持锁：现在要更改倍率。倍率已知且不是应使用的那个，那个
+        已持续一会儿（每次奖励之后的一瞬间，桌上有谁是不确定的），
+        控件可见且有效，并且上一次失败的更改已经过去了一会儿。"""
         return (have is not None and have != want and t - run.stake_want_since >= _STAKE_STABLE_S
                 and run.hud.seen and not run.tracker.reward_showing and now >= run.stake_retry_at)
 
     def _restore_stake(self, run: _Run, low: int) -> None:
-        """With the lock held, tapping over: the game is put back to the low stake, unless it shows that one
-        (or less) or its controls cannot be read at all."""
+        """持锁，点击已结束：把游戏调回低倍率，除非它显示的就是那个
+        （或更低），或它的控件完全无法读取。"""
         if not run.hud_fits or (run.hud.stake is not None and run.hud.stake <= low):
             return
         job = run.stake_job = _StakeJob(low, "restore", self.config.stake_method, _now())
-        run.orders.put_nowait(job)  # room for it: at most a tap and a flow wait
+        run.orders.put_nowait(job)  # 给它留位置：最多一个点击和一个流程在等待
         logger.info("stake back to %s", low)
 
     def set_stake(self, stake: int, method: str | None = None) -> None:
-        """The game's stake set now, by hand: to see that its controls are where the layout says and that
-        taps on them work. Not while tapping, nor while a flow runs. How it went is in the status:
-        stake.changing while it runs, then the first entry of stake.log."""
+        """现在手动设置游戏的倍率：用于查看它的控件是否在布局所说的位置，以及
+        对它们的点击是否有效。不在点击期间，也不在流程运行期间。结果在状态中：
+        运行时为 stake.changing，之后是 stake.log 的第一条。"""
         if stake not in STAKES:
             raise errors.validation_error("倍率只能是 " + "、".join(f"{value:,}" for value in STAKES))
         with self._lock:
@@ -1103,8 +1103,8 @@ class WhackEngine:
         logger.info("stake %s ordered by hand", stake)
 
     def _set_stake(self, run: _Run, job: _StakeJob) -> bool:
-        """A change of the stake, in the tap thread: taps on the game's controls, each one checked against
-        what the frames show afterwards. False: the device failed (the connection is shut down)."""
+        """在点击线程中更改倍率：点击游戏的控件，每一次都对照之后帧
+        显示的内容检查。False：设备失败（连接被关闭）。"""
         with self._lock:
             if job.cancel.is_set():
                 self._stake_over(run, job, "cancelled", job.why)
@@ -1127,7 +1127,7 @@ class WhackEngine:
         return True
 
     def _change_stake(self, run: _Run, job: _StakeJob, t_start: float) -> None:
-        """Returns with the stake at job.target, or cancelled; raises _StakeFailed otherwise."""
+        """倍率达到 job.target 或被取消时返回；否则抛出 _StakeFailed。"""
         deadline = t_start + (_STAKE_RESTORE_S if job.origin == "restore" else _STAKE_CHANGE_S)
         hud = self.hud
         if job.method == "panel" and hud.panel:
@@ -1136,7 +1136,7 @@ class WhackEngine:
             with self._lock:
                 job.fell_back = True
             logger.warning("the stake's panel did not set %s: by the arrows", job.target)
-        # By the arrows: one stake a tap, towards the target from wherever the frames say we are
+        # 用箭头：一次点击一档，从帧显示的当前倍率朝目标方向
         have = self._await_stake(run, job, deadline)
         misses = 0
         while have is not None and have != job.target:
@@ -1153,10 +1153,10 @@ class WhackEngine:
             have = after
 
     def _stake_by_panel(self, run: _Run, job: _StakeJob, hud: Hud, deadline: float) -> bool:
-        """The stake set by the panel: a tap on the stake's box opens it, a tap on the button of the stake
-        wanted sets that one, and a second tap on the box closes the panel when it does not close by
-        itself. True: nothing left to do (the stake is the one wanted, or the change was cancelled); False:
-        the panel did not do it."""
+        """用面板设置倍率：点击倍率框打开面板，点击想要的倍率的按钮
+        设置那一档，如果面板不自行关闭，再点击一次倍率框关闭它。True：没有剩余的事
+        （倍率已是想要的，或更改被取消）；False：
+        面板没能完成。"""
         have = self._await_stake(run, job, deadline)
         if have is None or have == job.target:
             return True
@@ -1175,7 +1175,7 @@ class WhackEngine:
             if after is None:
                 return True
             if self._await_panel(run, job, False, _PANEL_MOVE_S) is None and not job.cancel.is_set():
-                self._tap_control(run, job, middle(hud.stake))  # still open
+                self._tap_control(run, job, middle(hud.stake))  # 仍然打开
                 self._await_panel(run, job, False, _PANEL_MOVE_S)
                 after = self._await_stake(run, job, deadline)
             return after is None or after == job.target
@@ -1184,8 +1184,8 @@ class WhackEngine:
                 run.panel_wanted, run.panel_open, run.panel_frames = False, None, 0
 
     def _await_stake(self, run: _Run, job: _StakeJob, deadline: float) -> int | None:
-        """Until the frames say what the stake is (the controls in sight), at most until deadline: then the
-        change has failed. None: cancelled."""
+        """直到帧说明倍率是多少（控件可见），最晚到 deadline：那时
+        更改已失败。None：已取消。"""
         while not job.cancel.is_set():
             with self._lock:
                 latest = self._latest if self._run is run else None
@@ -1201,8 +1201,8 @@ class WhackEngine:
         return None
 
     def _await_panel(self, run: _Run, job: _StakeJob, opened: bool | None, timeout_s: float) -> bool | None:
-        """Until a few frames in a row show the panel open, or closed (opened: until they show it that way),
-        at most timeout_s. What they show; None: nothing of the kind in time, or cancelled."""
+        """直到连续几帧显示面板打开或关闭（opened：直到它们显示成那样），
+        最多 timeout_s。它们显示的内容；None：及时没有这种情况，或已取消。"""
         deadline = time.perf_counter() + timeout_s
         while not job.cancel.is_set():
             with self._lock:
@@ -1215,8 +1215,8 @@ class WhackEngine:
         return None
 
     def _tap_control(self, run: _Run, job: _StakeJob, point: Point) -> None:
-        """One tap on a control of the stake. From before it is sent the stake is not known: only what the
-        frames show afterwards says what it is."""
+        """对倍率控件的一次点击。从发送之前起倍率就不再已知：只有之后帧
+        显示的内容才能说明它是多少。"""
         press = self.config.press_ms / 1000
         with self._lock:
             latest = self._latest if self._run is run else None
@@ -1231,7 +1231,7 @@ class WhackEngine:
             self._taps_shown.append((point[0], point[1], timing.t_down))
 
     def _stake_over(self, run: _Run, job: _StakeJob, status: str, error: str | None) -> None:
-        """With the lock held."""
+        """持锁。"""
         t = time.perf_counter()
         if run.stake_job is job:
             run.stake_job = None
@@ -1247,7 +1247,7 @@ class WhackEngine:
             if job.origin == "restore" and self._session is None:
                 self._notice = f"没能把倍率调回 {job.target:,}（{error}），请在游戏里手动调回"
         if not job.taps and job.origin != "manual" and status != "failed":
-            return  # nothing was done and nobody asked: not worth a line
+            return  # 什么都没做，也没人要求：不值得记一行
         self._stake_log.appendleft({
             "target": job.target, "origin": job.origin, "method": job.method, "fell_back": job.fell_back,
             "status": status, "error": error, "started_at": job.started_at, "elapsed_s": round(elapsed, 1),
@@ -1258,8 +1258,8 @@ class WhackEngine:
             status, job.taps, elapsed, f": {error}" if error else "")
 
     def _hud_overlay(self, run: _Run, t: float) -> tuple[list[tuple[Rect, str, bool]], str | None]:
-        """With the lock held, for the preview: what the game's controls were read as, (box, text, whether
-        it can be gone by) each, and what a change of stake under way is doing."""
+        """持锁，供预览用：游戏控件被读取成的内容，每个为（框、文字、是否
+        可信），以及正在进行的倍率更改在做什么。"""
         job = run.stake_job
         doing = None
         if job is not None:
@@ -1301,14 +1301,14 @@ class WhackEngine:
                                    reward_showing=latest.reward_showing, flow_text=flow_text, controls=controls,
                                    stake_text=stake_text)
                     self.preview.publish(encode_jpeg(image))
-                except Exception:  # noqa: BLE001 - a bad preview must not end the connection
+                except Exception:  # noqa: BLE001 - 一张坏的预览不能终止连接
                     logger.exception("whack preview failed")
             run.stop.wait(max(0.005, 1.0 / fps - (time.perf_counter() - started)))
 
     def _recorder(self, run: _Run) -> None:
-        """保留数据: on ticks 1 / clip_fps seconds apart, the frame the loop worked on last goes into the clip
-        buffer as JPEG; a frame already in it is not added again (the screen stood still, the loop stalled).
-        The raw frame, not the preview: it is to be annotated. Encoding here keeps it off the loop."""
+        """保留数据：每隔 1 / clip_fps 秒的一个时刻，把循环最后处理的那一帧以 JPEG 形式放入片段
+        缓冲区；已经在其中的帧不会再次加入（屏幕静止不动，循环停滞）。
+        用原始帧，而不是预览：它是用来标注的。在这里编码使它不占用循环。"""
         kept, due = -1, time.perf_counter()
         while not run.stop.is_set():
             config = self.config
@@ -1317,7 +1317,7 @@ class WhackEngine:
                 run.stop.wait(due - now)
                 continue
             tick = due
-            due = tick + period * (math.floor((now - tick) / period) + 1)  # ticks missed meanwhile stay missed
+            due = tick + period * (math.floor((now - tick) / period) + 1)  # 期间错过的节拍就保持错过
             with self._lock:
                 latest = self._latest if self._run is run else None
             if latest is None or latest.frame.seq == kept:
@@ -1326,13 +1326,13 @@ class WhackEngine:
             frame = latest.frame
             try:
                 jpeg = encode_frame(frame.image, self._jpeg_quality)
-            except Exception:  # noqa: BLE001 - a frame that cannot be kept must not end the connection
+            except Exception:  # noqa: BLE001 - 一帧无法保留不能终止连接
                 logger.exception("keeping a frame for 保留数据 failed")
                 continue
             self.clip.add(ClipFrame(t=tick, width=frame.width, height=frame.height, jpeg=jpeg),
                           keep_seconds=config.clip_seconds)
 
-    # -- holes and calibration -----------------------------------------------------------------
+    # -- 洞与校准 -----------------------------------------------------------------
 
     def _gather(self, run: _Run, frame: Frame, found: list[Detection], now: float) -> None:
         calibration = self._calibration
@@ -1402,8 +1402,8 @@ class WhackEngine:
             if run is not None:
                 run.tracker.configure(config)
                 if before.stake_auto and not config.stake_auto and self._session is not None:
-                    # 自动倍率 switched off while tapping: from now on everything is tapped at whatever the
-                    # game shows, so the low stake is put back first
+                    # 点击期间关闭了 自动倍率：从现在起，一切都按
+                    # 游戏显示的内容，因此先恢复低倍率
                     if run.stake_job is not None:
                         self._cancel_job(run.stake_job, "关掉了自动倍率")
                     self._restore_stake(run, before.stake_low)
@@ -1412,12 +1412,12 @@ class WhackEngine:
             except OSError as exc:
                 raise errors.storage_error(exc) from exc
 
-    # -- 数据管理: records out, back, and gone ---------------------------------------------------
+    # -- 数据管理：记录移出、移回和彻底删除 ---------------------------------------------------
 
     @contextmanager
     def _quiet(self, *, records: bool = True) -> Iterator[None]:
-        """Nothing else tidies the records meanwhile. With `records` they also hold still: no session is
-        under way, none starts until this is over, and what the loop handed over is written."""
+        """期间没有别的东西整理记录。带 `records` 时它们也保持不动：没有场次
+        在进行，在这结束之前也不会开始新的，循环交出的内容会被写入。"""
         with self._lock:
             if self._tidying is not None:
                 raise errors.whack_busy("正在整理记录，请等它做完")
@@ -1433,7 +1433,7 @@ class WhackEngine:
                 self._tidying = None
 
     def purge_records(self, picked: Selection) -> dict[str, Any]:
-        """Takes records out of the database, into the trash: the new entry of it."""
+        """把记录从数据库移出到回收站：回收站的新条目。"""
         with self._quiet():
             entry = self.cleanup.purge(picked)
             whole = set(entry["whole_session_ids"])
@@ -1443,13 +1443,13 @@ class WhackEngine:
                     self._ended = None
                 shown = [item["id"] for item in self._recent if item["id"] is not None]
             known = self.store.known(shown)
-            with self._lock:  # the page no longer lists outcomes it could not open
+            with self._lock:  # 页面不再列出它无法打开的结果
                 self._recent = deque((item for item in self._recent if item["id"] is None or item["id"] in known),
                                      maxlen=self._recent.maxlen)
         return entry
 
     def restore_records(self, name: str) -> dict[str, Any]:
-        """Brings an entry of the trash back into the database: the entry as it was."""
+        """把回收站的一个条目放回数据库：条目原来的样子。"""
         with self._quiet():
             entry, (session_id, mole_id) = self.cleanup.restore(name)
             self.store.raise_ids(session_id, mole_id)
@@ -1457,13 +1457,13 @@ class WhackEngine:
         return entry
 
     def discard_records(self, name: str | None = None) -> int:
-        """Throws an entry of the trash (None: all of it) away for good; how many went. Also during a
-        session: the records in the database are not touched."""
+        """彻底丢弃回收站的一个条目（None：全部）；丢弃了多少个。场次进行中也可以：
+        数据库中的记录不会被改动。"""
         with self._quiet(records=False):
             return self.cleanup.discard(name)
 
     def records_overview(self) -> dict[str, Any]:
-        """The records and the trash for the page, and whether they can be changed now."""
+        """给页面的记录和回收站，以及它们现在能否被更改。"""
         overview = self.cleanup.overview()
         with self._lock:
             running = self._session.id if self._session is not None else None
@@ -1473,7 +1473,7 @@ class WhackEngine:
         overview["busy"] = "tapping" if running is not None else "tidying" if tidying else None
         return overview
 
-    # -- what the page reads ------------------------------------------------------------------
+    # -- 页面读取的内容 ------------------------------------------------------------------
 
     @property
     def connected(self) -> bool:
@@ -1486,7 +1486,7 @@ class WhackEngine:
             return (latest.frame.width, latest.frame.height) if latest else None
 
     def class_names(self) -> dict[int, str]:
-        """The model's classes: the connected one's, else the default model's (read once)."""
+        """模型的类别：已连接模型的，否则是默认模型的（只读取一次）。"""
         with self._lock:
             if self._run is not None:
                 return dict(self._run.names)
@@ -1574,7 +1574,7 @@ class WhackEngine:
                     "holes": calibration.holes, "error": calibration.error,
                 } if calibration is not None else None),
                 "clip": {
-                    # Every frame stands for one tick: 100 frames of 0.1 s are 10 s, not 9.9
+                    # 每一帧代表一个节拍：100 帧每帧 0.1 s 是 10 s，不是 9.9
                     "frames": clip.frames, "seconds": round(clip.span + 1 / config.clip_fps, 1) if clip.frames else 0.0,
                     "bytes": clip.bytes, "keep_seconds": config.clip_seconds, "fps": config.clip_fps,
                 },
@@ -1586,7 +1586,7 @@ class WhackEngine:
             }
 
     def _stake_json(self, run: _Run | None, latest: _Latest | None, now: float, config: WhackConfig) -> dict[str, Any]:
-        """倍率 as the game shows it and as 自动倍率 wants it (under the lock)."""
+        """游戏显示的 倍率 和 自动倍率 想要的倍率（在锁下）。"""
         out: dict[str, Any] = {
             "ready": self._digits is not None and not (run is not None and run.hud_broken),
             "auto": config.stake_auto, "stakes": list(STAKES), "panel": bool(self.hud.panel),
@@ -1616,7 +1616,7 @@ class WhackEngine:
         return out
 
     def _lowconf_json(self, config: WhackConfig) -> dict[str, Any]:
-        """What became of the 低置信度截图 of the latest session that kept any (under the lock)."""
+        """保留了任何低置信度截图的最近一个场次，其 低置信度截图 的结果（在锁下）。"""
         kept = self.hard.status()
         picker = self.unsure
         return {**kept, "full": kept["session_id"] is not None and picker.session_id == kept["session_id"]

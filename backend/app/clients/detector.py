@@ -1,12 +1,12 @@
-"""Finding objects with a YOLO26 model in ONNX format, run by ONNX Runtime.
+"""用 ONNX 格式的 YOLO26 模型查找目标，由 ONNX Runtime 运行。
 
-The file is what `yolo export model=best.pt format=onnx` writes; class names, task and input size
-are in its metadata. What the model answers depends on the `nms` option of the export:
+文件是 `yolo export model=best.pt format=onnx` 写出的那种；类别名、任务和输入尺寸
+在它的元数据里。模型的输出取决于导出时的 `nms` 选项：
 
-    (1, 4 + classes, N)  cx cy w h, then a score per class; one object has many boxes (the default)
-    (1, N, 6)            x1 y1 x2 y2 score class (nms=False: YOLO26's NMS-free head; nms=True: NMS built in)
+    (1, 4 + classes, N)  cx cy w h，然后每个类别一个分数；一个目标有很多框（默认）
+    (1, N, 6)            x1 y1 x2 y2 score class（nms=False：YOLO26 的免 NMS 头；nms=True：内置 NMS）
 
-Both count in pixels of the model's input, onto which the image is fitted with grey borders.
+两者都以模型输入的像素计，图像会被适配到输入中并加上灰色边框。
 """
 
 from __future__ import annotations
@@ -27,19 +27,19 @@ logger = logging.getLogger("detector")
 
 EXPORT_COMMAND = "yolo export model=best.pt format=onnx"
 
-# Two boxes of one class that overlap more than this are the same object (IoU)
+# 同一类别的两个框重叠超过这个值时视为同一目标（IoU）
 _SAME_OBJECT = 0.5
 _MAX_DETECTIONS = 300
-# The page does not let people draw smaller boxes either
+# 页面也不允许人画出更小的框
 _MIN_SIDE_PIXELS = 3
-_BORDER_GREY = 114  # what YOLO models see around images while training
+_BORDER_GREY = 114  # YOLO 模型训练时在图像周围看到的颜色
 _DEFAULT_SIZE = (640, 640)
 _INPUT_TYPES = {"tensor(float)": np.float32, "tensor(float16)": np.float16}
 
 
 @dataclass(frozen=True, slots=True)
 class Detection:
-    """Corners as fractions of the image size."""
+    """以图像尺寸的比例表示的角点。"""
 
     class_id: int
     confidence: float
@@ -51,7 +51,7 @@ class Detection:
 
 @dataclass(frozen=True, slots=True)
 class Placement:
-    """Where the image lies inside the model's input, in pixels of the input."""
+    """图像在模型输入中的位置，以输入的像素计。"""
 
     left: int
     top: int
@@ -60,7 +60,7 @@ class Placement:
 
 
 def fit_image(image: np.ndarray, size: tuple[int, int]) -> tuple[np.ndarray, Placement]:
-    """Scale the image as large as fits into (height, width), centred, the rest grey."""
+    """把图像放大到刚好放进 (height, width)，居中，其余部分填灰色。"""
     height, width = size
     scale = min(width / image.shape[1], height / image.shape[0])
     inner_width = max(1, round(image.shape[1] * scale))
@@ -74,7 +74,7 @@ def fit_image(image: np.ndarray, size: tuple[int, int]) -> tuple[np.ndarray, Pla
 
 
 def read_output(output: np.ndarray, class_count: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(corners, score, class) of every box in the model's answer for one image."""
+    """模型对一张图像的输出中每个框的 (corners, score, class)。"""
     if output.ndim == 2 and output.shape[1] == 6:
         return output[:, :4], output[:, 4], output[:, 5].astype(int)
     if output.ndim == 2 and output.shape[0] == 4 + class_count:
@@ -88,7 +88,7 @@ def select_boxes(
     corners: np.ndarray, scores: np.ndarray, found: np.ndarray, *,
     at: Placement, image_size: tuple[int, int], confidence: float, classes: Mapping[int, int],
 ) -> list[Detection]:
-    """The boxes worth showing, best first. image_size: (width, height) of the original image."""
+    """值得显示的框，最好的在前。image_size：原图的 (width, height)。"""
     sure = scores >= confidence
     corners, scores = corners[sure].astype(float), scores[sure].astype(float)
     class_ids = np.array([classes.get(int(class_id), -1) for class_id in found[sure]], dtype=int)
@@ -97,8 +97,8 @@ def select_boxes(
     large = ((corners[:, 2:] - corners[:, :2]) * image_size >= _MIN_SIDE_PIXELS).all(axis=1)
     keep = large & (class_ids >= 0)
     corners, scores, class_ids = corners[keep], scores[keep], class_ids[keep]
-    # Also for models that need no NMS: classes may have been merged (car and truck both as 车),
-    # and then one object has a box from each
+    # 对不需要 NMS 的模型也一样：类别可能已被合并（car 和 truck 都算作 车），
+    # 于是同一个目标会从两边各得到一个框
     rectangles = np.hstack((corners[:, :2], corners[:, 2:] - corners[:, :2]))
     best = cv2.dnn.NMSBoxesBatched(rectangles, scores, class_ids, 0.0, _SAME_OBJECT)
     return [
@@ -108,7 +108,7 @@ def select_boxes(
 
 
 def _runtime() -> Any:
-    """Imported on first use: the rest of the service works without it."""
+    """首次使用时才导入：服务的其余部分没有它也能工作。"""
     try:
         import onnxruntime
     except ImportError as exc:
@@ -125,7 +125,7 @@ def _open(path: Path, providers: list[Any], *, optimize: bool) -> Any:
         options.graph_optimization_level = runtime.GraphOptimizationLevel.ORT_DISABLE_ALL
     try:
         return runtime.InferenceSession(str(path), options, providers=providers)
-    except Exception as exc:  # onnxruntime has a type of its own for every reason
+    except Exception as exc:  # onnxruntime 对每种原因都有自己的类型
         logger.warning("cannot load %s", path, exc_info=exc)
         raise errors.model_invalid(f"无法加载模型 {path.name}：文件损坏，或不是 ONNX 模型") from exc
 
@@ -143,17 +143,17 @@ def _class_names(session: Any) -> dict[int, str]:
 
 
 def read_class_names(path: Path) -> list[str]:
-    """The classes a model knows. Opened on the CPU and unoptimized: this only reads the metadata."""
+    """模型认识的类别。在 CPU 上打开且不做优化：这里只读取元数据。"""
     return list(_class_names(_open(path, ["CPUExecutionProvider"], optimize=False)).values())
 
 
 class OnnxDetector:
-    """One loaded model; not for use by several threads at once. Freed with the object, GPU memory included."""
+    """一个已加载的模型；不能被多个线程同时使用。随对象一起释放，包括 GPU 显存。"""
 
     def __init__(self, path: Path, *, use_gpu: bool, device_id: int) -> None:
         providers: list[Any] = ["CPUExecutionProvider"]
         if use_gpu and "CUDAExecutionProvider" in _runtime().get_available_providers():
-            # When CUDA does not start, onnxruntime goes on with the next one by itself
+            # CUDA 启动失败时，onnxruntime 会自行继续尝试下一个
             providers.insert(0, ("CUDAExecutionProvider", {"device_id": device_id}))
         self._session = _open(path, providers, optimize=True)
         self.names = _class_names(self._session)
@@ -162,11 +162,11 @@ class OnnxDetector:
         logger.info("loaded %s on %s, %d classes, input %dx%d", path, self.device, len(self.names), *self._size[::-1])
 
     def _read_input(self) -> tuple[str, type, tuple[int, int]]:
-        """Name, number type and (height, width) of the model's input."""
+        """模型输入的名称、数值类型和 (height, width)。"""
         inputs = self._session.get_inputs()
         if len(inputs) != 1 or len(inputs[0].shape) != 4 or inputs[0].type not in _INPUT_TYPES:
             raise errors.model_invalid(f"这个模型的输入不是一张图片，请用 ultralytics 重新导出：{EXPORT_COMMAND}")
-        batch, channels, *size = inputs[0].shape  # a dynamic dimension is a name or None instead of a number
+        batch, channels, *size = inputs[0].shape  # 动态维度是一个名字或 None，而不是数字
         if (isinstance(batch, int) and batch != 1) or (isinstance(channels, int) and channels != 3):
             raise errors.model_invalid("这个模型一次要多张图片，或输入不是彩色图；请用 batch=1 重新导出")
         if not all(isinstance(side, int) and side > 0 for side in size):
@@ -174,7 +174,7 @@ class OnnxDetector:
         return inputs[0].name, _INPUT_TYPES[inputs[0].type], (size[0], size[1])
 
     def _trained_size(self) -> tuple[int, int]:
-        """(height, width) the file names for a model that takes any size."""
+        """对可接受任意尺寸的模型，文件中给出的 (height, width)。"""
         try:
             height, width = ast.literal_eval(self._session.get_modelmeta().custom_metadata_map["imgsz"])
             return int(height), int(width)
@@ -182,7 +182,7 @@ class OnnxDetector:
             return _DEFAULT_SIZE
 
     def detect(self, image: np.ndarray, confidence: float, classes: Mapping[int, int]) -> list[Detection]:
-        """The objects in a BGR image. classes: the model's classes to look for -> the id each gets."""
+        """一张 BGR 图像中的目标。classes：要查找的模型类别 -> 各自得到的 id。"""
         canvas, at = fit_image(image, self._size)
         tensor = cv2.dnn.blobFromImage(canvas, 1 / 255, swapRB=True).astype(self._type)
         try:
@@ -191,7 +191,7 @@ class OnnxDetector:
             logger.exception("the model failed on %s", self.device)
             hint = "，可能是显存不够：关掉其他占用显卡的程序，或在 config.yaml 里把 use_gpu 改成 false" if self.device == "GPU" else ""
             raise errors.model_invalid(f"模型运行失败{hint}") from exc
-        # A half-precision model answers in steps of half a pixel: no more rounding on top of that
+        # 半精度模型的输出以半个像素为步长：不要在此之上再做取整
         return select_boxes(
             *read_output(output.astype(np.float32, copy=False), len(self.names)),
             at=at, image_size=(image.shape[1], image.shape[0]), confidence=confidence, classes=classes,

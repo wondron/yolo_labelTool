@@ -1,87 +1,86 @@
-"""Per-hole and per-boss-place state machines: what is where, when it came and went, and how it ended.
+"""按洞和按大怪位置的状态机：什么在哪里、何时出现和消失，以及如何结束。
 
-Pure logic, no threads and no I/O: frames with their detections go in, settled animals come out. The
-engine calls it from its loop thread only. Times are time.perf_counter() seconds.
+纯逻辑，没有线程也没有 I/O：带有检测结果的帧进入，已判定的动物出来。
+引擎只从它的循环线程调用它。时间是 time.perf_counter() 的秒。
 
-A small mole (小怪) stands in one hole: slots 0, 1, 2 … are the holes in reading order (1, 2, 3 … on the
-page). A boss (大怪) covers three holes and stands in one of a few places, the boss regions of the holes
-(on the 3-4-3 board holes 1·4·5, 2·5·6 and 3·6·7): slots -2, -3, -4 … in that order. Places sharing a
-hole never hold two bosses at once, so a boss seen there goes to the place already taken; while a boss
-stands somewhere, small moles seen in its holes are not followed. Holes without boss regions send every
-boss to the one boss slot -1. Every slot runs
+小怪站在一个洞里：slot 0, 1, 2 … 是按阅读顺序排列的洞（页面上是 1, 2, 3 …）。
+大怪覆盖三个洞，站在几个位置之一，即洞的大怪区域
+（3-4-3 棋盘上是洞 1·4·5、2·5·6 和 3·6·7）：按该顺序为 slot -2, -3, -4 …。共享一个
+洞的位置绝不会同时有两只大怪，因此在那里看到的大怪归到已被占用的位置；大怪
+站在某处时，在它的洞里看到的小怪不被跟踪。没有大怪区域的洞把每只
+大怪都送到唯一的大怪 slot -1。每个 slot 运行
 
-    EMPTY ──(seen in appear_frames frames over appear_ms)──▶ CONFIRMED ──(first tap)──▶ HITTING
+    EMPTY ──(在 appear_ms 内的 appear_frames 帧中被看到)──▶ CONFIRMED ──(第一次点击)──▶ HITTING
       ▲                                                          │                         │
-      │                                        (not seen in vanish_frames frames over vanish_ms)
+      │                                        (在 vanish_ms 内的 vanish_frames 帧中未被看到)
       │                                                          ▼                         ▼
-    COOLDOWN ◀──────────────(nothing new for cooldown_ms)─────── ENDED (waiting for the outcome)
+    COOLDOWN ◀──────────────(cooldown_ms 内没有新情况)─────── ENDED (等待结果)
 
-and a boss knocked down is BEATEN: never tapped again, waiting for its reward, also while it shows again
-for a moment. An animal that vanished waits in the pending list for its outcome, while its slot may already
-show the next one; a boss of the same type seen in its place before then is that boss back.
+被打倒的大怪处于 BEATEN：不再被点击，等待它的奖励，即使它再次短暂
+出现也一样。消失的动物在待定列表中等待它的结果，而它的 slot 可能已经
+显示下一只；在那之前在它的位置看到的同类型大怪，就是那只大怪回来了。
 
-A boss is knocked down when it is gone with its 「X打掉」 where it stood: seen there (or floating away from
-there) no longer than _FALL_WAIT_S before the boss was seen last, or first seen there soon after. A 「X打掉」
-on a boss that goes on standing knocks nothing down: the model reads a boss coming up, or one standing, as
-its 「X打掉」 now and then (on the recorded games at least 30 of 475 bosses were given up so, 9 of them in
-their first half second). Such a boss is only left alone for a moment (it may be going down: no taps while
-the sign stays, _FALL_WAIT_S at most). One taken for knocked down that stands in its place again for
-_STOOD_UP_S was not, or another of its type came up there at once: it is tapped again, and not counted
-(stood_up). And a 「X打掉」 that first shows when the boss has been up its whole lifetime is the boss going
-back: it timed out.
+大怪消失时它的「X打掉」在它所站的位置，就算被打倒：在那里（或从那里飘走）
+被看到的时间不早于大怪最后被看到之前 _FALL_WAIT_S，或在那之后不久首次在那里被看到。在
+继续站着的大怪身上的「X打掉」不会打倒任何东西：模型时不时会把正在出现或站着的大怪
+读成它的「X打掉」（在录制的游戏中，475 只大怪里至少有 30 只因此被放弃，其中 9 只在
+它们的前半秒内）。这样的大怪只是暂时不被理会（它可能正在倒下：迹象还在时不点击，
+最多 _FALL_WAIT_S）。被当作已打倒、却又在它的位置上站了
+_STOOD_UP_S 的大怪并没有被打倒，或者它那个类型的另一只立即出现在那里：它会被再次点击，并且不计入
+（stood_up）。而在大怪已经在场上待满它的整个存活时长时才首次出现的「X打掉」，是大怪
+回去了：它超时了。
 
-The model may also read a standing boss twice in one frame, as X and as its 「X打掉」 on nearly the same box.
-That is X standing: the 「X打掉」 is dropped before anything looks at the frame (dedupe), whichever of the two
-the model was surer of.
+模型也可能在一帧中把站着的大怪读到两次，一次是 X，一次是几乎在同一个框上的它的「X打掉」。
+那是站着的 X：在任何东西查看这一帧之前，「X打掉」就被丢弃（dedupe），无论模型对两者中的
+哪一个更确定。
 
-Every animal of a type stays up the same time (its lifetime, class_life_ms) unless it is knocked out.
+同一类型的每只动物在场上停留的时间相同（它的存活时长，class_life_ms），除非它被打掉。
 
-Outcomes (killed by us and stolen are both killed, told apart by effect_role: kill_self / kill_other):
+结果（我们打掉的和被抢的都是 killed，由 effect_role 区分：kill_self / kill_other）：
 
-    small mole  killed    its kill effect first seen inside its last box, between effect_lead before it
-                          was last seen and effect_wait after it vanished: 「小怪打掉」 ours, 「小怪被抢」
-                          somebody else's
-                escaped   timed out: gone, or another animal in the hole, when its lifetime was up (no
-                          earlier than life_tolerance before), and no kill effect by then. Of a type
-                          without a lifetime: gone without a kill effect
-    boss        killed    its reward (「X奖励」) came: ours. The reward shows big in the middle of the screen
-                          wherever the boss stood, so it goes by type to the boss waiting for it: the one
-                          knocked down, else the one that may be going down, else the only one of the type
-                stolen    knocked down, then no reward within reward_wait of the last sign of it (itself,
-                          or its 「X打掉」 floating away), or another animal came up in its place first. A
-                          boss with a stolen class of its own (「白熊被抢」) is stolen by that class only
-                escaped   timed out: gone without being knocked down when its lifetime was up, then
-                          another animal in its place, or reward_wait went by
+    小怪    killed    它的击杀特效首次出现在它最后一个框内，时间在它最后被看到之前的
+                      effect_lead 到它消失之后的 effect_wait 之间：「小怪打掉」是我们的，「小怪被抢」
+                      是别人的
+            escaped   超时：它的存活时长到了时（不早于那之前 life_tolerance）消失，或洞里出现了
+                      另一只动物，并且到那时没有击杀特效。对于没有存活时长的
+                      类型：没有击杀特效就消失
+    大怪    killed    它的奖励（「X奖励」）来了：我们的。无论大怪站在哪里，奖励都大大地显示在
+                      屏幕中央，因此它按类型归给等待它的大怪：被打倒的那只，
+                      否则可能正在倒下的那只，否则该类型唯一的那只
+            stolen    被打倒后，在关于它的最后一个迹象（它自己，或它飘走的「X打掉」）之后的
+                      reward_wait 内没有奖励，或者另一只动物先出现在它的位置上。有自己的
+                      被抢类别的大怪（「白熊被抢」）只凭那个类别算被抢
+            escaped   超时：它的存活时长到了时没有被打倒就消失，然后它的位置上出现了
+                      另一只动物，或者 reward_wait 过去了
 
-Covers. While a reward is on the screen (a boss's 「X奖励」, or a bonus such as 「钥匙奖励」) the screen takes
-no taps, and what it covers cannot be told from what is gone: nothing is tapped, and animals not seen
-meanwhile are not taken for gone. Once the screen shows again, one still there is the same animal (unless
-its lifetime is up since: then it is another one of its type), and one gone went somewhere in between: its
-lifetime says whether it timed out. One first seen just after came up somewhere under the cover, so it may
-be older than it looks: its lifetime is reckoned from the start of the cover (its floor). A scene change
-(several holes emptied at once) is a cover found afterwards: its animals may come back for as long as they
-could still be up, and what is first seen when the board shows again is reckoned from the change.
+遮挡。屏幕上有奖励（大怪的「X奖励」，或像「钥匙奖励」这样的额外奖励）时，屏幕不接受
+点击，被它遮住的东西与已经消失的东西无法区分：什么都不点，期间没有被看到的
+动物也不算消失。屏幕重新显示后，仍在那里的是同一只动物（除非
+此后它的存活时长已到：那时它是它那个类型的另一只），消失的那只是在中间某个时候离开的：它的
+存活时长说明它是否超时。紧接着首次被看到的那只是在遮挡下的某处出现的，因此它可能
+比看起来更老：它的存活时长从遮挡开始时算起（它的 floor）。场景切换
+（几个洞同时变空）是事后发现的遮挡：它的动物在它们还可能在场的时间内
+可能回来，棋盘重新显示时首次看到的内容从切换时算起。
 
-Flows (app.services.whack.flows). One that does something else on the screen covers the board while it runs
-(hold, release), as a reward does. One that leaves the board (switching rooms) settles what is on it and what
-waits for its outcome (leave): what the next board shows when it is first seen has been up since nobody knows
-when (started_midway).
+流程（app.services.whack.flows）。在屏幕上做别的事的流程在运行期间遮住棋盘
+（hold, release），就像奖励一样。离开棋盘的流程（切换房间）会判定其上的东西和
+等待结果的东西（leave）：下一个棋盘首次被看到时显示的内容，从不知何时起就已在场上
+（started_midway）。
 
-Uncertain, with a reason: frames missing (frame_gap), several holes emptied at once and not back
-(scene_change), evidence between two animals (contested_effect), no clear type (type_unclear), killed
-without a tap of ours (no_clicks), a tap that failed (tap_failed), a tap of ours that fell on a reward and
-was followed by more (tap_blocked), killed only after the tap limit was reached and the taps stopped, so how
-many it takes is not known (max_clicks; one that timed out at the limit simply timed out), there before the
-session began (started_midway; also on a board a flow came to), still there when it ended (stopped; also one
-that had gone before the end and is back after it), gone before its lifetime was up without a kill effect
-(vanished_early), gone so while the screen was covered, where its kill effect may have been hidden too, or of
-a type without a lifetime (hidden), a boss knocked down that got neither its reward nor its own stolen class
-(boss_unresolved), a boss taken for knocked down that stood in its place again (stood_up), on the board or
-waiting for its outcome when a flow left it (left). Older records also have reward_block: still there when a
-reward showed.
+不确定，附带原因：帧缺失（frame_gap）、几个洞同时变空且没有回来
+（scene_change）、证据介于两只动物之间（contested_effect）、没有明确的类型（type_unclear）、没有我们的点击
+就被打掉（no_clicks）、点击失败（tap_failed）、我们的一次点击落在奖励上并且之后还有更多点击
+（tap_blocked）、只在达到点击上限且点击停止之后才被打掉，因此不知道
+需要多少次点击（max_clicks；在上限处超时的那只就是超时）、在场次开始之前就在那里
+（started_midway；流程来到的棋盘上也一样）、场次结束时仍在那里（stopped；之前已经消失、
+结束后又回来的也一样）、在存活时长到之前没有击杀特效就消失
+（vanished_early）、在屏幕被遮住时这样消失，它的击杀特效可能也被遮住了，或者属于没有
+存活时长的类型（hidden）、被打倒的大怪既没有得到它的奖励也没有得到它自己的被抢类别
+（boss_unresolved）、被当作已打倒却又在它的位置上站着的大怪（stood_up）、流程离开时在棋盘上或
+等待结果的（left）。较旧的记录还有 reward_block：奖励显示时仍在那里。
 
-Its type is the class seen in most of its frames. An animal replaced by another one without a gap (the
-hole changed animals) ends once the other one is steady: switch_frames frames over switch_ms.
+它的类型是在它的大多数帧中看到的类别。一只动物被另一只无间隔地替换（洞里
+换了动物）时，另一只稳定之后它就结束：switch_ms 内 switch_frames 帧。
 """
 
 from __future__ import annotations
@@ -96,10 +95,10 @@ from app.clients.detector import Detection
 from app.core.enums import ClassRole, HoleState, MoleOutcome
 from app.services.whack.config import BOSS_SUFFIXES, Holes, WhackConfig
 
-BOSS_SLOT = -1  # every boss, when the holes have no boss regions
-Box = tuple[float, float, float, float]  # x1, y1, x2, y2 as fractions of the frame
+BOSS_SLOT = -1  # 洞没有大怪区域时，每只大怪
+Box = tuple[float, float, float, float]  # x1, y1, x2, y2，以帧的比例表示
 
-# Why an animal is uncertain (mole_events.reason)
+# 动物为何不确定（mole_events.reason）
 FRAME_GAP = "frame_gap"
 SCENE_CHANGE = "scene_change"
 CONTESTED_EFFECT = "contested_effect"
@@ -112,46 +111,46 @@ STARTED_MIDWAY = "started_midway"
 STOPPED = "stopped"
 VANISHED_EARLY = "vanished_early"
 HIDDEN = "hidden"
-REWARD_BLOCK = "reward_block"  # older records only: still there when a reward showed
+REWARD_BLOCK = "reward_block"  # 仅旧记录：奖励出现时仍在
 BOSS_UNRESOLVED = "boss_unresolved"
-STOOD_UP = "stood_up"  # a boss taken for knocked down that stood in its place again
-LEFT = "left"  # a flow left the board (switched rooms) while it was there or waiting for its outcome
+STOOD_UP = "stood_up"  # 被认为已打倒、却又在原位站着的大怪
+LEFT = "left"  # 它在场或等待结果期间，流程离开了棋盘（切换了房间）
 REASONS = (FRAME_GAP, SCENE_CHANGE, CONTESTED_EFFECT, TYPE_UNCLEAR, NO_CLICKS, TAP_FAILED, TAP_BLOCKED, MAX_CLICKS,
            STARTED_MIDWAY, STOPPED, VANISHED_EARLY, HIDDEN, REWARD_BLOCK, BOSS_UNRESOLVED, STOOD_UP, LEFT)
 
-KILL_ROLES = (ClassRole.KILL_SELF, ClassRole.KILL_OTHER)  # a small mole's kill effects
+KILL_ROLES = (ClassRole.KILL_SELF, ClassRole.KILL_OTHER)  # 小怪的击杀特效
 BOSS_EFFECT_ROLES = (ClassRole.BOSS_HIT, ClassRole.BOSS_REWARD, ClassRole.BOSS_STOLEN)
 EFFECT_ROLES = KILL_ROLES + BOSS_EFFECT_ROLES + (ClassRole.BONUS,)
 TARGET_ROLES = (ClassRole.MOLE, ClassRole.BOSS)
-COVER_ROLES = (ClassRole.BOSS_REWARD, ClassRole.BONUS)  # on the screen: it takes no taps and hides the board
+COVER_ROLES = (ClassRole.BOSS_REWARD, ClassRole.BONUS)  # 在屏幕上：它不接受点击，并遮住棋盘
 
-_EFFECT_TRACK_S = 0.5  # an effect not seen for this long is gone; seen again later, it is another one
-_EFFECT_STEP = (1.5, 3.0)  # an effect moves at most this many of its widths / heights a frame (it floats up)
-_CLEAR_WINNER = 0.7  # an effect is a mole's when it is this much nearer to it than to the next one
-_TAP_WAIT_S = 2.0  # an animal waits at most this long for a tap under way before it is settled
-_REWARD_GRACE_S = 0.3  # the screen takes taps again, and shows the board, this long after a reward was last seen
-# A tap this long before a reward was first seen may already have fallen on it: the frame showing it came late
+_EFFECT_TRACK_S = 0.5  # 这么长时间没看到的特效算消失；之后再看到时，是另一个
+_EFFECT_STEP = (1.5, 3.0)  # 特效每帧最多移动它自身宽度 / 高度的这么多（它向上飘）
+_CLEAR_WINNER = 0.7  # 特效离某只地鼠比离下一只近这么多时，属于那只地鼠
+_TAP_WAIT_S = 2.0  # 动物在被判定之前，最多等正在进行的点击这么久
+_REWARD_GRACE_S = 0.3  # 奖励最后被看到之后这么久，屏幕重新接受点击，并显示棋盘
+# 奖励首次被看到之前这么久的点击可能已经落在它上面：显示它的帧来晚了
 _BLOCK_LEAD_S = 0.15
-_UNSEEN_KEEP_S = 180.0  # covers are remembered this long: longer than any animal stays up and waits
-# A 「X打掉」 knocks a boss down where it stands, at least this much of the boss's width: the small one
-# floating away afterwards is not another boss of the type knocked down
+_UNSEEN_KEEP_S = 180.0  # 遮挡会记住这么久：比任何动物在场并等待的时间都长
+# 「X打掉」会打倒它所在位置站着的大怪，它至少要有大怪宽度的这么多：之后飘走的那个小的
+# 不是被打倒的那个类型的另一只大怪
 _HIT_WIDTH = 0.4
-# A 「X打掉」 and an X seen in the same frame overlapping at least this much (intersection over union) are one
-# boss read twice. Two boss places a boss may stand in at once never overlap this much
+# 同一帧中看到的「X打掉」和 X 重叠至少这么多（交并比）时，是一只
+# 大怪被读到两次。大怪可能同时站立的两个大怪位置绝不会重叠这么多
 _SAME_BOX = 0.6
-# A boss going down is read as itself for a while yet: 1.2 s at most after its 「X打掉」 first showed, on the
-# recorded games (the false ones stood on for 5 s and more). So a boss gone no later than this after its
-# 「X打掉」 was seen last went down; and a boss is not tapped while the sign is on it, for this long at most:
-# a sign that stays on a standing boss longer is a misreading, and the taps go on
+# 正在倒下的大怪在一段时间内仍会被读成它自己：在它的「X打掉」首次出现之后最多 1.2 s，在
+# 录制的游戏（误判的那些持续站了 5 s 及以上）。因此在它的
+# 「X打掉」最后被看到之后不晚于这么久就消失的大怪是倒下了；并且大怪身上有这个迹象时不被点击，最多这么久：
+# 在站着的大怪身上停留更久的迹象是误读，点击继续
 _FALL_WAIT_S = 1.5
-# A boss taken for knocked down that stands in its place again this long, without its 「X打掉」 on it, was
-# not knocked down: one that was shows again for a moment only
+# 被当作已打倒、却在它的位置上又站了这么久、身上没有它的「X打掉」的大怪，
+# 没有被打倒：被打倒的只会再出现一会儿
 _STOOD_UP_S = 2.0
-_REPEAT_S = 5.0  # a reward or stolen class seen again within this long after a gap is the same one
+_REPEAT_S = 5.0  # 间隔之后这么长时间之内再次看到的奖励或被抢类别是同一个
 
 
 def region_slot(index: int) -> int:
-    """The slot of the index-th boss region: -2, -3, -4 …"""
+    """第 index 个大怪区域的槽位：-2, -3, -4 …"""
     return -2 - index
 
 
@@ -166,7 +165,7 @@ def _inside(x: float, y: float, box: Box, margin: float) -> bool:
 
 
 def _distance(x: float, y: float, box: Box) -> float:
-    """How far (x, y) is from the middle of box, in sizes of the box: 0.5 is its edge."""
+    """(x, y) 离 box 中心有多远，以 box 的尺寸为单位：0.5 是它的边缘。"""
     cx, cy = _center(box)
     return math.hypot((x - cx) / max(box[2] - box[0], 1e-6), (y - cy) / max(box[3] - box[1], 1e-6))
 
@@ -176,7 +175,7 @@ def _box_of(found: Detection) -> Box:
 
 
 def _overlap(a: Box, b: Box) -> float:
-    """Intersection over union of two boxes: 0 apart, 1 the same."""
+    """两个框的交并比：分离时为 0，相同时为 1。"""
     width = min(a[2], b[2]) - max(a[0], b[0])
     height = min(a[3], b[3]) - max(a[1], b[1])
     if width <= 0 or height <= 0:
@@ -187,7 +186,7 @@ def _overlap(a: Box, b: Box) -> float:
 
 @dataclass(frozen=True, slots=True)
 class Region:
-    """A place a boss can stand: its slot, the holes it covers, and its middle (fractions of the frame)."""
+    """大怪可以站的位置：它的槽位、它覆盖的洞，以及它的中心（帧的比例）。"""
 
     slot: int
     holes: tuple[int, ...]
@@ -196,7 +195,7 @@ class Region:
 
 
 def regions_of(holes: Holes) -> list[Region]:
-    """The boss slots of these holes: one per boss region, or the one boss slot when there are none."""
+    """这些洞的大怪槽位：每个大怪区域一个，没有大怪区域时为唯一的大怪槽位。"""
     regions = []
     for index, members in enumerate(holes.boss_regions):
         points = [holes.points[hole] for hole in members if 0 <= hole < len(holes.points)]
@@ -208,7 +207,7 @@ def regions_of(holes: Holes) -> list[Region]:
 
 @dataclass(frozen=True, slots=True)
 class Seen:
-    """One detection, in the frame it was made in."""
+    """一个检测结果，在它被做出的那一帧中。"""
 
     class_id: int
     confidence: float
@@ -217,45 +216,45 @@ class Seen:
 
 @dataclass(slots=True)
 class Click:
-    """One tap on an animal; t_down, t_up and ok are filled in when the tap is done."""
+    """对一只动物的一次点击；点击完成后填入 t_down、t_up 和 ok。"""
 
     slot: int
-    x: float  # pixels of the frame aimed at
+    x: float  # 所瞄准的那一帧的像素
     y: float
     width: int
     height: int
     frame_seq: int
-    t_frame: float  # when that frame arrived
-    t_sent: float  # when the tap was ordered
+    t_frame: float  # 那一帧到达的时间
+    t_sent: float  # 点击被下令的时间
     t_down: float | None = None
     t_up: float | None = None
-    ok: bool | None = None  # None while under way
+    ok: bool | None = None  # 进行中时为 None
     error: str | None = None
-    stake: int | None = None  # what the tap cost, as the game showed it when it was ordered; None: not read
-    balance: int | None = None  # our coins as last read before it; None: not read
+    stake: int | None = None  # 点击的花费，按下令时游戏显示的；None：未读取
+    balance: int | None = None  # 在它之前最后读到的我们的金币；None：未读取
 
 
 @dataclass(slots=True)
 class Effect:
-    """One piece of evidence (a kill effect, a boss's 「打掉」 / 「奖励」 / 「被抢」, or a bonus), followed over
-    the frames it is seen in."""
+    """一条证据（击杀特效、大怪的「打掉」 / 「奖励」 / 「被抢」，或一个额外奖励），在
+    看到它的各帧中被跟踪。"""
 
     uid: int
     class_id: int
     role: ClassRole
     t_first: float
     t_last: float
-    first_box: Box  # where it came up; it floats away later
+    first_box: Box  # 它出现的位置；之后它会飘走
     box: Box
     image: np.ndarray | None
     frames: int = 1
-    owner: int | None = None  # uid of the animal it was given to; -1: nobody's for sure
+    owner: int | None = None  # 它被分给的动物的 uid；-1：不确定属于谁
 
 
 @dataclass(slots=True)
 class _Unseen:
-    """A stretch of time the board could not be seen: a reward on it (blocking: the screen took no taps
-    either), a flow doing something else on the screen, or a scene change (found afterwards)."""
+    """棋盘无法被看到的一段时间：上面有奖励（blocking：屏幕也不接受
+    点击）、流程在屏幕上做别的事，或场景切换（事后发现）。"""
 
     start: float
     end: float
@@ -265,22 +264,22 @@ class _Unseen:
 
 @dataclass(slots=True)
 class _Candidate:
-    """Something seen in an empty slot, not yet long enough to be an animal."""
+    """在空槽位中看到的东西，还不够久，不算动物。"""
 
     t_first: float
-    t_floor: float  # the earliest it may have come up
+    t_floor: float  # 它最早可能出现的时间
     frames: int = 0
     votes: dict[int, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
 class _Switch:
-    """Another animal seen where one is: that one may have been replaced."""
+    """在已有动物的地方看到另一只动物：那只可能已被替换。"""
 
     class_id: int
     t_first: float
-    t_floor: float  # the earliest the other animal may have come up
-    old_box: Box  # the animal as seen last before; restored when it was replaced indeed
+    t_floor: float  # 另一只动物最早可能出现的时间
+    old_box: Box  # 之前最后看到的那只动物；确实被替换时恢复
     old_t: float
     old_image: np.ndarray | None
     frames: int = 0
@@ -288,44 +287,44 @@ class _Switch:
 
 @dataclass(slots=True)
 class Mole:
-    """An animal followed in a slot: a small mole in a hole, or a boss in its place."""
+    """在一个槽位中被跟踪的动物：洞里的小怪，或大怪位置上的大怪。"""
 
     uid: int
     slot: int
-    session_id: int | None  # None: seen outside a session, never recorded
-    t_appear: float  # the first frame it was seen in
+    session_id: int | None  # None：在场次之外看到，从不记录
+    t_appear: float  # 第一次看到它的那一帧
     t_confirm: float
-    votes: dict[int, int]  # class id -> frames
+    votes: dict[int, int]  # 类别 id -> 帧数
     frames: int
-    box: Box  # as seen last
+    box: Box  # 最后看到的样子
     t_last_seen: float
     image_appear: np.ndarray | None
     image_last: np.ndarray | None
-    t_floor: float  # the earliest it may have come up: t_appear, or earlier when the board was covered before
+    t_floor: float  # 它最早可能出现的时间：t_appear，或棋盘之前被遮住时更早
     boss: bool = False
     clicks: list[Click] = field(default_factory=list)
-    misses: int = 0  # frames in a row it was not seen in
+    misses: int = 0  # 连续没看到它的帧数
     t_first_miss: float | None = None
-    t_vanish: float | None = None  # the first frame it was no longer seen in
-    t_ended: float | None = None  # when the vanish was decided
-    settle_at: float = math.inf  # no outcome before this (a scene change may still show up)
-    deadline: float = math.inf  # a small mole escaped when no kill effect came by then
-    held_until: float = -math.inf  # gone in a scene change: it may come back until then
-    effect: Effect | None = None  # the kill effect of a small mole; the reward or stolen class of a boss
-    taint: str | None = None  # the first reason it cannot be counted
+    t_vanish: float | None = None  # 第一帧不再看到它的帧
+    t_ended: float | None = None  # 判定消失的时间
+    settle_at: float = math.inf  # 这个时间之前没有结果（场景切换可能还会出现）
+    deadline: float = math.inf  # 到那时没有击杀特效出现，小怪就算逃脱
+    held_until: float = -math.inf  # 在场景切换中消失：在那之前它可能回来
+    effect: Effect | None = None  # 小怪的击杀特效；大怪的奖励或被抢类别
+    taint: str | None = None  # 它无法被计入的第一个原因
     switch: _Switch | None = None
-    unseen_end: bool = False  # it went while the board could not be seen (between t_last_seen and t_vanish)
-    scene: bool = False  # it went in a scene change
-    fall: Effect | None = None  # a boss: the 「X打掉」 seen last where it stands; it may be going down
-    t_fall: float = -math.inf  # a boss: since when its 「X打掉」 has been on it without a break
-    beaten: Effect | None = None  # a boss: the 「X打掉」 that knocked it down (it went with that one there)
-    verdict: ClassRole | None = None  # a boss: KILL_SELF by its reward, KILL_OTHER by its stolen class
-    t_sign: float = -math.inf  # a boss: when its 「X打掉」 was seen last, wherever it floated
-    t_held: float = -math.inf  # a boss: when its 「X打掉」 was seen last where it stood
-    t_up: float | None = None  # a boss knocked down: since when it stands there again, no 「X打掉」 on it
+    unseen_end: bool = False  # 它在棋盘无法被看到时消失了（在 t_last_seen 和 t_vanish 之间）
+    scene: bool = False  # 它在场景切换中消失了
+    fall: Effect | None = None  # 大怪：在它所站位置最后看到的「X打掉」；它可能正在倒下
+    t_fall: float = -math.inf  # 大怪：它的「X打掉」从何时起不间断地在它身上
+    beaten: Effect | None = None  # 大怪：打倒它的那个「X打掉」（它消失时那个在那里）
+    verdict: ClassRole | None = None  # 大怪：凭它的奖励为 KILL_SELF，凭它的被抢类别为 KILL_OTHER
+    t_sign: float = -math.inf  # 大怪：它的「X打掉」最后被看到的时间，无论它飘到哪里
+    t_held: float = -math.inf  # 大怪：它的「X打掉」最后在它所站位置被看到的时间
+    t_up: float | None = None  # 被打倒的大怪：它从何时起又站在那里，身上没有「X打掉」
 
     def leading(self) -> tuple[int | None, float]:
-        """The class seen in most of its frames, and its share of them."""
+        """在它大多数帧中看到的类别，以及它占这些帧的比例。"""
         total = sum(self.votes.values())
         if total == 0:
             return None, 0.0
@@ -339,7 +338,7 @@ class Mole:
 
 @dataclass(frozen=True, slots=True)
 class Settled:
-    """An animal with its outcome: what the store writes."""
+    """带有结果的动物：store 写入的内容。"""
 
     uid: int
     session_id: int
@@ -347,12 +346,12 @@ class Settled:
     class_id: int | None
     class_name: str | None
     vote_share: float
-    votes: dict[str, int]  # class name -> frames
+    votes: dict[str, int]  # 类别名 -> 帧数
     frames: int
     outcome: MoleOutcome
     reason: str | None
-    effect_class: str | None  # the evidence: kill effect, reward, stolen class, or the 「X打掉」 of a boss stolen
-    effect_role: ClassRole | None  # KILL_SELF: ours, KILL_OTHER: somebody else's (killed only, mostly)
+    effect_class: str | None  # 证据：击杀特效、奖励、被抢类别，或被抢大怪的「X打掉」
+    effect_role: ClassRole | None  # KILL_SELF：我们的，KILL_OTHER：别人的（主要是被打掉的）
     clicks: tuple[Click, ...]
     box: Box
     effect_box: Box | None
@@ -369,16 +368,16 @@ class Settled:
 
 @dataclass(frozen=True, slots=True)
 class SlotView:
-    """A slot as the page shows it."""
+    """页面显示的一个槽位。"""
 
     slot: int
-    holes: tuple[int, ...]  # a hole: itself; a boss place: the holes it covers
+    holes: tuple[int, ...]  # 洞：它自己；大怪位置：它覆盖的洞
     state: HoleState
-    class_id: int | None  # the present animal's type so far; ended: the type of the one waiting for its outcome
+    class_id: int | None  # 当前动物到目前为止的类型；ended：等待结果的那只的类型
     clicks: int
-    seen: Seen | None  # what this frame shows there
+    seen: Seen | None  # 这一帧在那里显示的内容
     mole_uid: int | None
-    last_outcome: MoleOutcome | None  # of the animal settled last in this slot
+    last_outcome: MoleOutcome | None  # 这个槽位中最后被判定的动物的
     last_effect_role: ClassRole | None
     last_class_id: int | None
     last_clicks: int | None
@@ -386,11 +385,11 @@ class SlotView:
 
 @dataclass(frozen=True, slots=True)
 class Target:
-    """An animal that can be tapped now: seen in this frame, in a session, below the tap limit."""
+    """现在可以被点击的动物：在这一帧中被看到、在场次中、低于点击上限。"""
 
     slot: int
     uid: int
-    box: Box  # where it is in this frame
+    box: Box  # 它在这一帧中的位置
     clicks: int
     t_confirm: float
 
@@ -401,13 +400,13 @@ class _Slot:
     mole: Mole | None = None
     candidate: _Candidate | None = None
     seen: Seen | None = None
-    quiet_until: float = -math.inf  # nothing new is taken in before this (cooldown)
-    # outcome, effect role, class, taps of the one settled last
+    quiet_until: float = -math.inf  # 这个时间之前不接收新的（冷却）
+    # 最后被判定的那只的结果、特效角色、类别、点击数
     last: tuple[MoleOutcome, ClassRole | None, int | None, int] | None = None
 
 
 class Tracker:
-    """The slots of one device. configure() and set_holes() may be called between frames."""
+    """一台设备的各个槽位。configure() 和 set_holes() 可以在帧之间调用。"""
 
     def __init__(self, config: WhackConfig, holes: Holes, names: Mapping[int, str]) -> None:
         self._names = dict(names)
@@ -416,36 +415,36 @@ class Tracker:
         self._effect_uid = 0
         self._effects: list[Effect] = []
         self._pending: list[Mole] = []
-        self._ends: list[Mole] = []  # recent vanishes, for scene changes
+        self._ends: list[Mole] = []  # 最近的消失，用于场景切换
         self._last_t: float | None = None
         self._reward_until = -math.inf
-        self._given: dict[int, float] = {}  # class of a reward or stolen class -> when one given away was seen last
-        self._unseen: list[_Unseen] = []  # covers and scene changes, oldest first
-        self._cover: _Unseen | None = None  # the reward on the screen now
-        self._hold: _Unseen | None = None  # a flow doing something else on the screen now
-        self._hold_until = -math.inf  # inf while the flow runs, then a moment after it ended
-        # What comes up now may have come up as early as _floor (the start of a cover or a scene change); this
-        # holds for what is first seen until _floor_until (inf: until something shows on the board again)
+        self._given: dict[int, float] = {}  # 奖励或被抢类别的类别 -> 上次看到一个已分配出去的时间
+        self._unseen: list[_Unseen] = []  # 遮挡和场景切换，最旧的在前
+        self._cover: _Unseen | None = None  # 现在屏幕上的奖励
+        self._hold: _Unseen | None = None  # 现在在屏幕上做别的事的流程
+        self._hold_until = -math.inf  # 流程运行期间为 inf，之后是它结束后的一小段时间
+        # 现在出现的东西最早可能在 _floor（遮挡或场景切换的开始）时就出现了；这
+        # 对直到 _floor_until 之前首次看到的东西都成立（inf：直到棋盘上再次出现东西）
         self._floor: float | None = None
         self._floor_until = -math.inf
         self.frames = 0
-        self.orphan_effects = 0  # effects nobody could be given (diagnostics)
+        self.orphan_effects = 0  # 无法分给任何人的特效（诊断用）
         self._slots: dict[int, _Slot] = {}
         self._regions: dict[int, Region] = {}
-        self._sharing: dict[int, frozenset[int]] = {}  # boss slot -> the boss slots sharing a hole with it (itself too)
+        self._sharing: dict[int, frozenset[int]] = {}  # 大怪槽位 -> 与它共享一个洞的大怪槽位（也包括它自己）
         self.holes = holes
         self.configure(config)
         self.set_holes(holes)
 
-    # -- settings -----------------------------------------------------------------------------
+    # -- 设置 -----------------------------------------------------------------------------
 
     def configure(self, config: WhackConfig) -> None:
         self.config = config
         self._roles = {class_id: config.role(name) for class_id, name in self._names.items()}
-        # Each boss class of 「X打掉」 / 「X奖励」 / 「X被抢」 belongs to the boss class X
+        # 「X打掉」 / 「X奖励」 / 「X被抢」的每个大怪类别都属于大怪类别 X
         bosses = {name: class_id for class_id, name in self._names.items() if self._roles[class_id] is ClassRole.BOSS}
         self._boss_of: dict[int, int] = {}
-        self._stolen_shown: set[int] = set()  # bosses with a stolen class of their own
+        self._stolen_shown: set[int] = set()  # 有自己的被抢类别的大怪
         for class_id, name in self._names.items():
             suffix = BOSS_SUFFIXES.get(self._roles[class_id])
             boss = bosses.get(name[:-len(suffix)]) if suffix and name.endswith(suffix) else None
@@ -453,7 +452,7 @@ class Tracker:
                 self._boss_of[class_id] = boss
                 if self._roles[class_id] is ClassRole.BOSS_STOLEN:
                     self._stolen_shown.add(boss)
-        # class id -> seconds it stays up; types without one are not listed
+        # 类别 id -> 它在场上停留的秒数；没有的类型不列出
         self._life = {class_id: config.life_ms(name) / 1000 for class_id, name in self._names.items()
                       if config.life_ms(name) > 0}
         self._life_tol_s = config.life_tolerance_ms / 1000
@@ -468,8 +467,8 @@ class Tracker:
         self._scene_s = config.scene_change_ms / 1000
 
     def set_holes(self, holes: Holes) -> None:
-        """Moles in holes are forgotten (the engine allows this outside sessions only); a boss stays while
-        its place is still there."""
+        """洞里的地鼠被遗忘（引擎只允许在场次之外这样做）；大怪在
+        它的位置仍在时保留。"""
         self.holes = holes
         regions = regions_of(holes)
         old = self._slots
@@ -493,10 +492,10 @@ class Tracker:
     def regions(self) -> list[Region]:
         return list(self._regions.values())
 
-    # -- sessions -----------------------------------------------------------------------------
+    # -- 场次 -----------------------------------------------------------------------------
 
     def begin_session(self, session_id: int) -> None:
-        """From now on animals are recorded; those already there are, but not counted (started_midway)."""
+        """从此刻起记录动物；已经在场的也记录，但不计入（started_midway）。"""
         self.session_id = session_id
         for slot in self._slots.values():
             if slot.mole is not None:
@@ -504,8 +503,8 @@ class Tracker:
                 slot.mole.mark(STARTED_MIDWAY)
 
     def end_session(self, t: float) -> list[Settled]:
-        """Animals still there are settled as uncertain (stopped); those that vanished still get their
-        outcome, and so does a boss knocked down or going down (its reward may still come)."""
+        """仍在场的动物被判定为不确定（stopped）；已消失的仍会得到它们的
+        结果，被打倒或正在倒下的大怪也一样（它的奖励可能还会来）。"""
         out: list[Settled] = []
         for slot in self._slots.values():
             mole = slot.mole
@@ -519,16 +518,16 @@ class Tracker:
         return out
 
     def _let_go(self, mole: Mole, t: float, out: list[Settled]) -> None:
-        """Still there when its session ended: uncertain (stopped). It is followed on, never recorded again
-        for that session, and is to the next one what any animal is that was there before it began."""
+        """场次结束时仍在场：不确定（stopped）。它会继续被跟踪，那个场次
+        不会再记录它，对下一个场次而言，它就像任何在场次开始前就在场的动物。"""
         mole.mark(STOPPED)
         self._finish(mole, MoleOutcome.UNCERTAIN, t, out)
         mole.session_id, mole.clicks, mole.taint = None, [], None
 
     def _release(self, t: float, out: list[Settled]) -> None:
-        """An animal standing in its slot after its session ended: it had gone and waited for its outcome when
-        the session ended, and is back (a small mole the screen hid, a boss that only seemed to be knocked
-        down). It was still there when the session ended. Not a boss knocked down: that one waits on."""
+        """场次结束后站在其槽位中的动物：它在场次结束时已经消失并在等待结果，
+        现在回来了（被屏幕遮住的小怪，或只是看起来被打倒的大怪）。场次结束时它
+        仍在场。不是被打倒的大怪：那只继续等待。"""
         for slot in self._slots.values():
             mole = slot.mole
             if mole is None or mole.session_id is None or mole.session_id == self.session_id:
@@ -536,12 +535,12 @@ class Tracker:
             if mole.beaten is not None or mole.verdict is not None:
                 continue
             self._let_go(mole, t, out)
-            if self.session_id is not None:  # another session began meanwhile: there before it did
+            if self.session_id is not None:  # 期间开始了另一个场次：在它开始之前就在场
                 mole.session_id = self.session_id
                 mole.mark(STARTED_MIDWAY)
 
     def flush(self, t: float) -> list[Settled]:
-        """Everything still open, settled now: the device is going away."""
+        """所有仍未结束的，现在判定：设备即将离开。"""
         out = self.end_session(t) if self.session_id is not None else []
         for mole in self._pending:
             role = mole.verdict if mole.boss else (mole.effect.role if mole.effect is not None else None)
@@ -551,26 +550,26 @@ class Tracker:
         self._pending = []
         return out
 
-    # -- flows (app.services.whack.flows) -------------------------------------------------------
+    # -- 流程（app.services.whack.flows） -------------------------------------------------------
 
     def hold(self, t: float) -> None:
-        """From t on a flow does something else on the screen (closes a window, say): what is not seen
-        meanwhile is not gone, and what is first seen after it may have come up under it."""
+        """从 t 起，流程在屏幕上做别的事（比如关闭一个窗口）：期间没看到的
+        并不算消失，之后首次看到的可能是在它下面出现的。"""
         if self._hold is None:
             self._hold = _Unseen(start=t, end=t, blocking=False)
             self._unseen.append(self._hold)
         self._hold_until = math.inf
 
     def release(self, t: float) -> None:
-        """The flow is over: the board shows again a moment later."""
+        """流程结束了：稍后棋盘会再次显示。"""
         if self._hold is not None:
             self._hold_until = t + _REWARD_GRACE_S
 
     def leave(self, t: float) -> list[Settled]:
-        """The board is left (a flow switches rooms, say) and nothing on it is seen again. The animals on it and
-        those still waiting for their outcome are settled now: one with its sign of being knocked out as that,
-        the others as uncertain (left), a boss knocked down too (its reward will not show here). What the next
-        board shows when it is first seen was there before (started_midway); what comes up later is new."""
+        """棋盘被离开（比如流程切换房间），上面的东西不会再被看到。上面的动物和
+        仍在等待结果的那些现在被判定：有被打掉迹象的按其迹象判定，
+        其他的为不确定（left），被打倒的大怪也一样（它的奖励不会在这里显示）。下一个
+        棋盘首次显示的内容在之前就在那里（started_midway）；之后出现的是新的。"""
         out: list[Settled] = []
         for slot in self._slots.values():
             if slot.mole is not None:
@@ -585,16 +584,16 @@ class Tracker:
         self._given.clear()
         self._cover = self._hold = None
         self._reward_until = self._hold_until = -math.inf
-        self._floor, self._floor_until = -math.inf, math.inf  # not known, until the next board shows
+        self._floor, self._floor_until = -math.inf, math.inf  # 未知，直到下一个棋盘显示
         return out
 
-    # -- frames -------------------------------------------------------------------------------
+    # -- 帧 -------------------------------------------------------------------------------
 
     def dedupe(self, detections: Sequence[Detection]) -> list[Detection]:
-        """A frame's detections with every boss read twice made one: a 「X打掉」 on nearly the box of an X seen
-        in the same frame, surely enough to be followed, is that X standing and is dropped, whichever of the two
-        the model was surer of. update() does this itself; the engine does it first, so that the page and the
-        flows see the frame as it is followed."""
+        """一帧的检测结果，其中每个被读到两次的大怪都合为一个：与同一帧中看到的 X 的框几乎重合、
+        并且足够确定可以跟踪的「X打掉」，就是那个站着的 X，会被丢弃，无论模型对两者中的
+        哪一个更确定。update() 自己会这样做；引擎会先做，这样页面和
+        流程看到的帧就与被跟踪的帧一致。"""
         sure = [(found.class_id, _box_of(found)) for found in detections
                 if self.role(found.class_id) is ClassRole.BOSS and found.confidence >= self.config.confidence]
 
@@ -607,7 +606,7 @@ class Tracker:
 
     def update(self, *, t: float, width: int, height: int, detections: Sequence[Detection],
                image: np.ndarray | None = None) -> list[Settled]:
-        """One frame: t is when it arrived. Returns the animals of a session whose outcome is now known."""
+        """一帧：t 是它到达的时间。返回现在已知结果的、属于某个场次的动物。"""
         if self._last_t is not None and t - self._last_t > self._gap_s:
             self._mark_all(FRAME_GAP)
         self._last_t = t
@@ -626,7 +625,7 @@ class Tracker:
 
     @property
     def reward_showing(self) -> bool:
-        """A reward (a boss's, or a bonus) is on the screen, or was a moment ago: the screen takes no taps."""
+        """奖励（大怪的，或奖励道具）在屏幕上，或刚才还在：屏幕不接受点击。"""
         return self._last_t is not None and self._last_t <= self._reward_until
 
     def _mark_all(self, reason: str) -> None:
@@ -639,9 +638,9 @@ class Tracker:
 
     def _assign(self, detections: Sequence[Detection], width: int, height: int
                 ) -> tuple[dict[int, Seen], list[tuple[Seen, ClassRole]]]:
-        """Each small mole to the nearest hole around its bottom middle (unless a boss stands over that
-        hole), each boss to its place, the surest one per slot; evidence apart. Everything else is not
-        followed."""
+        """每只小怪归到它底部中央附近最近的洞（除非有大怪站在那个
+        洞上），每只大怪归到它的位置，每个槽位取最确定的一个；证据另算。其他一切不
+        跟踪。"""
         config = self.config
         aspect = width / height if height else 1.0
         points, radius = self.holes.points, self.holes.radius
@@ -675,8 +674,8 @@ class Tracker:
         return slots, effects
 
     def _place(self, seen: Seen, aspect: float) -> int:
-        """The boss slot a boss seen here goes to: the nearest place; but a place sharing a hole with it
-        where a boss stands (two cannot), or one a boss of this type just left (it may be back), first."""
+        """在这里看到的大怪归到哪个大怪槽位：最近的位置；但与它共享一个洞、
+        且那里已有大怪站着的位置（不能有两只），或这个类型的大怪刚离开的位置（它可能回来），优先。"""
         x, y = _center(seen.box)
 
         def distance(slot: int) -> float:
@@ -694,12 +693,12 @@ class Tracker:
             return min(left, key=distance)
         return nearest
 
-    # -- covers -------------------------------------------------------------------------------
+    # -- 遮挡 -------------------------------------------------------------------------------
 
     def _follow_cover(self, t: float, anything: bool) -> bool:
-        """Whether something covers the board in this frame: a reward (also a moment after it was last seen),
-        or a flow doing something else on the screen (also a moment after it ended). Keeps the stretches the
-        board could not be seen, and the floor of what comes up now."""
+        """这一帧中是否有东西遮住棋盘：奖励（也包括它最后被看到之后的一小段），
+        或在屏幕上做别的事的流程（也包括它结束后的一小段）。记录棋盘
+        无法被看到的时间段，以及现在出现的东西的下限。"""
         rewards = [effect for effect in self._effects if effect.role in COVER_ROLES and effect.t_last == t]
         if rewards:
             self._reward_until = t + _REWARD_GRACE_S
@@ -720,7 +719,7 @@ class Tracker:
         else:
             self._hold = None
         if not rewarded and not held and self._floor is not None:
-            if self._floor_until == math.inf:  # after a scene change or a board left: until the board shows something
+            if self._floor_until == math.inf:  # 场景切换或棋盘被离开之后：直到棋盘显示东西
                 if anything:
                     self._floor_until = t + self._appear_s
             elif t > self._floor_until:
@@ -735,49 +734,49 @@ class Tracker:
             self._floor, self._floor_until = min(self._floor, start), max(self._floor_until, until)
 
     def _floor_at(self, t: float) -> float:
-        """The earliest something first seen now may have come up."""
+        """现在首次看到的东西最早可能出现的时间。"""
         return t if self._floor is None else self._floor
 
     def _unseen_between(self, t0: float, t1: float, *, covers_only: bool = False) -> bool:
-        """The board could not be seen at some time from t0 to t1 (covers_only: because something covered it,
-        a reward or a flow, not because of a scene change)."""
+        """从 t0 到 t1 的某个时间棋盘无法被看到（covers_only：因为有东西遮住了它，
+        奖励或流程，而不是因为场景切换）。"""
         return any(span.start <= t1 and span.end >= t0 and not (covers_only and span.scene) for span in self._unseen)
 
     def _life_of(self, mole: Mole) -> float | None:
-        """How long an animal of its type stays up (seconds); None: not known."""
+        """它这个类型的动物在场上停留多久（秒）；None：未知。"""
         class_id = mole.leading()[0]
         return None if class_id is None else self._life.get(class_id)
 
     def _overdue(self, mole: Mole, t: float) -> bool:
-        """Not seen while the board was covered, and its lifetime is up since: what shows in its slot now is
-        another animal."""
+        """棋盘被遮住时没看到它，而它的存活时长从那时起已经用完：现在它的槽位中显示的是
+        另一只动物。"""
         life = self._life_of(mole)
         return (life is not None and t > mole.t_appear + life + self._life_tol_s
                 and self._unseen_between(mole.t_last_seen, t))
 
     def _went_early(self, mole: Mole) -> bool | None:
-        """Gone before its lifetime could be up, so it did not time out; None: its type has no lifetime."""
+        """在它的存活时长可能用完之前就消失了，因此它没有超时；None：它的类型没有存活时长。"""
         life = self._life_of(mole)
         if life is None or mole.t_vanish is None:
             return None
         return mole.t_vanish < mole.t_floor + life - self._life_tol_s
 
     def _time_up(self, mole: Mole, t: float) -> bool:
-        """It has been up its whole lifetime at t (no earlier than life_tolerance before): going then, it
-        timed out, whatever its going looks like."""
+        """在 t 它已经在场了整个存活时长（不早于 life_tolerance 之前）：那时消失，它
+        就算超时，无论它消失时看起来怎样。"""
         life = self._life_of(mole)
         return life is not None and t >= mole.t_appear + life - self._life_tol_s
 
     def _judge_gone(self, mole: Mole, t0: float, t1: float) -> None:
-        """Gone without a sign of being knocked out: it timed out, unless it went before its lifetime was up
-        (vanished_early), or while the screen was covered, where its kill effect may have been hidden as
-        well (hidden; also for a type without a lifetime). [t0, t1]: where its kill effect could have been."""
+        """没有被打掉的迹象就消失了：它超时了，除非它在存活时长用完之前就消失
+        （vanished_early），或在屏幕被遮住时消失，那时它的击杀特效也可能被遮住了
+        （hidden；对没有存活时长的类型也一样）。[t0, t1]：它的击杀特效可能出现的范围。"""
         early = self._went_early(mole)
         covered = mole.unseen_end or self._unseen_between(t0, t1)
         if early or (early is None and covered):
             mole.mark(HIDDEN if covered else VANISHED_EARLY)
 
-    # -- one slot -----------------------------------------------------------------------------
+    # -- 一个槽位 -----------------------------------------------------------------------------
 
     def _step(self, slot: _Slot, seen: Seen | None, t: float, image: np.ndarray | None, covered: bool) -> None:
         slot.seen = seen
@@ -785,7 +784,7 @@ class Tracker:
         floor: float | None = None
         if mole is not None:
             if seen is None:
-                if covered:  # under the reward, not gone
+                if covered:  # 在奖励下面，没有消失
                     mole.misses, mole.t_first_miss = 0, None
                 else:
                     self._miss(slot, mole, t)
@@ -793,7 +792,7 @@ class Tracker:
             if not self._overdue(mole, t):
                 self._observe(slot, mole, seen, t, image)
                 return
-            # It went under the cover; this one came up after it was seen last
+            # 它在遮挡下消失了；这一只是在它最后被看到之后出现的
             self._end(slot, mole, t, vanished_at=t)
             floor = max(self._floor_at(t), mole.t_last_seen)
         elif seen is not None:
@@ -817,13 +816,13 @@ class Tracker:
                 t_last_seen=t, image_appear=image, image_last=image, t_floor=candidate.t_floor,
                 boss=slot.index < 0,
             )
-            if candidate.t_floor == -math.inf:  # on the board when we came to it: up since nobody knows when
+            if candidate.t_floor == -math.inf:  # 我们来到棋盘时它就在：从不知何时起就在场
                 slot.mole.mark(STARTED_MIDWAY)
             slot.candidate = None
 
     def _back(self, slot: int, class_id: int, t: float) -> Mole | None:
-        """The animal of this type that left this slot and may be back: a boss still waiting for its outcome,
-        or a small mole that went while the board could not be seen. Not one whose lifetime is up."""
+        """离开这个槽位、可能回来的这个类型的动物：仍在等待结果的大怪，
+        或在棋盘无法被看到时消失的小怪。不包括存活时长已用完的。"""
         found = []
         for mole in self._pending:
             if mole.slot != slot or mole.leading()[0] != class_id:
@@ -840,12 +839,12 @@ class Tracker:
         return max(found, key=lambda mole: mole.t_last_seen, default=None)
 
     def _resume(self, slot: _Slot, mole: Mole, seen: Seen, t: float, image: np.ndarray | None) -> None:
-        """Back in its slot: a boss that never left (a gap in the detections) or shows for a moment after it
-        was knocked down; a small mole that was there all along while the board could not be seen. Same
-        animal, same taps."""
+        """回到它的槽位：从未离开的大怪（检测中的间隔）或被打倒后
+        再出现一会儿的大怪；棋盘无法被看到时一直在那里的小怪。同一只
+        动物，同样的点击。"""
         self._pending.remove(mole)
         if mole.scene and mole.taint == SCENE_CHANGE:
-            mole.taint = None  # it did not go: the screen did
+            mole.taint = None  # 它没有消失：是屏幕变了
         mole.scene, mole.unseen_end, mole.held_until = False, False, -math.inf
         mole.t_vanish = mole.t_ended = None
         mole.settle_at = mole.deadline = math.inf
@@ -857,7 +856,7 @@ class Tracker:
         if mole.t_first_miss is None:
             mole.t_first_miss = t
         if mole.misses >= self.config.vanish_frames and t - mole.t_last_seen >= self._vanish_s:
-            if mole.switch is not None:  # the other animal went too: it was all one appearance
+            if mole.switch is not None:  # 另一只动物也消失了：那全是同一次出现
                 self._merge_switch(mole)
             self._end(slot, mole, t, vanished_at=mole.t_first_miss)
             slot.quiet_until = t + self._cooldown_s
@@ -865,7 +864,7 @@ class Tracker:
     def _observe(self, slot: _Slot, mole: Mole, seen: Seen, t: float, image: np.ndarray | None) -> None:
         leading, _ = mole.leading()
         if seen.class_id == leading:
-            if mole.switch is not None:  # the other animal was a flicker
+            if mole.switch is not None:  # 另一只动物是一次闪现
                 self._merge_switch(mole)
             mole.votes[seen.class_id] = mole.votes.get(seen.class_id, 0) + 1
         else:
@@ -882,12 +881,12 @@ class Tracker:
         mole.box, mole.t_last_seen, mole.image_last = seen.box, t, image
         mole.misses, mole.t_first_miss = 0, None
         if mole.beaten is not None and mole.t_up is None:
-            mole.t_up = t  # standing again: for a moment, or it was not knocked down (_stand_up)
+            mole.t_up = t  # 又站着了：一会儿，或它没有被打倒（_stand_up）
         switch = mole.switch
         if switch is not None and switch.frames >= self.config.switch_frames and t - switch.t_first >= self._switch_s:
             if leading is not None and mole.votes.get(leading, 0) >= self.config.switch_frames:
                 self._replace(slot, mole, seen, t, image)
-            else:  # it was never steady before: one animal, and the votes decide what it was
+            else:  # 它之前从未稳定：一只动物，由投票决定它是什么
                 self._merge_switch(mole)
 
     @staticmethod
@@ -898,7 +897,7 @@ class Tracker:
             mole.switch = None
 
     def _replace(self, slot: _Slot, old: Mole, seen: Seen, t: float, image: np.ndarray | None) -> None:
-        """The slot changed animals: the old one ended when the new one came, taps since are the new one's."""
+        """槽位换了动物：旧的在新的出现时结束，之后的点击属于新的。"""
         switch = old.switch
         assert switch is not None
         old.switch = None
@@ -923,22 +922,22 @@ class Tracker:
         mole.t_ended = t
         mole.unseen_end = self._unseen_between(mole.t_last_seen, mole.t_vanish)
         self._pending.append(mole)
-        if mole.boss:  # a boss's end clears the screen by itself: not a scene change
+        if mole.boss:  # 大怪的结束会自行清空屏幕：不是场景切换
             mole.settle_at = t
             mole.t_up = None
             if mole.beaten is None and mole.fall is not None and self._falling(mole) and not self._time_up(
                     mole, mole.fall.t_first):
-                mole.beaten = mole.fall  # gone with its 「X打掉」 where it stood: knocked down
+                mole.beaten = mole.fall  # 消失时它的「X打掉」在它所站的位置：被打倒
             return
         mole.settle_at = t + self._scene_s
         mole.deadline = mole.t_vanish + self._effect_wait_s
-        # Several found gone together once a reward is off the board: not a scene change
+        # 奖励离开棋盘后发现几个一起消失：不是场景切换
         if not self._unseen_between(mole.t_last_seen, mole.t_vanish, covers_only=True):
             self._check_scene(mole, t)
 
     def _check_scene(self, mole: Mole, t: float) -> None:
-        """scene_change_holes slots emptied within scene_change_ms: the screen changed, nobody knows why.
-        They may be back when it shows the board again, for as long as they could still be up."""
+        """scene_change_holes 个槽位在 scene_change_ms 内变空：屏幕变了，没人知道为什么。
+        当它再次显示棋盘时它们可能回来，只要它们还能在场。"""
         window = self._scene_s
         assert mole.t_vanish is not None
         self._ends = [m for m in self._ends if m.t_vanish is not None and mole.t_vanish - m.t_vanish <= 2 * window]
@@ -956,7 +955,7 @@ class Tracker:
         self._unseen.append(_Unseen(start=start, end=t, blocking=False, scene=True))
         self._lower_floor(start, math.inf)
 
-    # -- evidence -----------------------------------------------------------------------------
+    # -- 证据 -----------------------------------------------------------------------------
 
     def _follow_effects(self, found: list[tuple[Seen, ClassRole]], t: float, image: np.ndarray | None) -> None:
         live = [effect for effect in self._effects if t - effect.t_last <= _EFFECT_TRACK_S]
@@ -977,14 +976,14 @@ class Tracker:
                 self._effect_uid += 1
                 best = Effect(uid=self._effect_uid, class_id=seen.class_id, role=role, t_first=t, t_last=t,
                               first_box=seen.box, box=seen.box, image=image,
-                              owner=-1 if role is ClassRole.BONUS else None)  # a bonus is nobody's
+                              owner=-1 if role is ClassRole.BONUS else None)  # 奖励道具不属于任何人
                 self._effects.append(best)
             else:
                 best.t_last, best.box = t, seen.box
                 best.frames += 1
             taken.add(best.uid)
-        # An unclaimed effect is kept as long as an animal could still end and claim it; one covered by a
-        # reward ends only once the board shows again
+        # 无人认领的特效会保留到某只动物仍可能结束并认领它为止；被
+        # 奖励遮住的那个只有在棋盘再次显示后才结束
         horizon = self._effect_lead_s + self._vanish_s + self._effect_wait_s + self._scene_s + 0.5
         last_unseen = max((span.end for span in self._unseen), default=-math.inf)
         kept: list[Effect] = []
@@ -997,7 +996,7 @@ class Tracker:
         self._effects = kept
 
     def _could_claim(self, mole: Mole, effect: Effect) -> bool:
-        """The kill effect came up while this small mole could have been dying, inside its last box."""
+        """击杀特效出现在这只小怪可能正在死亡的时候，在它最后一个框内。"""
         x, y = _center(effect.first_box)
         if not mole.t_appear <= effect.t_first:
             return False
@@ -1008,8 +1007,8 @@ class Tracker:
         return _inside(x, y, mole.box, self.config.effect_margin)
 
     def _claim(self) -> None:
-        """Give each new kill effect to the vanished small mole it belongs to. A mole still there that may
-        yet vanish with it makes it wait; two moles equally near make it nobody's, and both uncertain."""
+        """把每个新的击杀特效分给它所属的已消失小怪。仍在场、可能
+        随后带着它消失的地鼠会让它等待；两只地鼠一样近时它不属于任何人，两只都不确定。"""
         for effect in self._effects:
             if effect.owner is not None or effect.role not in KILL_ROLES:
                 continue
@@ -1022,7 +1021,7 @@ class Tracker:
             ranked = sorted(pending + present, key=lambda m: _distance(x, y, m.box))
             best = ranked[0]
             if best.t_vanish is None:
-                continue  # rather the one still there: wait until it vanishes or stays
+                continue  # 宁可是仍在场的那只：等到它消失或留下
             if len(ranked) > 1:
                 nearest, second = _distance(x, y, best.box), _distance(x, y, ranked[1].box)
                 if nearest > _CLEAR_WINNER * second:
@@ -1037,15 +1036,15 @@ class Tracker:
             best.effect = effect
 
     def _bosses(self) -> list[Mole]:
-        """Bosses not decided yet: standing in their place, or gone and waiting for their outcome."""
+        """尚未判定的大怪：站在它们的位置上，或已消失并在等待结果。"""
         bosses = [slot.mole for slot in self._slots.values() if slot.mole is not None and slot.mole.boss]
         bosses += [mole for mole in self._pending if mole.boss]
         return [mole for mole in bosses if mole.verdict is None]
 
     def _claim_boss(self, t: float) -> None:
-        """Boss evidence. A 「X打掉」 where a boss stands says it may be going down, where one just stood that
-        it was knocked down; seen on (also floating away), it is a sign of that boss for as long. A reward
-        or a stolen class decides the boss waiting for it."""
+        """大怪证据。在大怪所站位置的「X打掉」说明它可能正在倒下，在大怪刚刚站过的位置的
+        说明它被打倒了；之后继续被看到（包括飘走）时，它在那段时间内都是那只大怪的迹象。奖励
+        或被抢类别决定等待它的那只大怪。"""
         for effect in self._effects:
             if effect.role not in BOSS_EFFECT_ROLES:
                 continue
@@ -1066,29 +1065,29 @@ class Tracker:
             x, y = _center(effect.box)
             if _inside(x, y, boss.box, self.config.effect_margin):
                 boss.t_held = t
-                boss.t_up = None  # its 「X打掉」 is on it: not standing up
+                boss.t_up = None  # 它的「X打掉」在它身上：不是又站起来了
 
     def _knock_down(self, effect: Effect) -> None:
-        """A new 「X打掉」, given to the boss whose place it shows in, at least _HIT_WIDTH of that boss wide.
-        One still standing may be going down (fall): it is knocked down once it is gone with the sign there
-        (_end). One gone just before was knocked down. A 「X打掉」 in nobody's place is the small one floating
-        away from a boss knocked down."""
+        """一个新的「X打掉」，交给它所显示的位置上的大怪，至少有那只大怪宽度的 _HIT_WIDTH。
+        仍站着的大怪可能正在倒下（fall）：它消失时那个迹象在那里，才算被打倒
+        （_end）。刚刚消失的大怪是被打倒了。不在任何大怪位置的「X打掉」是从
+        被打倒的大怪那里飘走的那个小的。"""
         x, y = _center(effect.first_box)
         width = effect.first_box[2] - effect.first_box[0]
         kind = self._boss_of.get(effect.class_id)
         bosses = [m for m in self._bosses() if m.t_appear <= effect.t_first]
         there = [m for m in bosses if m.beaten is None and _inside(x, y, m.box, self.config.effect_margin)
                  and width >= _HIT_WIDTH * (m.box[2] - m.box[0])]
-        # One gone a while ago is not knocked down by what shows now. And one of another type (its type or
-        # the sign's misread: where it stands decides) only if it went this very moment: later, the sign is
-        # the next boss coming up in its place
+        # 一段时间前消失的那只不会被现在显示的东西打倒。而另一类型的那只（它的类型或
+        # 迹象被误读：由它站的位置决定）只有在它就是这一刻消失时才算：之后的话，迹象是
+        # 在它的位置上出现的下一只大怪
         own = [m for m in there if m.leading()[0] == kind
                and (m.t_vanish is None or effect.t_first <= m.t_vanish + self._effect_wait_s)]
         there = own or [m for m in there if m.t_vanish is None or effect.t_first <= m.t_vanish + self._vanish_s]
         if there:
             boss = min(there, key=lambda m: _distance(x, y, m.box))
             effect.owner = boss.uid
-            if boss.t_vanish is None:  # still standing
+            if boss.t_vanish is None:  # 仍然站着
                 if effect.t_first - boss.t_held > _EFFECT_TRACK_S:
                     boss.t_fall = effect.t_first
                 boss.fall = effect
@@ -1096,47 +1095,47 @@ class Tracker:
                 boss.beaten = effect
             return
         beaten = [m for m in bosses if m.beaten is not None and (kind is None or m.leading()[0] == kind)]
-        if beaten:  # the small one floating away from a boss knocked down
+        if beaten:  # 从被打倒的大怪那里飘走的小的那个
             effect.owner = min(beaten, key=lambda m: _distance(x, y, m.box)).uid
 
     def _falling(self, boss: Mole) -> bool:
-        """Its 「X打掉」 came up where the boss stands and was seen about when the boss itself was seen last,
-        or since: it may be going down. (One seen on standing long after the sign went is not.)"""
+        """它的「X打掉」出现在大怪所站的位置，并且大约在大怪自己最后被看到时或之后被看到：
+        它可能正在倒下。（在迹象消失很久之后仍站着被看到的不算。）"""
         return boss.fall is not None and boss.t_sign >= boss.t_last_seen - _FALL_WAIT_S
 
     def _down(self, bosses: list[Mole]) -> list[Mole]:
-        """Those of these bosses that were knocked down; when none was, those that may be going down."""
+        """这些大怪中被打倒的那些；一只都没有时，可能正在倒下的那些。"""
         return [m for m in bosses if m.beaten is not None] or [m for m in bosses if self._falling(m)]
 
     def _stand_up(self, t: float) -> None:
-        """A boss taken for knocked down that stands in its place again, long enough and without its 「X打掉」
-        on it, was not knocked down (the model misread it), or it was and the next boss of its type came up
-        in its place at once. Which of the two cannot be told: it is tapped again, and not counted."""
+        """被当作已打倒、却又在它的位置上站着、持续足够久且身上没有它的「X打掉」的大怪，
+        并没有被打倒（模型误读了），或者它被打倒了而它那个类型的下一只大怪立即
+        出现在它的位置上。两者无法区分：它会被再次点击，并且不计入。"""
         for slot in self._slots.values():
             boss = slot.mole
             if (boss is not None and boss.beaten is not None and boss.verdict is None
                     and boss.t_up is not None and t - boss.t_up >= _STOOD_UP_S):
                 boss.beaten = boss.fall = boss.t_up = None
                 boss.t_sign = boss.t_held = boss.t_fall = -math.inf
-                if boss.session_id == self.session_id:  # else: still there when its session ended (_release)
+                if boss.session_id == self.session_id:  # 否则：它的场次结束时仍在场（_release）
                     boss.mark(STOOD_UP)
 
     def _decide(self, effect: Effect, t: float) -> None:
-        """A reward (ours) or a stolen class (somebody else's) for the boss of its type: the one knocked
-        down, else the one that may be going down, else (its 「X打掉」 missed) the only one of the type. It
-        shows wherever the boss stood, so where it is says nothing. Two bosses it may be for: neither is
-        counted."""
+        """给它那个类型的大怪的奖励（我们的）或被抢类别（别人的）：被打倒的那只，
+        否则可能正在倒下的那只，否则（它的「X打掉」被漏掉）该类型唯一的那只。它
+        无论大怪站在哪里都显示在同一处，因此它在哪里说明不了什么。它可能属于两只大怪时：两只都不
+        计入。"""
         kind = self._boss_of.get(effect.class_id)
         bosses = [m for m in self._bosses() if m.t_appear <= effect.t_first]
         same = [m for m in bosses if kind is not None and m.leading()[0] == kind]
         chosen = self._down(same) or same
         if not chosen:
             if t - self._given.get(effect.class_id, -math.inf) <= _REPEAT_S:
-                effect.owner = -1  # the one already given, seen again after a gap
+                effect.owner = -1  # 已经分出去的那个，间隔之后再次看到
                 return
-            chosen = self._down(bosses)  # the boss's type misread
+            chosen = self._down(bosses)  # 大怪的类型被误读
         if not chosen:
-            return  # nobody's, for now
+            return  # 暂时不属于任何人
         if len(chosen) > 1:
             effect.owner = -1
             for mole in chosen:
@@ -1151,7 +1150,7 @@ class Tracker:
             self._end(slot, boss, t, vanished_at=None)
             slot.quiet_until = t + self._cooldown_s
 
-    # -- outcomes -----------------------------------------------------------------------------
+    # -- 结果 -----------------------------------------------------------------------------
 
     def _settle(self, t: float) -> list[Settled]:
         out: list[Settled] = []
@@ -1172,14 +1171,14 @@ class Tracker:
                 self._finish(mole, MoleOutcome.KILLED, t, out, role=mole.effect.role)
             else:
                 if any(e.owner is None and e.role in KILL_ROLES and self._could_claim(mole, e) for e in self._effects):
-                    mole.mark(CONTESTED_EFFECT)  # an effect that may be its own is still waiting for another
+                    mole.mark(CONTESTED_EFFECT)  # 可能属于它自己的特效仍在等另一只
                 self._judge_gone(mole, mole.t_last_seen - self._effect_lead_s, mole.deadline)
                 self._finish(mole, MoleOutcome.ESCAPED, t, out)
         self._pending = waiting
         return out
 
     def _boss_outcome(self, boss: Mole, t: float) -> tuple[MoleOutcome, ClassRole | None] | None:
-        """Killed (KILL_SELF: its reward; KILL_OTHER: stolen), escaped (timed out), or None: not yet."""
+        """被打掉（KILL_SELF：它的奖励；KILL_OTHER：被抢）、逃脱（超时），或 None：还没有。"""
         if boss.verdict is not None:
             return MoleOutcome.KILLED, boss.verdict
         waited = t - max(boss.t_last_seen, boss.t_sign) >= self._reward_wait_s
@@ -1188,7 +1187,7 @@ class Tracker:
                 return None
             self._judge_gone(boss, boss.t_last_seen, boss.t_vanish if boss.t_vanish is not None else t)
             return MoleOutcome.ESCAPED, None
-        if boss.leading()[0] in self._stolen_shown:  # only its own stolen class says it was stolen
+        if boss.leading()[0] in self._stolen_shown:  # 只有它自己的被抢类别才能说明它被抢了
             if not waited:
                 return None
             boss.mark(BOSS_UNRESOLVED)
@@ -1196,7 +1195,7 @@ class Tracker:
         return (MoleOutcome.KILLED, ClassRole.KILL_OTHER) if waited or self._displaced(boss) else None
 
     def _displaced(self, boss: Mole) -> bool:
-        """Another animal came up in the boss's place after the boss was last there."""
+        """大怪最后在那里之后，另一只动物出现在了大怪的位置上。"""
         region = self._regions.get(boss.slot)
         if region is None:
             return False
@@ -1206,8 +1205,8 @@ class Tracker:
         return any(other is not None and other is not boss and other.t_appear > since for other in others)
 
     def _tap_lost(self, mole: Mole) -> bool:
-        """A tap of it fell on a reward (the screen took no taps then), and more taps followed: how many it
-        took is off by that one. Its last tap may have knocked it out before the reward came."""
+        """它的一次点击落在了奖励上（那时屏幕不接受点击），之后又有更多点击：它用了
+        多少次因此偏差了那一次。它的最后一次点击可能在奖励出现之前就打掉了它。"""
         for click in mole.clicks[:-1]:
             at = click.t_down if click.t_down is not None else click.t_sent
             if any(span.blocking and span.start - _BLOCK_LEAD_S <= at <= span.end for span in self._unseen):
@@ -1224,7 +1223,7 @@ class Tracker:
             elif any(click.ok is False for click in mole.clicks):
                 reason = TAP_FAILED
             elif outcome is MoleOutcome.KILLED and len(mole.clicks) >= self._tap_limit(mole):
-                reason = MAX_CLICKS  # knocked out after the taps stopped: how many it takes is not known
+                reason = MAX_CLICKS  # 点击停止之后才被打掉：它需要多少次未知
             elif outcome is MoleOutcome.KILLED and not mole.clicks:
                 reason = NO_CLICKS
             elif outcome is MoleOutcome.KILLED and self._tap_lost(mole):
@@ -1249,14 +1248,14 @@ class Tracker:
             image_effect=effect.image if effect else None,
         ))
 
-    # -- what the loop and the page need ------------------------------------------------------
+    # -- 循环和页面需要的内容 ------------------------------------------------------
 
     def _tap_limit(self, mole: Mole) -> int:
         return self.config.max_clicks_per_boss if mole.boss else self.config.max_clicks_per_mole
 
     def targets(self) -> list[Target]:
-        """Nothing while a reward is on the screen; never a boss knocked down, nor one that may be going
-        down just now."""
+        """奖励在屏幕上时什么都没有；绝不包括被打倒的大怪，也不包括可能
+        正在倒下的大怪。"""
         if self.session_id is None or self.reward_showing:
             return []
         out: list[Target] = []
@@ -1268,7 +1267,7 @@ class Tracker:
                 continue
             if (mole.fall is not None and mole.t_last_seen - mole.t_held <= self._effect_lead_s
                     and mole.t_last_seen - mole.t_fall <= _FALL_WAIT_S):
-                continue  # its 「X打掉」 was on it a moment ago: it may be going down
+                continue  # 片刻之前它的「X打掉」在它身上：它可能正在倒下
             if len(mole.clicks) >= self._tap_limit(mole):
                 continue
             out.append(Target(slot=slot.index, uid=mole.uid, box=seen.box, clicks=len(mole.clicks),
@@ -1276,9 +1275,9 @@ class Tracker:
         return out
 
     def boss_up(self) -> bool:
-        """A boss stands in its place and is still to be hit: one of this session, not knocked down, below
-        its tap limit. Whether this very frame shows it does not matter (targets() asks for that): a boss
-        the model misses for a frame, or one behind a reward, is still up."""
+        """大怪站在它的位置上且仍需被击打：属于这个场次、没有被打倒、低于
+        它的点击上限。这一帧是否显示它并不重要（targets() 会问这个）：模型漏掉
+        一帧的大怪，或在奖励后面的大怪，仍然在场。"""
         if self.session_id is None:
             return False
         return any(
@@ -1287,7 +1286,7 @@ class Tracker:
             for mole in (slot.mole for slot in self._slots.values()))
 
     def add_click(self, uid: int, click: Click) -> bool:
-        """Count a tap ordered on a present animal; False when it is no longer there."""
+        """记录对在场动物下令的一次点击；它已经不在时为 False。"""
         for slot in self._slots.values():
             if slot.mole is not None and slot.mole.uid == uid:
                 slot.mole.clicks.append(click)
@@ -1295,8 +1294,8 @@ class Tracker:
         return False
 
     def view(self, t: float) -> list[SlotView]:
-        """Holes in order, then the boss slots in order."""
-        # A slot whose animal is gone shows it (the newest, if more wait) until its outcome is decided
+        """洞按顺序，然后大怪槽位按顺序。"""
+        # 动物已消失的槽位会显示它（如果有多个在等待，显示最新的），直到它的结果被判定
         ended = {mole.slot: mole for mole in self._pending}
         out: list[SlotView] = []
         for slot in sorted(self._slots.values(), key=lambda s: (s.index < 0, abs(s.index))):
@@ -1330,7 +1329,7 @@ class Tracker:
         return len(self._pending)
 
     def anchors(self, detections: Sequence[Detection]) -> list[tuple[float, float]]:
-        """Bottom middles of the sure moles (not bosses) of a frame: what hole calibration clusters."""
+        """一帧中确定的地鼠（不是大怪）的底部中央：洞校准所聚类的内容。"""
         return [
             ((found.x1 + found.x2) / 2, found.y2) for found in detections
             if self.role(found.class_id) is ClassRole.MOLE and found.confidence >= self.config.confidence

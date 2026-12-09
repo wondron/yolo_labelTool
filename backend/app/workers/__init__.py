@@ -1,1 +1,1 @@
-"""Background work that runs inside the API process."""
+"""在 API 进程内运行的后台工作。"""

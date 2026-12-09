@@ -1,4 +1,4 @@
-"""/api/auto-label and /api/videos/{key}/suggestions: labelling frames with a YOLO26 model."""
+"""/api/auto-label 和 /api/videos/{key}/suggestions：用 YOLO26 模型标注帧。"""
 
 from typing import Annotated
 

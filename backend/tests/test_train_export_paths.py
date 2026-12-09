@@ -1,4 +1,4 @@
-"""Path-policy patch: fixed runs/train, allowlist, wire-relative paths."""
+"""路径策略补丁：固定的 runs/train、白名单、通信相对路径。"""
 
 from __future__ import annotations
 
@@ -116,7 +116,7 @@ class StartTrainForceTest(unittest.TestCase):
             ), mock.patch.object(te, "_file_exists", side_effect=lambda p: Path(p).exists() or Path(p) == te.DEFAULT_PRETRAINED_WEIGHTS), mock.patch.object(
                 te, "DEFAULT_PRETRAINED_WEIGHTS", _touch(ws / "fake-pretrain.pt")
             ):
-                # Pretend pretrained exists
+                # 假装预训练模型存在
                 pre = _touch(ws / "fake-pretrain.pt")
                 with mock.patch.object(te, "DEFAULT_PRETRAINED_WEIGHTS", pre):
                     job = engine.start_train(
@@ -131,7 +131,7 @@ class StartTrainForceTest(unittest.TestCase):
         self.assertIn("--exist-ok", argv)
         self.assertEqual(argv[argv.index("--name") + 1], FIXED_NAME)
         self.assertTrue(argv[argv.index("--project") + 1].replace("\\", "/").endswith("/runs"))
-        # Wire snapshot: no abs pretrained
+        # 通信快照：没有绝对路径的预训练模型
         self.assertIsNone(job.used_weights_path)
         self.assertEqual(job.run_dir, FIXED_RUN_REL)
         self.assertNotIn(":", job.data_path or "")
@@ -156,7 +156,7 @@ class ExportDefaultWeightsTest(unittest.TestCase):
             root = Path(tmp)
             runs = root / "runs"
             _touch(runs / "train-7" / "weights" / "best.pt")
-            # No fixed best.pt
+            # 没有固定的 best.pt
             with mock.patch.object(te, "FIXED_BEST_PT", runs / "train" / "weights" / "best.pt"), mock.patch.object(
                 te, "_repo_root", return_value=root.resolve()
             ), mock.patch.object(te, "REPO_ROOT", root):

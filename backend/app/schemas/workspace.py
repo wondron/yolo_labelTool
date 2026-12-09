@@ -1,4 +1,4 @@
-"""GET / PUT /api/workspace: the save directory, and the limits the import page shows."""
+"""GET / PUT /api/workspace：保存位置，以及导入页面显示的上限。"""
 
 from pydantic import BaseModel, ConfigDict, Field
 

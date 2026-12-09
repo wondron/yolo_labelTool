@@ -1,9 +1,9 @@
-"""Who gets the next tap.
+"""下一次点击给谁。
 
-Any two taps are tap_interval_ms apart, two taps on one hole hole_interval_ms apart (the game needs that
-long to show a hit, so a tap is never spent on a mole that is already down). Among the moles ready for a
-tap, the one tapped longest ago goes first, one never tapped before all others, then the one that came
-first: with several moles up, the taps go round.
+任意两次点击间隔 tap_interval_ms，同一洞上的两次点击间隔 hole_interval_ms（游戏需要那么
+长时间才显示击中，因此点击绝不会浪费在已经倒下的地鼠上）。在准备好接受
+点击的地鼠中，最久没被点击的先来，从未被点击过的排在所有之前，然后是先出现的那只：
+有多只地鼠在场时，点击会轮流进行。
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from collections.abc import Sequence
 from app.services.whack.config import WhackConfig
 from app.services.whack.tracker import Target
 
-_SLACK_MS = 0.001  # clock arithmetic is not exact: an interval met to a microsecond is met
+_SLACK_MS = 0.001  # 时钟运算不精确：精确到微秒满足的间隔就算满足
 
 
 class Scheduler:
@@ -43,6 +43,6 @@ class Scheduler:
         self.last_any = now
         self._last_slot[target.slot] = now
         self._last_mole[target.uid] = now
-        if len(self._last_mole) > 256:  # moles long gone
+        if len(self._last_mole) > 256:  # 早已消失的地鼠
             for uid in sorted(self._last_mole, key=self._last_mole.__getitem__)[:128]:
                 del self._last_mole[uid]

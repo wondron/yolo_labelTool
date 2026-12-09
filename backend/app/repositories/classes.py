@@ -1,7 +1,7 @@
-"""classes.txt: one class per line, the line number (from 0) is the YOLO class id.
+"""classes.txt：每行一个类别，行号（从 0 开始）就是 YOLO 类别 id。
 
-The same file LabelImg and similar tools use. Ids are stored in every label file, so a line
-must never move: classes are appended, renamed in place, and only the last one can be removed.
+LabelImg 及类似工具使用的也是这个文件。id 存在每个标注文件中，因此一行
+绝不能移动：类别只能追加、原地改名，并且只能删除最后一个。
 """
 
 from __future__ import annotations
@@ -14,9 +14,9 @@ CLASS_NAME_MAX_LEN = 64
 
 class ClassesRepository:
     def list(self, workspace: Workspace) -> list[str]:
-        """The class names; the index of a name is its id."""
+        """类别名；名字的下标就是它的 id。"""
         try:
-            # utf-8-sig: Notepad may have put a BOM in front
+            # utf-8-sig：记事本可能在前面加了 BOM
             text = workspace.classes_file.read_text(encoding="utf-8-sig")
         except FileNotFoundError:
             return []
@@ -43,8 +43,8 @@ class ClassesRepository:
             return self._save(workspace, names)
 
     def remove_last(self, workspace: Workspace, class_id: int, used: int, suggested: int) -> list[str]:
-        """used, suggested: how many boxes have this class, confirmed and not (counted by the caller
-        under the same lock)."""
+        """used, suggested：有多少框使用这个类别，已确认的和未确认的（由调用方
+        在同一把锁下统计）。"""
         with workspace.lock:
             names = self.list(workspace)
             self._check_exists(names, class_id)
@@ -65,7 +65,7 @@ class ClassesRepository:
 
     @staticmethod
     def _check_free(names: list[str], name: str) -> None:
-        # Person and person as two classes is a typo, not a plan
+        # Person 和 person 作为两个类别是笔误，不是有意为之
         if name.casefold() in {other.casefold() for other in names}:
             raise errors.class_name_exists(f"类别「{name}」已存在")
 

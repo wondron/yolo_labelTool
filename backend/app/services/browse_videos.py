@@ -1,4 +1,4 @@
-"""What the pages show about videos and frames: the files on disk plus the running extraction."""
+"""页面上显示的关于视频和帧的内容：磁盘上的文件加上正在运行的抽帧。"""
 
 from __future__ import annotations
 
@@ -17,13 +17,13 @@ class VideoView:
     record: VideoRecord
     status: VideoStatus
     progress: float
-    added: int | None  # frames the latest import added; None when it ran in an earlier process
+    added: int | None  # 最近一次导入新增的帧；它在更早的进程中运行时为 None
     error: str | None
     frame_count: int
     done_count: int
     suggested_count: int
     skipped_count: int
-    cover_index: int | None  # the frame to show as the video's picture
+    cover_index: int | None  # 作为视频封面显示的帧
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +76,7 @@ class BrowseVideosUseCase:
             label = labels.get(frame_name(key, index))
             frames.append(FrameView(
                 index=index,
-                # For display; exact for constant frame rates
+                # 用于显示；对固定帧率是精确的
                 seconds=index / record.fps if record.fps else 0.0,
                 status=label.status if label else FrameStatus.PENDING,
                 has_boxes=label.has_boxes if label else False,
@@ -84,23 +84,23 @@ class BrowseVideosUseCase:
         return frames
 
     def delete(self, workspace: Workspace, key: str) -> None:
-        """The video with its frames and labels, after stopping its extraction."""
+        """停止抽帧之后的视频及其帧和标注。"""
         record = self._videos.get(workspace, key)
         with self._worker.hold(workspace, key), workspace.lock:
             self._videos.delete(workspace, record)
             self._worker.forget(workspace, key)
 
     def delete_frames(self, workspace: Workspace, key: str, indexes: Iterable[int]) -> int:
-        """Some frames of a video, each with its labels and thumbnail; returns how many of them were there
-        (asking again for one that is gone is not an error, so a request can be repeated). VIDEO_BUSY while
-        the video is being extracted.
+        """一个视频的部分帧，每帧带有它的标注和缩略图；返回其中有多少帧原本存在
+        （再次请求一个已经不在的帧不是错误，因此请求可以重复）。视频正在抽帧时为
+        VIDEO_BUSY。
 
-        Their numbers are added to the video's record first: importing the same video again, to make it
-        denser, does not bring them back, also when this stops halfway. Then frame by frame, the labels
-        before the image, each under the lock that saving an annotation takes: a save either finds the
-        frame and is deleted with it, or does not find it (FRAME_NOT_FOUND); an auto-labelling run checks
-        the image under the same lock before it writes a suggestion."""
-        self._videos.get(workspace, key)  # VIDEO_NOT_FOUND before anything is held
+        先把它们的编号加入视频的记录：再次导入同一个视频以使其
+        更密时不会把它们带回来，即使这里中途停下也一样。然后逐帧处理，先删标注
+        再删图像，每一帧都在保存标注所用的锁下进行：一次保存要么找到
+        该帧并随它一起被删除，要么找不到它（FRAME_NOT_FOUND）；自动标注运行在写入建议之前
+        会在同一把锁下检查图像。"""
+        self._videos.get(workspace, key)  # 在持有任何东西之前先 VIDEO_NOT_FOUND
         wanted = set(indexes)
         with self._worker.idle(workspace, key):
             with workspace.lock:
@@ -111,7 +111,7 @@ class BrowseVideosUseCase:
                 deleted = tuple(sorted({*record.deleted_frames, *gone}))
                 self._videos.save(workspace, replace(record, deleted_frames=deleted))
             for index in gone:
-                with workspace.lock:  # frame by frame: other windows can save in between
+                with workspace.lock:  # 逐帧处理：其他窗口可以在间隙中保存
                     self._labels.delete(workspace, key, frame_name(key, index))
                     self._videos.delete_frame(workspace, key, index)
         return len(gone)

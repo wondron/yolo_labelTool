@@ -1,4 +1,4 @@
-"""自动标注: what a model finds is a suggestion until a person confirms it."""
+"""自动标注：模型找到的内容在有人确认之前只是建议。"""
 
 import json
 import tempfile
@@ -21,16 +21,16 @@ except ImportError:
 
 
 class FakeDetector:
-    """Stands in for OnnxDetector: finds one pot per frame unless the test says otherwise."""
+    """代替 OnnxDetector：除非测试另有说明，每帧找到一个 pot。"""
 
     names = {0: "pot", 1: "spoon", 2: "spoon"}
     device = "CPU"
     failure: Exception | None = None
     found = [Detection(0, 0.9, 0.1, 0.2, 0.5, 0.6)]
-    entered: threading.Event | None = None  # set when a frame has arrived
-    release: threading.Event | None = None  # the frame is answered only then
-    loads = 0  # how often a model was loaded
-    asked: dict[int, int] | None = None  # the classes of the latest detect()
+    entered: threading.Event | None = None  # 一帧到达时设置
+    release: threading.Event | None = None  # 只有那时才回应这一帧
+    loads = 0  # 模型被加载了多少次
+    asked: dict[int, int] | None = None  # 最近一次 detect() 的类别
 
     def __init__(self, path, *, use_gpu, device_id):
         type(self).loads += 1
@@ -50,11 +50,11 @@ class AutoLabelCase(AppCase):
     def setUp(self):
         super().setUp()
         self.add_classes("锅", "铲子")
-        self.key = self.import_video(frames=30, fps=10)["key"]  # frames 0, 10, 20
+        self.key = self.import_video(frames=30, fps=10)["key"]  # 帧 0, 10, 20
         self.labels = self.save_dir / "labels" / self.key
         self.model = self.temp / "模型.onnx"
         self.model.write_bytes(b"read by the fake detector only")
-        self.detector = type("Detector", (FakeDetector,), {})  # every test changes its own copy
+        self.detector = type("Detector", (FakeDetector,), {})  # 每个测试修改自己的副本
         patcher = patch("app.services.auto_label.OnnxDetector", self.detector)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -78,9 +78,9 @@ class AutoLabelCase(AppCase):
         return self.wait_for_run()
 
     def hold_a_frame(self) -> None:
-        """Start a run and return while its first frame is with the model; self.let_go() lets it continue."""
+        """启动一次运行，并在它的第一帧还在模型那里时返回；self.let_go() 让它继续。"""
         self.detector.entered, self.detector.release = threading.Event(), threading.Event()
-        self.addCleanup(self.let_go)  # whatever happens, the thread has to end
+        self.addCleanup(self.let_go)  # 无论发生什么，线程都必须结束
         self.assertEqual(self.begin().status_code, 202)
         self.assertTrue(self.detector.entered.wait(20))
 
@@ -141,7 +141,7 @@ class SuggestionTest(AutoLabelCase):
         self.assertEqual((done.status_code, done.json()["status"]), (200, "done"))
         self.assertIsNone(done.json()["boxes"][0]["confidence"])
         self.assertEqual(self.files(), ["000000.auto", "000010.txt", "000020.auto"])
-        self.assertEqual((self.labels / f"{self.key}_000010.txt").read_text("utf-8").count(" "), 4)  # 5 columns
+        self.assertEqual((self.labels / f"{self.key}_000010.txt").read_text("utf-8").count(" "), 4)  # 5 列
         back = self.put(10, done.json()["version"], "suggested", frame["boxes"])
         self.assertEqual((back.json()["status"], back.json()["version"]), ("suggested", frame["version"]))
         self.assertEqual(self.read(10), frame)
@@ -155,8 +155,8 @@ class SuggestionTest(AutoLabelCase):
     def test_a_suggestion_never_gets_in_the_way_of_a_person(self):
         opened = self.read(10)["version"]
         self.run_model()
-        self.assertEqual(self.put(10, opened, "done", [box(1)]).status_code, 200)  # drawn before the model came
-        self.hold_a_frame()  # frame 0
+        self.assertEqual(self.put(10, opened, "done", [box(1)]).status_code, 200)  # 在模型到来之前画的
+        self.hold_a_frame()  # 帧 0
         self.assertEqual(self.put(0, self.read(0)["version"], "done", [box(1)]).status_code, 200)
         self.let_go()
         job = self.wait_for_run()
@@ -227,7 +227,7 @@ class RunTest(AutoLabelCase):
     def test_a_new_class_does_not_inherit_the_choices_of_a_deleted_one(self):
         self.run_model(class_map={"pot": 0, "spoon": 1})
         self.assertEqual(self.client.delete("/api/classes/1").status_code, 200)
-        self.add_classes("手")  # number 1 again
+        self.add_classes("手")  # 又是编号 1
         self.assertEqual(self.client.get("/api/auto-label").json()["choices"]["class_map"], {"pot": 0})
 
     def test_one_run_at_a_time_and_stopping_keeps_what_is_done(self):
@@ -237,8 +237,8 @@ class RunTest(AutoLabelCase):
         self.assertFails(self.begin(), 409, "AUTO_LABEL_BUSY")
         other = self.temp / "另一个"
         self.client.put("/api/workspace", json={"path": str(other)})
-        self.assertIsNone(self.client.get("/api/auto-label").json()["job"])  # not a run of this directory
-        self.client.delete("/api/auto-label")  # and not for this page to stop
+        self.assertIsNone(self.client.get("/api/auto-label").json()["job"])  # 不是这个目录的运行
+        self.client.delete("/api/auto-label")  # 也不该由这个页面停止
         self.client.put("/api/workspace", json={"path": str(self.save_dir)})
         self.assertEqual(self.client.delete("/api/auto-label").status_code, 200)
         self.let_go()
@@ -290,7 +290,7 @@ class RunTest(AutoLabelCase):
             self.assertIn(message, job["error"])
         self.detector.failure = None
         self.assertIn("重新读取模型", self.run_model(class_map={"person": 0})["error"])
-        self.assertEqual(self.run_model()["status"], "finished")  # a failure does not block the next run
+        self.assertEqual(self.run_model()["status"], "finished")  # 一次失败不会阻止下一次运行
 
     def test_a_video_deleted_meanwhile_leaves_nothing_behind(self):
         self.hold_a_frame()
@@ -321,7 +321,7 @@ class RunTest(AutoLabelCase):
 
 
 class DetectFrameTest(AutoLabelCase):
-    """One frame on request: the page puts what comes back in place of the frame's annotation."""
+    """按请求处理一帧：页面把返回的内容放到该帧标注的位置。"""
 
     def detect(self, index: int = 10, **changes):
         body = {"model_path": str(self.model), "confidence": 0.5, "class_map": {"pot": 0}}
@@ -337,13 +337,13 @@ class DetectFrameTest(AutoLabelCase):
         self.assertEqual(body["boxes"], [{"class_id": 0, "x1": 0.1, "y1": 0.2, "x2": 0.5, "y2": 0.6, "confidence": 0.9}])
         self.assertEqual(self.files(), before)
         self.assertEqual(self.read(10)["status"], "done")
-        # Saved by the page as a suggestion, it replaces the person's boxes
+        # 页面把它保存为建议时，它会替换人画的框
         version = self.read(10)["version"]
         self.assertEqual(self.put(10, version, "suggested", body["boxes"]).status_code, 200)
         self.assertEqual(self.files(), ["000010.auto"])
         frame = self.read(10)
         self.assertEqual(frame["status"], "suggested")
-        for name, value in body["boxes"][0].items():  # through the label file: 6 decimals
+        for name, value in body["boxes"][0].items():  # 经过标注文件：6 位小数
             self.assertAlmostEqual(frame["boxes"][0][name], value, places=6)
 
     def test_nothing_found(self):
@@ -356,10 +356,10 @@ class DetectFrameTest(AutoLabelCase):
         self.detector.found = [Detection(2, 0.8, 0.1, 0.1, 0.2, 0.2)]
         self.assertEqual([found["class_id"] for found in self.detect(class_map={}).json()["boxes"]], [2])
         self.assertEqual(self.detector.asked, {1: 2, 2: 2})
-        # What was chosen comes first, also for a class whose name the model has as well
+        # 已选择的优先，即使某个类别的名字模型也有
         self.detect(class_map={"pot": 0, "spoon": 1})
         self.assertEqual(self.detector.asked, {0: 0, 1: 1, 2: 1})
-        # Choices for classes this model or this save directory does not have are left out
+        # 这个模型或这个保存位置没有的类别的选择会被略过
         self.detect(class_map={"cup": 0, "pot": 7})
         self.assertEqual(self.detector.asked, {1: 2, 2: 2})
 
@@ -396,7 +396,7 @@ class LoadedModelTest(unittest.TestCase):
             self.addCleanup(model.close)
             with model.use(path) as first:
                 pass
-            with model.use(path) as again:  # within the time: the same one
+            with model.use(path) as again:  # 在时间内：同一个
                 self.assertIs(again, first)
             time.sleep(0.3)
             with model.use(path) as later:
@@ -408,14 +408,14 @@ class LoadedModelTest(unittest.TestCase):
 class RealModelTest(AutoLabelCase):
     def setUp(self):
         super().setUp()
-        patch.stopall()  # the real detector
+        patch.stopall()  # 真实的检测器
         save_colour_model(self.model)
 
     def read_model(self, path: Path | str):
         return self.client.post("/api/auto-label/model", json={"model_path": str(path)})
 
     def test_reading_the_classes(self):
-        for text in (self.model, f'"{self.model}"', f"  {self.model} "):  # as Explorer copies it
+        for text in (self.model, f'"{self.model}"', f"  {self.model} "):  # 像资源管理器复制的那样
             response = self.read_model(text)
             expected = {"ok": True, "model_path": str(self.model), "classes": ["red", "green", "blue"]}
             self.assertEqual((response.status_code, response.json()), (200, expected))
@@ -431,7 +431,7 @@ class RealModelTest(AutoLabelCase):
         self.assertFails(self.read_model(self.model), 422, "MODEL_INVALID")
 
     def test_from_the_video_to_the_label_file(self):
-        # The frames are dark, but the grey border around them is 114 of 255: every colour's mean is above 0.2
+        # 帧是暗的，但它们周围的灰色边框是 255 中的 114：每种颜色的均值都高于 0.2
         job = self.run_model(confidence=0.2, class_map={"red": 1})
         self.assertEqual((job["status"], job["labelled"], job["boxes"]), ("finished", 3, 3), job)
         (found,) = self.read(20)["boxes"]

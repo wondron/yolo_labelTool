@@ -1,4 +1,4 @@
-"""whack.db: what the writer thread stores, and the statistics read back."""
+"""whack.db：写入线程存储的内容，以及读回的统计。"""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ def click(n: int, *, ok: bool = True) -> Click:
 def settled(session_id: int, class_name: str, taps: int, outcome: MoleOutcome = MoleOutcome.KILLED, *,
             reason: str | None = None, role: ClassRole | None = ClassRole.KILL_SELF, uid: int = 1,
             at: float = 1.0, slot: int = 3) -> Settled:
-    """A mole first seen at `at` (the clock of the session's t_start), in hole 3 unless `slot` says else."""
+    """在 `at` 首次出现的地鼠（场次 t_start 的时钟），除非 `slot` 另有说明，否则在洞 3。"""
     killed = outcome is MoleOutcome.KILLED
     return Settled(
         uid=uid, session_id=session_id, slot=slot, class_id=0, class_name=class_name, vote_share=0.9,
@@ -93,7 +93,7 @@ class StoreCase(unittest.TestCase):
         self.assertEqual(stats["total_samples"], 7)
         self.assertAlmostEqual(mouse["share_of_samples"], 6 / 7, places=3)
         self.assertEqual(stats["reasons"], {"frame_gap": 1})
-        # every tap on the type counts, escaped and uncertain ones too; all of them were in a hole
+        # 对该类型的每次点击都计入，逃脱和不确定的也算；它们都在洞里
         self.assertEqual((mouse["taps"], mole["taps"]), (22, 16))
         self.assertEqual((mouse["kind"], mole["kind"]), ("small", "small"))
 
@@ -103,17 +103,17 @@ class StoreCase(unittest.TestCase):
         mouse, mole = stats["classes"]
         self.assertEqual(mouse["tap_split"], {"killed": 15, "stolen": 7, "escaped": 0, "uncertain": 0})
         self.assertEqual(mole["tap_split"], {"killed": 2, "stolen": 0, "escaped": 5, "uncertain": 9})
-        self.assertEqual((mouse["kill_seconds"], mole["kill_seconds"]), (2.0, 2.0))  # first seen → last seen
-        # one session of 9 s; the first tap fell 1.2 s after each was first seen (the uncertain one is left out)
+        self.assertEqual((mouse["kill_seconds"], mole["kill_seconds"]), (2.0, 2.0))  # 首次出现 → 最后出现
+        # 一个 9 s 的场次；第一次点击在每只首次出现后 1.2 s 落下（不确定的那只除外）
         self.assertEqual(stats["summary"], {"sessions": 1, "seconds": 9.0, "first_tap_ms": 1200})
         self.assertEqual(self.store.stats(session_id=99)["summary"], {"sessions": 0, "seconds": 0.0, "first_tap_ms": None})
 
     def test_what_the_next_one_will_take(self) -> None:
-        """The forecast reads the latest ones by when they were seen, not by when they were written."""
+        """预测按它们被看到的时间读取最近的那些，而不是按它们被写入的时间。"""
         session = self.store.begin_session(INFO, 0.0)
-        for n in range(30):  # the later ones first: 5 and 6 taps in turn
+        for n in range(30):  # 较晚的在前：5 次和 6 次点击轮流
             self.store.record(settled(session, "老鼠", 5 + n % 2, at=100.0 + n), keyframes=False)
-        for n in range(40):  # before them: 2 taps each
+        for n in range(40):  # 在它们之前：每次 2 次点击
             self.store.record(settled(session, "老鼠", 2, at=1.0 + n), keyframes=False)
         for n in range(4):
             self.store.record(settled(session, "鼹鼠", 3, at=200.0 + n), keyframes=False)
@@ -126,7 +126,7 @@ class StoreCase(unittest.TestCase):
         self.assertEqual(mouse["trend"], "up")
         self.assertLess(mouse["p_value"], 0.001)
         self.assertEqual((by_name["鼹鼠"]["forecast"]["expected"], by_name["鼹鼠"]["forecast"]["trend"]), (3, None))
-        # only our own kills: four 鼹鼠 are too few to say anything
+        # 只算我们自己的击杀：四只 鼹鼠 太少，说明不了什么
         self.assertIsNone({item["class_name"]: item for item in self.store.stats(effect_role="kill_self")["classes"]}
                           ["鼹鼠"]["forecast"])
 
@@ -184,17 +184,17 @@ class StoreCase(unittest.TestCase):
     def test_only_those_with_keyframes(self) -> None:
         session = self.fill()
         events = self.store.events(session_id=session, with_keyframes=True)
-        self.assertEqual(len(events), 7)  # of 9: two were recorded without
+        self.assertEqual(len(events), 7)  # 9 个中：两个记录时没有
         self.assertTrue(all(any(event["keyframes"].values()) for event in events))
         self.assertEqual(len(self.store.events(class_name="鼹鼠", with_keyframes=True)), 1)
 
     def test_events_by_kind(self) -> None:
-        """大怪 and 小怪 apart by where each was recorded, as the statistics tell them, whatever the type."""
+        """大怪 和 小怪 按各自被记录的位置区分，与统计的区分方式一样，与类型无关。"""
         session = self.store.begin_session(INFO, 0.0)
         bear = self.store.record(settled(session, "白熊", 30, MoleOutcome.ESCAPED, slot=-3), keyframes=False)
-        lion = self.store.record(settled(session, "狮子", 12, slot=-1), keyframes=False)  # a boss, no places known
+        lion = self.store.record(settled(session, "狮子", 12, slot=-1), keyframes=False)  # 大怪，位置未知
         mouse = self.store.record(settled(session, "老鼠", 2, slot=0), keyframes=False)
-        odd = self.store.record(settled(session, "老鼠", 5, slot=-2), keyframes=False)  # taken for a boss then
+        odd = self.store.record(settled(session, "老鼠", 5, slot=-2), keyframes=False)  # 当时被认为是大怪
         self.store.flush()
 
         def ids(**filters) -> list[int]:
@@ -224,11 +224,11 @@ class StoreCase(unittest.TestCase):
         self.fill()
         connection = sqlite3.connect(self.directory / "whack.db")
         self.addCleanup(connection.close)
-        with self.assertRaises(sqlite3.IntegrityError):  # uncertain needs a reason
+        with self.assertRaises(sqlite3.IntegrityError):  # 不确定需要一个原因
             connection.execute(
                 "INSERT INTO mole_events (session_id, slot, vote_share, votes, frames, outcome, clicks, t_appear,"
                 " t_confirm, t_last_seen, t_decided, created_at) VALUES (1, 0, 1, '{}', 1, 'uncertain', 0, 0, 0, 0, 0, '')")
-        with self.assertRaises(sqlite3.IntegrityError):  # killed needs its effect
+        with self.assertRaises(sqlite3.IntegrityError):  # 被打掉需要它的特效
             connection.execute(
                 "INSERT INTO mole_events (session_id, slot, vote_share, votes, frames, outcome, clicks, t_appear,"
                 " t_confirm, t_last_seen, t_decided, created_at) VALUES (1, 0, 1, '{}', 1, 'killed', 0, 0, 0, 0, 0, '')")
@@ -291,15 +291,15 @@ class ForecastCase(unittest.TestCase):
         self.assertEqual(forecast(self.BEFORE + [2, 3, 3, 4] * 7 + [3, 3])["trend"], "flat")
         self.assertEqual(forecast(self.BEFORE + [3, 4, 4, 5] * 7 + [4, 4])["trend"], "up")
         self.assertEqual(forecast(self.BEFORE + [1, 2, 2, 3] * 7 + [2, 2])["trend"], "down")
-        # a little more on average, as chance gives often enough: no trend
+        # 平均略多一点，偶然也常会这样：没有趋势
         self.assertEqual(forecast(self.BEFORE + [2, 3, 3, 4] * 6 + [3, 4, 4, 4, 3, 3])["trend"], "flat")
 
     def test_ranks(self) -> None:
         self.assertIsNone(rank_shift([], [1, 2]))
         self.assertEqual(rank_shift([1, 1], [1, 1, 1]), (0.0, 1.0))
-        effect, p = rank_shift([5, 6, 7], [1, 2, 3])  # every one of the first above every one of the second
+        effect, p = rank_shift([5, 6, 7], [1, 2, 3])  # 第一组的每一个都高于第二组的每一个
         self.assertEqual(effect, 1.0)
-        self.assertAlmostEqual(p, 0.0809, places=4)  # scipy.stats.mannwhitneyu, asymptotic, with continuity
+        self.assertAlmostEqual(p, 0.0809, places=4)  # scipy.stats.mannwhitneyu，渐近，带连续性修正
         effect, p = rank_shift([1, 2, 2, 3], [2, 3, 3, 4, 4])
         self.assertAlmostEqual(effect, -0.7, places=6)
         self.assertAlmostEqual(p, 0.0978, places=4)
@@ -308,14 +308,14 @@ class ForecastCase(unittest.TestCase):
 class PiecesCase(unittest.TestCase):
     def test_a_session_cut_into_pieces(self) -> None:
         self.assertEqual([pieces(duration, 60) for duration in (0, 59, 60, 61, 85, 130)], [1, 1, 1, 1, 2, 2])
-        self.assertEqual(pieces(3930, 600), 7)  # the last 330 s stay a piece of their own
-        self.assertEqual(pieces(3610, 600), 6)  # the last 10 s join the piece before
-        self.assertEqual(pieces(5000, 0), 1)  # one piece per session
+        self.assertEqual(pieces(3930, 600), 7)  # 最后 330 s 保持为单独的一个片段
+        self.assertEqual(pieces(3610, 600), 6)  # 最后 10 s 并入前一个片段
+        self.assertEqual(pieces(5000, 0), 1)  # 每个场次一个片段
 
     def test_the_width_picked_on_its_own(self) -> None:
-        self.assertEqual(auto_width([440.6, 3930.0, 4451.7]), 300)  # 2 + 13 + 15 pieces
+        self.assertEqual(auto_width([440.6, 3930.0, 4451.7]), 300)  # 2 + 13 + 15 个片段
         self.assertEqual(auto_width([600.0]), 60)
-        self.assertEqual(auto_width([60.0] * 31), 0)  # more sessions than pieces: one piece each
+        self.assertEqual(auto_width([60.0] * 31), 0)  # 场次多于片段：每个一个片段
         self.assertEqual(auto_width([]), 60)
 
     def test_hours_of_the_day(self) -> None:
@@ -327,7 +327,7 @@ class PiecesCase(unittest.TestCase):
 
 class TrendCase(StoreCase):
     def session(self, t_start: float = 100.0, length: float = 130.0) -> int:
-        """Small moles from just before the start to 75 s, a boss at 70 s; it ends after `length` s."""
+        """从开始前一点到 75 s 的小怪，70 s 时一只大怪；它在 `length` s 后结束。"""
         session = self.store.begin_session(INFO, t_start)
         moles = [
             settled(session, "老鼠", 0, MoleOutcome.UNCERTAIN, reason="started_midway", at=t_start - 5),
@@ -352,10 +352,10 @@ class TrendCase(StoreCase):
         session = self.session()
         trend = self.store.trend(width=60)
         self.assertEqual(trend["width"], 60)
-        # 130 s: a minute, then the rest (the last 10 s are too short to stand alone)
+        # 130 s：一分钟，然后是剩余部分（最后 10 s 太短，不能单独成片段）
         self.assertEqual([(b["session_id"], b["offset_s"], b["seconds"], b["hour"]) for b in trend["buckets"]],
                          [(session, 0.0, 60.0, None), (session, 60.0, 70.0, None)])
-        # nothing was taken out of it (数据管理): tapping went on for as long as each piece is
+        # 没有从中移出任何内容（数据管理）：每一段的时长内点击一直在继续
         self.assertEqual([b["span_s"] for b in trend["buckets"]], [60.0, 70.0])
         self.assertEqual({b["span_s"] for b in self.store.trend(axis="hour")["buckets"]}, {None})
         started = datetime.fromisoformat(trend["buckets"][0]["start"])
@@ -364,7 +364,7 @@ class TrendCase(StoreCase):
         small, boss = trend["kinds"]
         self.assertEqual((small["key"], small["kind"], small["class_name"]), ("small", "small", None))
         first, second = small["cells"]
-        # the one seen before the start is in the first piece
+        # 开始前看到的那只在第一个片段中
         self.assertEqual((first["moles"], first["killed"], first["stolen"], first["escaped"], first["uncertain"],
                           first["taps"]), (5, 2, 1, 1, 1, 14))
         self.assertEqual((first["samples"], first["median"], first["p25"], first["p75"]), (3, 3, 2.5, 4.0))
@@ -389,7 +389,7 @@ class TrendCase(StoreCase):
 
     def test_widths(self) -> None:
         self.session()
-        self.assertEqual(self.store.trend()["width"], 60)  # picked on its own
+        self.assertEqual(self.store.trend()["width"], 60)  # 单独选中
         whole = self.store.trend(width=0)
         self.assertEqual([(b["offset_s"], b["seconds"]) for b in whole["buckets"]], [(0.0, 130.0)])
         self.assertEqual(whole["kinds"][0]["cells"][0]["moles"], 6)
@@ -405,7 +405,7 @@ class TrendCase(StoreCase):
         self.assertEqual(sum(cell["moles"] for cell in only["kinds"][0]["cells"]), 6)
 
     def test_a_session_without_an_end(self) -> None:
-        # the backend stopped while tapping: the session lasts till its last outcome
+        # 点击期间后端停止了：场次持续到它的最后一个结果
         session = self.store.begin_session(INFO, 0.0)
         self.store.record(settled(session, "老鼠", 2, at=100.0), keyframes=False)
         self.store.flush()

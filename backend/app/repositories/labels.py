@@ -1,15 +1,15 @@
-"""Label files: the boxes of one frame, in the format YOLO trains on.
+"""标注文件：一帧的框，格式为 YOLO 训练所用的格式。
 
-    labels/<key>/<key>_000123.txt    one line per box: `class cx cy w h`, normalized to the image
-    labels/<key>/<key>_000123.skip   the frame is skipped
-    labels/<key>/<key>_000123.auto   boxes a model found and nobody has checked: `class cx cy w h confidence`
+    labels/<key>/<key>_000123.txt    每个框一行：`class cx cy w h`，按图像归一化
+    labels/<key>/<key>_000123.skip   该帧被跳过
+    labels/<key>/<key>_000123.auto   模型找到但还没有人检查的框：`class cx cy w h confidence`
 
-No .txt: not annotated yet. An empty .txt: checked, there is nothing to find (a background
-image). The boxes of a skipped frame stay in its .txt, so un-skipping brings them back.
+没有 .txt：尚未标注。空的 .txt：已检查，没有可找的东西（背景
+图）。被跳过的帧的框仍留在它的 .txt 中，因此取消跳过会把它们带回来。
 
-A suggestion (.auto) only counts while there is neither .txt nor .skip, and becomes the .txt when
-someone confirms it. It has a file of its own so that nothing that reads YOLO labels, training
-included, can take it for an annotation.
+建议（.auto）只在既没有 .txt 也没有 .skip 时才算数，有人确认时它会成为 .txt。
+它有自己的文件，这样任何读取 YOLO 标注的东西，包括训练，
+都不会把它当作标注。
 """
 
 from __future__ import annotations
@@ -29,35 +29,35 @@ from app.repositories.workspace import Workspace, atomic_write, remove_file
 
 @dataclass(frozen=True, slots=True)
 class Box:
-    """Top-left (x1, y1) and bottom-right (x2, y2) as fractions of the image size."""
+    """左上角 (x1, y1) 和右下角 (x2, y2)，以图像尺寸的比例表示。"""
 
     class_id: int
     x1: float
     y1: float
     x2: float
     y2: float
-    confidence: float | None = None  # how sure the model was; only suggestions have one
+    confidence: float | None = None  # 模型有多确定；只有建议才有
 
 
 @dataclass(frozen=True, slots=True)
 class Annotation:
     status: FrameStatus
     boxes: list[Box]
-    # Changes whenever .txt or .skip change, whoever wrote them; a save must name the version it edits.
-    # Suggestions do not count: one that arrives while a person annotates must not block their save
+    # 每当 .txt 或 .skip 变化时都会变，无论是谁写的；保存时必须指明它所编辑的版本。
+    # 建议不算：人正在标注时到来的建议不能阻止其保存
     version: str
 
 
 @dataclass(frozen=True, slots=True)
 class FrameLabel:
-    """What a directory listing tells about a frame, without reading its label file."""
+    """目录列表能告诉你的关于一帧的信息，无需读取它的标注文件。"""
 
     status: FrameStatus
     has_boxes: bool
 
 
 def format_label(boxes: Iterable[Box], *, suggestion: bool = False) -> str:
-    """The text of a label file. 6 decimals is 0.004 px on a 4K frame."""
+    """标注文件的文本。6 位小数在 4K 帧上相当于 0.004 px。"""
     lines = []
     for box in boxes:
         values = [(box.x1 + box.x2) / 2, (box.y1 + box.y2) / 2, box.x2 - box.x1, box.y2 - box.y1]
@@ -68,7 +68,7 @@ def format_label(boxes: Iterable[Box], *, suggestion: bool = False) -> str:
 
 
 def parse_label(text: str, source: str, *, suggestion: bool = False) -> list[Box]:
-    """YOLO does not accept a confidence in the labels it trains on, so only suggestions may have one."""
+    """YOLO 不接受训练标注中的置信度，因此只有建议可以带有它。"""
     boxes = []
     for number, line in enumerate(text.splitlines(), start=1):
         parts = line.split()
@@ -95,7 +95,7 @@ def _parse_line(parts: list[str], columns: tuple[int, ...]) -> Box | None:
     confidence = min(max(rest[0], 0.0), 1.0) if rest else None
     if class_number < 0 or not class_number.is_integer() or width <= 0 or height <= 0:
         return None
-    # Other tools round half a pixel over the edge; anything further out is not a box in this image
+    # 其他工具会把半个像素的越界取整回来；再往外的就不是这张图里的框
     x1, y1, x2, y2 = cx - width / 2, cy - height / 2, cx + width / 2, cy + height / 2
     if min(x1, y1) < -0.01 or max(x2, y2) > 1.01:
         return None
@@ -112,7 +112,7 @@ def _version(label: bytes | None, skipped: bool) -> str:
 
 class LabelsRepository:
     def read(self, workspace: Workspace, key: str, name: str) -> Annotation:
-        """name: the frame's file name without extension."""
+        """name：帧的文件名，不含扩展名。"""
         label_path, skip_path, suggestion_path = self._paths(workspace, key, name)
         label, skipped = self._read_files(label_path, skip_path)
         if label is None and not skipped:
@@ -124,16 +124,16 @@ class LabelsRepository:
     def write(
         self, workspace: Workspace, key: str, name: str, *, version: str, status: FrameStatus, boxes: list[Box]
     ) -> Annotation:
-        """Replace the annotation, unless the files changed since `version` was read."""
+        """替换标注，除非文件自读取 `version` 之后发生了变化。"""
         label_path, skip_path, suggestion_path = self._paths(workspace, key, name)
         with workspace.lock:
             label, skipped = self._read_files(label_path, skip_path)
             if _version(label, skipped) != version:
                 raise errors.frame_conflict("这一帧的标注已被别的窗口或工具修改，请重新加载后再改")
-            # The skip marker is written first and removed last: if this stops halfway, a frame that
-            # was or is being skipped never ends up in the dataset
+            # 跳过标记最先写入、最后删除：如果中途停下，一个曾经或正在被跳过的帧
+            # 绝不会进入数据集
             if status in (FrameStatus.PENDING, FrameStatus.SUGGESTED):
-                if status is FrameStatus.SUGGESTED:  # a confirmation was undone
+                if status is FrameStatus.SUGGESTED:  # 一次确认被撤销了
                     label_path.parent.mkdir(exist_ok=True)
                     atomic_write(suggestion_path, format_label(boxes, suggestion=True).encode("ascii"), durable=True)
                 else:
@@ -152,20 +152,20 @@ class LabelsRepository:
                 label_path.unlink(missing_ok=True)
             if status is FrameStatus.DONE:
                 skip_path.unlink(missing_ok=True)
-            suggestion_path.unlink(missing_ok=True)  # decided
+            suggestion_path.unlink(missing_ok=True)  # 已决定
             return self._annotation(label, status is FrameStatus.SKIPPED, label_path.name)
 
     def delete(self, workspace: Workspace, key: str, name: str) -> None:
-        """Every label file of the frame, its suggestion included. Hold workspace.lock. The skip marker goes
-        last: if this stops halfway, a skipped frame never turns into an annotated one."""
+        """这一帧的所有标注文件，包括它的建议。需持有 workspace.lock。跳过标记最后
+        删除：如果中途停下，被跳过的帧绝不会变成已标注的帧。"""
         label_path, skip_path, suggestion_path = self._paths(workspace, key, name)
         for path in (suggestion_path, label_path, skip_path):
             remove_file(path)
 
-    # -- suggestions ----------------------------------------------------------------------
+    # -- 建议 ----------------------------------------------------------------------
 
     def suggest(self, workspace: Workspace, key: str, name: str, boxes: list[Box]) -> bool:
-        """Replace what a model suggests for a frame. False, and nothing changes, once a person has decided."""
+        """替换模型对一帧的建议。一旦有人已经决定，返回 False 且什么都不改。"""
         label_path, skip_path, suggestion_path = self._paths(workspace, key, name)
         with workspace.lock:
             if label_path.exists() or skip_path.exists():
@@ -178,7 +178,7 @@ class LabelsRepository:
             return True
 
     def clear_suggestions(self, workspace: Workspace, key: str) -> int:
-        """Remove every suggestion of a video; returns how many frames had one."""
+        """删除一个视频的所有建议；返回有多少帧曾有建议。"""
         with workspace.lock:
             labels = self.overview(workspace, key).values()
             count = sum(label.status is FrameStatus.SUGGESTED for label in labels)
@@ -192,10 +192,10 @@ class LabelsRepository:
         except FileNotFoundError:
             return []
 
-    # -- whole folders --------------------------------------------------------------------
+    # -- 整个文件夹 --------------------------------------------------------------------
 
     def overview(self, workspace: Workspace, key: str) -> dict[str, FrameLabel]:
-        """Frame name -> label state, from one directory listing. Frames not in it are pending."""
+        """帧名 -> 标注状态，来自一次目录列表。不在其中的帧为 pending。"""
         sizes: dict[str, int] = {}
         skipped: set[str] = set()
         suggested: set[str] = set()
@@ -220,16 +220,16 @@ class LabelsRepository:
         return {name: FrameLabel(FrameStatus.SUGGESTED, has_boxes=True) for name in suggested} | found
 
     def class_usage(self, workspace: Workspace) -> Counter[int]:
-        """Boxes per class id over every label file, skipped frames included."""
+        """所有标注文件中每个类别 id 的框数，包括被跳过的帧。"""
         usage: Counter[int] = Counter()
         for path in workspace.labels_dir.glob("*/*.txt"):
-            if path.name == "classes.txt":  # LabelImg keeps its class list next to the labels
+            if path.name == "classes.txt":  # LabelImg 把它的类别列表放在标注旁边
                 continue
             usage.update(box.class_id for box in parse_label(self._decode(path.read_bytes(), path.name), path.name))
         return usage
 
     def suggested_usage(self, workspace: Workspace) -> Counter[int]:
-        """The same for the suggestions that wait to be confirmed."""
+        """对等待确认的建议做同样的事。"""
         usage: Counter[int] = Counter()
         for path in workspace.labels_dir.glob("*/*.auto"):
             usage.update(box.class_id for box in self._read_suggestion(path))

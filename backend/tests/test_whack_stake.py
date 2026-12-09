@@ -1,6 +1,6 @@
-"""自动倍率 end to end: the real engine plays a game in memory that has the game's own controls (the stake
-with its arrows and its panel, the balance, the other players' seats: tests.whack_support.Table), through the
-same HTTP the page uses. What a tap cost is taken from the game, not from what the engine believes."""
+"""自动倍率 端到端：真实引擎在内存中玩一个带有游戏自身控件的游戏（带箭头和面板的
+倍率、余额、其他玩家的座位：tests.whack_support.Table），通过页面使用的
+同一套 HTTP。一次点击的花费取自游戏，而不是引擎所认为的。"""
 
 from __future__ import annotations
 
@@ -30,17 +30,17 @@ from tests.whack_support import (
     Table,
 )
 
-LONG = 12.0  # seconds an animal stays up when the test says when it is over
+LONG = 12.0  # 测试说明动物何时结束时，它在场上的秒数
 
 
 class StakeCase(WhackCase):
     def game(self, script: list[Spawn], **table) -> FakeGame:
-        """A game with the controls of TABLE_HUD, which the engine is told to read."""
+        """带有 TABLE_HUD 控件的游戏，引擎被告知去读取它。"""
         self.engine.hud = TABLE_HUD
         return FakeGame(script=sorted(script, key=lambda spawn: spawn.at), size=FRAME, table=Table(**table))
 
     def auto(self, **changes) -> None:
-        """自动倍率 on, with lifetimes that fit the animals the tests keep up for long."""
+        """开启 自动倍率，存活时长与测试长时间保持在场上的动物相匹配。"""
         lifetimes = {**FAST_CONFIG["class_life_ms"],
                      **{NAMES[class_id]: int(LONG * 1000) for class_id in (MOUSE, BEAR, LION)}}
         response = self.client.put("/api/whack/config", json={**FAST_CONFIG, "class_life_ms": lifetimes,
@@ -53,7 +53,7 @@ class StakeCase(WhackCase):
         return started.json()["session"]["id"]
 
     def settle(self, game: FakeGame, timeout: float = 25.0) -> dict:
-        """The game played out and every animal's outcome known."""
+        """游戏玩完，每只动物的结果已知。"""
         return self.wait_for(lambda status: game.over and status["loop"]["pending"] == 0
                              and all(slot["state"] in ("empty", "cooldown") for slot in status["slots"]),
                              timeout=timeout)
@@ -66,8 +66,8 @@ class AutoCase(StakeCase):
     def test_a_boss_alone_is_played_at_the_boss_stake(self) -> None:
         game = self.game([
             Spawn(0.4, 0, MOUSE, 3),
-            Spawn(2.6, -3, BEAR, 12, lifetime=LONG),  # alone at the table by then: the seats took 2 s to say so
-            Spawn(2.8, 9, DOG, 999, lifetime=2.5),  # a small one up beside the boss: never at the boss stake
+            Spawn(2.6, -3, BEAR, 12, lifetime=LONG),  # 到那时桌上只剩自己：座位花了 2 s 才说明这一点
+            Spawn(2.8, 9, DOG, 999, lifetime=2.5),  # 大怪旁边有一只小的在场：绝不用大怪倍率
             Spawn(8.0, 4, MOLE, 2),
         ])
         self.auto()
@@ -81,9 +81,9 @@ class AutoCase(StakeCase):
         self.assertEqual((table.taps, table.stake), (["up", "down"], 100))
         small = [stake for class_id, stake in game.costs if class_id != BEAR]
         boss = [stake for class_id, stake in game.costs if class_id == BEAR]
-        self.assertEqual(set(small), {100})  # what the game charged, not what we believed
+        self.assertEqual(set(small), {100})  # 游戏收取的，而不是我们以为的
         self.assertEqual(len(boss), 12)
-        self.assertEqual(boss, sorted(boss))  # at the low stake until the boss stake was set, then at that
+        self.assertEqual(boss, sorted(boss))  # 在大怪倍率被设置之前用低倍率，之后用那个
         self.assertGreaterEqual(boss.count(1000), 4)
         self.assertEqual(sorted((kill.class_id, kill.taps) for kill in game.kills), [(MOUSE, 3), (MOLE, 2), (BEAR, 12)])
         self.assertEqual((status["stake"]["why"], status["stake"]["taps"], status["stake"]["others"],
@@ -94,7 +94,7 @@ class AutoCase(StakeCase):
         self.assertEqual(log, [("auto", "arrows", 100, 1000, 1000, "done", 1),
                                ("auto", "arrows", 1000, 100, 100, "done", 1)])
 
-        # every tap on record with what it cost and what we had
+        # 记录在案的每次点击，附带它的花费和我们拥有的
         self.client.post("/api/whack/stop")
         taps = {}
         for event in self.events(session):
@@ -133,16 +133,16 @@ class AutoCase(StakeCase):
         time.sleep(0.8)
         after = game.costs[since:]
         self.assertEqual({stake for _, stake in after}, {100})
-        self.assertEqual({class_id for class_id, _ in after}, {BEAR, MOUSE})  # both again, at the low stake
+        self.assertEqual({class_id for class_id, _ in after}, {BEAR, MOUSE})  # 两个都再来一次，用低倍率
         self.assertEqual({stake for class_id, stake in game.costs if class_id == MOUSE}, {100})
-        # they leave: once the seat has been empty for a while, back to the boss stake
+        # 他们离开：座位空了一会儿之后，回到大怪倍率
         game.table.seats[1] = None
         self.wait_for(lambda status: status["stake"]["current"] == 1000 and status["stake"]["sure"])
         self.assertEqual(game.table.taps, ["up", "down", "up"])
         self.assertEqual({stake for class_id, stake in game.costs if class_id == MOUSE}, {100})
 
     def test_a_reward_does_not_lower_the_stake_while_another_boss_is_up(self) -> None:
-        """Behind a reward nobody can tell who is at the table. That is no reason to go down and up again."""
+        """奖励后面没人能分辨桌上有谁。那不是先降再升的理由。"""
         game = self.game([Spawn(2.6, -2, BEAR, 8, lifetime=LONG), Spawn(2.6, -4, LION, 999, lifetime=LONG)])
         self.auto()
         self.connect(game)
@@ -150,7 +150,7 @@ class AutoCase(StakeCase):
         self.wait_for(lambda status: any(kill.class_id == BEAR for kill in game.kills))
         self.assertEqual(game.table.stake, 1000)
         since = len(game.costs)
-        # its reward comes and goes (the controls are dim meanwhile), and the lion is tapped on at the boss stake
+        # 它的奖励出现又消失（期间控件变暗），狮子在大怪倍率下继续被点击
         self.wait_for(lambda status: len(game.costs) >= since + 5 and not status["reward_showing"], timeout=15)
         self.assertEqual(game.table.taps, ["up"])
         self.assertEqual({stake for _, stake in game.costs[since:]}, {1000})
@@ -167,7 +167,7 @@ class AutoCase(StakeCase):
         stake = self.stake()
         self.assertEqual((game.taps, stake["current"], stake["seen"], stake["sure"], stake["fits"]),
                          ([], None, False, False, True))
-        game.table.hidden = False  # the controls show again: it is read, and the taps begin
+        game.table.hidden = False  # 控件再次显示：它被读取，点击开始
         self.settle(game)
         self.assertEqual([(kill.class_id, kill.taps) for kill in game.kills], [(MOUSE, 3)])
         self.assertEqual(game.costs, [(MOUSE, 100)] * 3)
@@ -197,7 +197,7 @@ class AutoCase(StakeCase):
         self.assertEqual((status["stake"]["why"], status["stake"]["wanted"], status["stake"]["taps"]), ("idle", None, None))
         taps = len(game.taps)
         time.sleep(0.4)
-        self.assertEqual(len(game.taps), taps)  # and nothing more
+        self.assertEqual(len(game.taps), taps)  # 并且没有更多
 
     def test_switching_it_off_while_tapping_puts_the_low_stake_back_first(self) -> None:
         game = self.game([Spawn(2.6, -3, BEAR, 999, lifetime=LONG), Spawn(2.6, 0, MOUSE, 999, lifetime=LONG)])
@@ -213,7 +213,7 @@ class AutoCase(StakeCase):
         time.sleep(0.6)
         self.assertEqual({stake for _, stake in game.costs}, {100, 1000})
         self.assertEqual({stake for class_id, stake in game.costs if class_id == MOUSE}, {100})
-        self.assertEqual({class_id for class_id, _ in game.costs[since:]}, {BEAR, MOUSE})  # tapping goes on
+        self.assertEqual({class_id for class_id, _ in game.costs[since:]}, {BEAR, MOUSE})  # 点击继续
 
     def test_a_balance_too_small_keeps_the_low_stake(self) -> None:
         game = self.game([Spawn(2.6, -3, BEAR, 8, lifetime=LONG)], balance=300_000)
@@ -235,7 +235,7 @@ class AutoCase(StakeCase):
         self.assertEqual(game.table.taps, ["up", "up"])
 
     def test_arrows_that_do_nothing(self) -> None:
-        """The stake stays high, so nothing is tapped, and the page is told why."""
+        """倍率保持高档，因此什么都不点击，并告诉页面原因。"""
         game = self.game([Spawn(0.3, 0, MOUSE, 3, lifetime=LONG)], stake=1000, arrows_dead=True)
         self.auto()
         self.connect(game)
@@ -247,13 +247,13 @@ class AutoCase(StakeCase):
                          (1000, 100, "nothing"))
         latest = status["stake"]["log"][0]
         self.assertEqual((latest["status"], latest["taps"], latest["before"], latest["after"]), ("failed", 3, 1000, None))
-        game.table.arrows_dead = False  # they work again: the next try, a few seconds on, sets it
+        game.table.arrows_dead = False  # 它们又起作用了：几秒后的下一次尝试设置它
         self.settle(game)
         self.assertEqual(game.costs, [(MOUSE, 100)] * 3)
         self.assertIsNone(self.stake()["error"])
 
     def test_a_layout_of_another_screen_leaves_everything_as_it_was(self) -> None:
-        game = FakeGame(script=[Spawn(0.3, 0, MOUSE, 3)])  # 320 × 148: not the shape the controls were measured on
+        game = FakeGame(script=[Spawn(0.3, 0, MOUSE, 3)])  # 320 × 148：不是控件被测量的形状
         self.assertEqual(self.engine.hud, DEFAULT_HUD)
         self.auto()
         self.connect(game)
@@ -278,12 +278,12 @@ class AutoCase(StakeCase):
         self.client.post("/api/whack/stop")
         [mouse] = [event for event in self.events(session) if event["class_name"] == "老鼠"]
         detail = self.client.get(f"/api/whack/events/{mouse['id']}").json()["event"]
-        self.assertEqual({tap["stake"] for tap in detail["taps"]}, {1000})  # still on record with every tap
+        self.assertEqual({tap["stake"] for tap in detail["taps"]}, {1000})  # 仍然记录在案，附带每次点击
 
 
 class ByHandCase(StakeCase):
     def set(self, stake: int, method: str | None = None) -> dict:
-        """Ordered and over: the status then, with what became of it first in its log."""
+        """已下令并已结束：那时的状态，日志中第一条是它的结果。"""
         before = self.stake()["log"]
         body = {"stake": stake} if method is None else {"stake": stake, "method": method}
         response = self.client.post("/api/whack/stake", json=body)
@@ -304,7 +304,7 @@ class ByHandCase(StakeCase):
                           entry["after"], entry["fell_back"]), ("manual", "arrows", "done", 2, 100, 10_000, False))
         stake = self.set(100)
         self.assertEqual((game.table.stake, game.table.taps), (100, ["up", "up", "down", "down"]))
-        stake = self.set(100)  # there already: no tap, and said so
+        stake = self.set(100)  # 已经是了：不点击，并说明了
         self.assertEqual((len(game.table.taps), stake["log"][0]["taps"], stake["log"][0]["status"]), (4, 0, "done"))
         self.assertEqual(stake["changes"], 2)
 
@@ -316,7 +316,7 @@ class ByHandCase(StakeCase):
         self.assertEqual((game.table.stake, game.table.taps, game.table.panel_open), (200_000, ["box", "200000"], False))
         self.assertEqual((stake["log"][0]["method"], stake["log"][0]["taps"], stake["log"][0]["fell_back"]),
                          ("panel", 2, False))
-        # a panel that stays open after the choice is closed again
+        # 选择之后仍然打开的面板会被再次关闭
         game.table.panel_stays = True
         self.set(1000, "panel")
         self.assertEqual((game.table.stake, game.table.taps[2:], game.table.panel_open), (1000, ["box", "1000", "box"], False))
@@ -330,7 +330,7 @@ class ByHandCase(StakeCase):
         self.assertEqual((stake["log"][0]["status"], stake["log"][0]["fell_back"]), ("done", True))
 
     def test_a_stake_that_shows_late_is_not_tapped_twice(self) -> None:
-        """The frames right after a tap still show the old stake: that is no reason to tap again."""
+        """点击之后紧接着的帧仍显示旧倍率：那不是再次点击的理由。"""
         game = self.game([], lag=0.3)
         self.connect(game)
         self.wait_for(lambda status: status["stake"]["sure"])
@@ -354,7 +354,7 @@ class ByHandCase(StakeCase):
         self.connect(game)
         self.wait_for(lambda status: status["stake"]["sure"])
         self.assertEqual(self.client.post("/api/whack/stake", json={"stake": 1000}).status_code, 202)
-        # one at a time, and nothing else by hand meanwhile
+        # 一次一个，期间不能手动做别的
         self.assertFails(self.client.post("/api/whack/stake", json={"stake": 100}), 409, "WHACK_BUSY")
         self.assertFails(self.client.post("/api/whack/operate", json={"kind": "back"}), 409, "WHACK_BUSY")
         stake = self.wait_for(lambda status: status["stake"]["changing"] is None)["stake"]
@@ -374,7 +374,7 @@ class ByHandCase(StakeCase):
         self.assertEqual(game.taps, [])
 
     def test_stopped_by_starting(self) -> None:
-        """A change by hand still under way when tapping starts is given up: the session sees to the stake."""
+        """点击开始时仍在进行的手动更改会被放弃：由场次负责倍率。"""
         game = self.game([Spawn(0.3, 0, MOUSE, 3, lifetime=LONG)], arrows_dead=True)
         self.connect(game)
         self.wait_for(lambda status: status["stake"]["sure"])
@@ -412,7 +412,7 @@ class SettingsCase(WhackCase):
                     {"stake_method": "voice"}, {"stake_auto": "maybe"}):
             self.assertFails(self.client.put("/api/whack/config", json=bad), 422, "VALIDATION_ERROR")
         self.assertEqual(self.client.get("/api/whack/config").json()["config"], changed["config"])
-        self.client.__exit__(None, None, None)  # kept across restarts of the backend
+        self.client.__exit__(None, None, None)  # 后端重启之间保留
         self.client = self.start()
         self.assertEqual(self.client.get("/api/whack/config").json()["config"]["stake_boss"], 50_000)
 
@@ -423,7 +423,7 @@ class SettingsCase(WhackCase):
 
 
 class RecordCase(unittest.TestCase):
-    """What a tap cost, kept with it; a database of before gains the columns."""
+    """一次点击的花费，随它一起保存；之前的数据库会补上这些列。"""
 
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory(prefix="打地鼠 stake ")
@@ -451,7 +451,7 @@ class RecordCase(unittest.TestCase):
         store.close()
         path = self.directory / "whack.db"
         connection = sqlite3.connect(path)
-        try:  # as an older version left it: no stake, no balance
+        try:  # 像旧版本留下的那样：没有倍率，没有余额
             connection.execute("ALTER TABLE clicks DROP COLUMN stake")
             connection.execute("ALTER TABLE clicks DROP COLUMN balance")
             connection.commit()

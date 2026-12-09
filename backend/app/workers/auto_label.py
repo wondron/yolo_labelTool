@@ -1,7 +1,7 @@
-"""The thread that labels frames with a model, one run at a time.
+"""用模型标注帧的线程，一次一个运行。
 
-The run lives in memory. If the process ends halfway, the suggestions made so far are kept, and
-starting again goes through every frame nobody has decided.
+运行只存在于内存中。如果进程中途结束，到那时已做出的建议会保留，
+再次启动时会遍历每一帧没有人决定过的帧。
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from app.services.auto_label import AutoLabelJob
 
 logger = logging.getLogger("auto_label")
 
-# Long enough for loading a model, the one step that cannot be interrupted
+# 足够长，以覆盖加载模型这一无法中断的步骤
 _STOP_TIMEOUT_SECONDS = 20.0
 
 
@@ -25,7 +25,7 @@ class AutoLabelWorker:
     def __init__(self, label: Callable[[AutoLabelJob, Callable[[], bool]], None]) -> None:
         self._label = label
         self._stopping = False
-        self._lock = threading.Lock()  # guards the two below
+        self._lock = threading.Lock()  # 保护下面两个
         self._job: AutoLabelJob | None = None
         self._thread: threading.Thread | None = None
 
@@ -42,7 +42,7 @@ class AutoLabelWorker:
             self._thread.start()
 
     def active_status(self) -> str | None:
-        """Status string when a run is loading/running in this process; else None."""
+        """本进程中有运行正在加载/运行时的状态字符串；否则为 None。"""
         with self._lock:
             job = self._job
             if job is not None and job.active:
@@ -50,12 +50,12 @@ class AutoLabelWorker:
             return None
 
     def job(self, workspace: Workspace) -> AutoLabelJob | None:
-        """The latest run in this process, if it belongs to this save directory."""
+        """本进程中最近的运行，如果它属于这个保存位置。"""
         with self._lock:
             return self._job if self._job is not None and self._job.workspace is workspace else None
 
     def cancel(self, workspace: Workspace) -> None:
-        """The run ends after the frame it is at."""
+        """运行在它当前所在的那一帧之后结束。"""
         job = self.job(workspace)
         if job is not None:
             job.cancelled = True
@@ -67,12 +67,12 @@ class AutoLabelWorker:
         if thread is not None:
             thread.join(_STOP_TIMEOUT_SECONDS)
 
-    # -- the thread -----------------------------------------------------------------------
+    # -- 线程 -----------------------------------------------------------------------
 
     def _run(self, job: AutoLabelJob) -> None:
         logger.info("labelling %d frames with %s", len(job.frames), job.model_path)
         status, job.error = self._process(job)
-        job.status = status  # last: whoever sees the run ended sees its error too
+        job.status = status  # 最后设置：看到运行已结束的人也会看到它的错误
         logger.info("%s after %d frames, %d of them with boxes", status, job.done, job.labelled)
 
     def _process(self, job: AutoLabelJob) -> tuple[AutoLabelStatus, str | None]:
@@ -84,7 +84,7 @@ class AutoLabelWorker:
         except OSError as exc:
             logger.exception("failed")
             return AutoLabelStatus.FAILED, errors.storage_error(exc).detail
-        except Exception:  # nobody else would report it
+        except Exception:  # 没有别人会报告它
             logger.exception("failed")
             return AutoLabelStatus.FAILED, "自动标注失败，请查看后端日志"
         return (AutoLabelStatus.FINISHED if job.done == len(job.frames) else AutoLabelStatus.CANCELLED), None

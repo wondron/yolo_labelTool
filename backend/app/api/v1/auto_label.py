@@ -1,4 +1,4 @@
-"""自动标注: frames labelled by a YOLO26 model, for a person to confirm."""
+"""自动标注：由 YOLO26 模型标注的帧，供人确认。"""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def _response(state: ApplicationState, workspace: Workspace) -> AutoLabelRespons
     return AutoLabelResponse(
         choices=AutoLabelChoicesItem(**asdict(state.auto_label.choices(workspace))),
         job=None if job is None else AutoLabelJobItem(
-            # First: a run that ends while this is read must not look ended with half its numbers
+            # 先读：读取期间结束的一次运行，不能看起来已经结束却只带着一半的数字
             status=job.status,
             device=job.device,
             video_keys=job.video_keys,
@@ -63,7 +63,7 @@ def get_auto_label(state: StateDep, workspace: WorkspaceDep) -> AutoLabelRespons
     responses=error_statuses(404, 503),
 )
 def read_model(state: StateDep, body: ReadModelRequest) -> ReadModelResponse:
-    # A POST although it only reads: with a GET, any web page could make this computer open network paths
+    # 虽然只读取，却用 POST：若用 GET，任何网页都能让这台电脑去打开网络路径
     path, classes = state.auto_label.model_classes(body.model_path)
     return ReadModelResponse(model_path=str(path), classes=classes)
 

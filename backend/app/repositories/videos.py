@@ -1,11 +1,11 @@
-"""Imported videos and the frames extracted from them.
+"""导入的视频以及从中抽出的帧。
 
-    videos/<key>.json                what is known about the video
-    images/<key>/<key>_000123.jpg    frame number 123 of it
+    videos/<key>.json                关于该视频已知的内容
+    images/<key>/<key>_000123.jpg    它的第 123 帧
 
-A 「video」 may also be a clip kept from whack-a-mole (保留数据, app.services.import_clip) or the frames of a
-session the model was unsure of (低置信度截图, app.services.keep_hard_frames): frames without a video file,
-numbered the same way.
+「视频」也可以是从打地鼠保留下来的片段（保留数据，app.services.import_clip），或模型
+不确定的某个场次的帧（低置信度截图，app.services.keep_hard_frames）：没有视频文件的帧，
+编号方式相同。
 """
 
 from __future__ import annotations
@@ -35,31 +35,31 @@ class VideoRecord:
     """videos/<key>.json"""
 
     key: str
-    name: str  # the uploaded file's name, for display
+    name: str  # 上传文件的名字，用于显示
     sha256: str
     size_bytes: int
     width: int
     height: int
-    fps: float  # 0 when the file does not state it
-    duration_seconds: float  # 0 when the file does not state it
-    interval_seconds: float  # of the latest import
+    fps: float  # 文件未声明时为 0
+    duration_seconds: float  # 文件未声明时为 0
+    interval_seconds: float  # 最近一次导入的
     imported_at: str
-    complete: bool = False  # every frame on the grid was extracted
-    warning: str | None = None  # something the user should know although it is complete
-    # Frames deleted on the page, ascending: importing the same video again does not bring them back
+    complete: bool = False  # 网格上的每一帧都已抽出
+    warning: str | None = None  # 虽然已完成，但用户应该知道的一些情况
+    # 在页面上删除的帧，升序：再次导入同一个视频不会把它们带回来
     deleted_frames: tuple[int, ...] = ()
-    # Where its frames came from when not from a video file: SOURCE_LOWCONF; None for the others
+    # 帧不是来自视频文件时的来源：SOURCE_LOWCONF；其他情况为 None
     source: str | None = None
 
 
-SOURCE_LOWCONF = "whack_lowconf"  # 低置信度截图 of whack-a-mole
+SOURCE_LOWCONF = "whack_lowconf"  # 打地鼠的低置信度截图
 
 
 def make_key(name: str, sha256: str) -> str:
-    """Readable and unique: 厨房 01.mp4 -> 厨房_01_3f2a9c1e.
+    """可读且唯一：厨房 01.mp4 -> 厨房_01_3f2a9c1e。
 
-    The hash keeps two different 1.mp4 apart. No dots or spaces: Ultralytics derives cache and
-    label paths from these names.
+    哈希使两个不同的 1.mp4 区分开。不含点或空格：Ultralytics 会根据这些名字
+    推导缓存和标注路径。
     """
     stem = unicodedata.normalize("NFC", PurePath(name).stem)
     slug = re.sub(r"[^\w-]+", "_", stem).strip("_")[:40] or "video"
@@ -67,7 +67,7 @@ def make_key(name: str, sha256: str) -> str:
 
 
 def frame_name(key: str, index: int) -> str:
-    """File name of a frame without extension; unique across videos."""
+    """帧的文件名，不含扩展名；在所有视频间唯一。"""
     return f"{key}_{index:06d}"
 
 
@@ -75,7 +75,7 @@ class VideosRepository:
     # -- videos/<key>.json ----------------------------------------------------------------
 
     def list(self, workspace: Workspace) -> list[VideoRecord]:
-        """Newest import first. A damaged record is left out and logged, the others still work."""
+        """最新导入的在前。损坏的记录会被略过并记入日志，其他记录仍然可用。"""
         records = []
         for path in workspace.videos_dir.glob("*.json"):
             try:
@@ -85,7 +85,7 @@ class VideosRepository:
         return sorted(records, key=lambda record: (record.imported_at, record.key), reverse=True)
 
     def get(self, workspace: Workspace, key: str) -> VideoRecord:
-        # Compared with the directory listing, so a key from a URL can never point outside it
+        # 与目录列表比较，这样来自 URL 的 key 永远不会指向它之外
         for path in workspace.videos_dir.glob("*.json"):
             if path.stem == key:
                 return self._load(path)
@@ -99,20 +99,20 @@ class VideosRepository:
         atomic_write(workspace.videos_dir / f"{record.key}.json", data.encode("utf-8"), durable=True)
 
     def delete(self, workspace: Workspace, record: VideoRecord) -> None:
-        """The video's frames, labels and thumbnails. The record goes last, so a failure can be retried."""
+        """视频的帧、标注和缩略图。记录最后删除，这样失败后可以重试。"""
         for parent in (workspace.thumbs_dir, workspace.labels_dir, workspace.images_dir):
             directory = parent / record.key
             if directory.exists():
                 shutil.rmtree(directory)
-        (workspace.labels_dir / f"{record.key}.cache").unlink(missing_ok=True)  # written by YOLO when training
+        (workspace.labels_dir / f"{record.key}.cache").unlink(missing_ok=True)  # 训练时由 YOLO 写出
         (workspace.videos_dir / f"{record.key}.json").unlink(missing_ok=True)
 
     @staticmethod
     def _load(path: Path) -> VideoRecord:
-        data = json.loads(read_file(path).decode("utf-8"))  # the page polls while extraction rewrites it
+        data = json.loads(read_file(path).decode("utf-8"))  # 抽帧重写它时页面在轮询
         if not isinstance(data, dict):
             raise ValueError("not a JSON object")
-        # A list in the file; written before frames could be deleted, none at all
+        # 文件中的一个列表；在帧可以被删除之前写出，一个也没有
         data["deleted_frames"] = tuple(sorted({int(index) for index in data.get("deleted_frames") or ()}))
         if data.get("source") is not None and not isinstance(data["source"], str):
             raise ValueError("source is not a string")
@@ -121,7 +121,7 @@ class VideosRepository:
             raise ValueError(f"key {record.key!r} does not match the file name")
         return record
 
-    # -- frames ---------------------------------------------------------------------------
+    # -- 帧 ---------------------------------------------------------------------------
 
     def frame_indexes(self, workspace: Workspace, key: str) -> list[int]:
         pattern = re.compile(re.escape(key) + r"_(\d{6,})\.jpg")
@@ -140,7 +140,7 @@ class VideosRepository:
         return self._image_file(workspace, key, index).is_file()
 
     def delete_frame(self, workspace: Workspace, key: str, index: int) -> bool:
-        """The frame's image and thumbnail (not its labels); False when the image was not there."""
+        """帧的图像和缩略图（不含它的标注）；图像本来就不在时为 False。"""
         remove_file(workspace.thumbs_dir / key / f"{index:06d}.jpg")
         return remove_file(self._image_file(workspace, key, index))
 
@@ -151,14 +151,14 @@ class VideosRepository:
         return path
 
     def read_image(self, workspace: Workspace, key: str, index: int) -> np.ndarray | None:
-        """The pixels (BGR); None when the file is gone or damaged."""
+        """像素（BGR）；文件不在或损坏时为 None。"""
         try:
             return decode_jpeg(self._image_file(workspace, key, index).read_bytes())
         except FileNotFoundError:
             return None
 
     def thumbnail_path(self, workspace: Workspace, key: str, index: int) -> Path:
-        """Made on first use."""
+        """首次使用时生成。"""
         path = workspace.thumbs_dir / key / f"{index:06d}.jpg"
         if not path.is_file():
             thumbnail = make_thumbnail(

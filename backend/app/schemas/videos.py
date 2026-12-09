@@ -1,4 +1,4 @@
-"""/api/videos: imported videos."""
+"""/api/videos：已导入的视频。"""
 
 from typing import Literal
 

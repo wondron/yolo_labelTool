@@ -1,4 +1,4 @@
-"""Self-check for /api/video-detect (not acceptance)."""
+"""/api/video-detect 的自检（不是验收）。"""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ class VideoDetectHttpTest(AppCase):
         super().setUp()
         self.model = self.temp / "demo.onnx"
         save_colour_model(self.model, names={0: "pot", 1: "pan", 2: "bowl"})
-        # Point default model at the tiny fixture (do not touch repo yolo26.onnx).
+        # 把默认模型指向小型测试夹具（不要碰仓库的 yolo26.onnx）。
         self._orig_settings = self.client.app.state.runtime.settings
         runtime = self.client.app.state.runtime
         runtime.settings = dataclasses.replace(
@@ -68,7 +68,7 @@ class VideoDetectHttpTest(AppCase):
         self.fail("video-detect job did not finish")
 
     def test_get_without_workspace_dependency(self):
-        # Clear workspace so WorkspaceDep would 503; this resource must still work.
+        # 清除 workspace，这样 WorkspaceDep 会 503；这个资源仍必须可用。
         runtime = self.client.app.state.runtime
         runtime.workspaces._current = None
         runtime.workspaces.problem = "test: no workspace"
@@ -80,7 +80,7 @@ class VideoDetectHttpTest(AppCase):
         self.assertEqual(body["defaults"]["confidence"], 0.25)
         self.assertIsNone(body["source"])
         self.assertIsNone(body["job"])
-        # Workspace-bound route still 503
+        # 绑定 workspace 的路由仍然 503
         self.assertFails(self.client.get("/api/videos"), 503, "WORKSPACE_UNAVAILABLE")
 
     def test_upload_start_result_urls_and_no_workspace_writes(self):
@@ -126,7 +126,7 @@ class VideoDetectHttpTest(AppCase):
         self.assertEqual(download.status_code, 200)
         self.assertIn("attachment", download.headers.get("content-disposition", ""))
 
-        # Must not write into workspace images/labels (even if workspace later reappears).
+        # 不得写入 workspace 的 images/labels（即使 workspace 之后又出现）。
         self.assertEqual(self._tree_names(self.workspace_images), self._images_before)
         self.assertEqual(self._tree_names(self.workspace_labels), self._labels_before)
 
@@ -135,7 +135,7 @@ class VideoDetectHttpTest(AppCase):
         self.assertEqual(uploaded.status_code, 201, uploaded.text)
         source_id = uploaded.json()["source"]["id"]
 
-        # Hold the worker after start by patching detect to wait on an event.
+        # 启动后通过 patch detect 让它等待一个事件，从而挂住 worker。
         release = __import__("threading").Event()
         entered = __import__("threading").Event()
         original = self.client.app.state.runtime.video_detect._process
@@ -191,7 +191,7 @@ class VideoDetectHttpTest(AppCase):
         )
         runtime.video_detect._get_train_export_busy = lambda: False
 
-        # Self busy: start a held job then start again.
+        # 自身忙：启动一个被挂住的作业，然后再启动一次。
         release = __import__("threading").Event()
         entered = __import__("threading").Event()
 
@@ -248,8 +248,8 @@ class VideoDetectHttpTest(AppCase):
             time.sleep(0.1)
 
     def test_mux_state_visible_before_and_during_encode(self):
-        """Last-frame inference is published as running + current_frame == total_frames
-        before the result writer is opened, and it stays that way during encode."""
+        """最后一帧的推理在打开结果写入器之前以 running + current_frame == total_frames
+        发布，并且在编码期间保持如此。"""
         import app.services.video_detect as video_detect_mod
 
         uploaded = self.upload_source(frames=12, fps=8)
@@ -296,7 +296,7 @@ class VideoDetectHttpTest(AppCase):
 
 
 class VideoDetectNoWorkspaceAppTest(unittest.TestCase):
-    """Boot with a broken default save dir; video-detect must still answer."""
+    """以损坏的默认保存位置启动；video-detect 仍必须应答。"""
 
     @unittest.skipIf(save_colour_model is None, "onnxruntime/onnx not installed")
     def test_get_and_upload_with_unavailable_workspace(self):
@@ -311,8 +311,8 @@ class VideoDetectNoWorkspaceAppTest(unittest.TestCase):
             auto_label=AutoLabelSettings(model_path=model, use_gpu=False),
             logging=LoggingSettings(log_dir=temp / "logs", save_to_file=False),
         )
-        # Force open_saved failure by pointing choice at an impossible path on Windows-like roots.
-        # If the empty missing path can still be created, clear current after start.
+        # 把选择指向 Windows 风格根目录下不可能的路径，强制 open_saved 失败。
+        # 如果空的缺失路径仍能被创建，就在启动后清除 current。
         client = TestClient(create_app(settings))
         client.__enter__()
         self.addCleanup(client.__exit__, None, None, None)

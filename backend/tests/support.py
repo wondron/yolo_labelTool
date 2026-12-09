@@ -1,4 +1,4 @@
-"""Shared by the tests: the real application over a temporary save directory, and small real videos."""
+"""测试共用：基于临时保存位置的真实应用，以及小型真实视频。"""
 
 from __future__ import annotations
 
@@ -16,11 +16,11 @@ from fastapi.testclient import TestClient
 from app.bootstrap.application import create_app
 from app.core.config.settings import LoggingSettings, Settings, StorageSettings, VideoSettings, WhackSettings
 
-logging.disable(logging.ERROR)  # the failures tested here are logged on purpose
+logging.disable(logging.ERROR)  # 这里测试的失败是故意记录的
 
 
 def make_video(path: Path, *, frames: int = 50, fps: float = 10.0, size: tuple[int, int] = (320, 180), seed: int = 0) -> bytes:
-    """A moving square on a plain background; seed changes the content."""
+    """纯色背景上的移动方块；seed 改变内容。"""
     writer = cv2.VideoWriter(str(path), cv2.CAP_FFMPEG, cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
     assert writer.isOpened()
     width, height = size
@@ -34,12 +34,12 @@ def make_video(path: Path, *, frames: int = 50, fps: float = 10.0, size: tuple[i
 
 
 class AppCase(unittest.TestCase):
-    """self.client talks to a running application; self.save_dir is its save directory."""
+    """self.client 与运行中的应用通信；self.save_dir 是它的保存位置。"""
 
     video_settings = VideoSettings()
 
     def setUp(self) -> None:
-        directory = tempfile.TemporaryDirectory(prefix="标注 test ")  # non-ASCII and a space on purpose
+        directory = tempfile.TemporaryDirectory(prefix="标注 test ")  # 故意使用非 ASCII 字符和一个空格
         self.addCleanup(directory.cleanup)
         self.temp = Path(directory.name)
         self.save_dir = self.temp / "保存 位置"
@@ -59,7 +59,7 @@ class AppCase(unittest.TestCase):
         self.addCleanup(client.__exit__, None, None, None)
         return client
 
-    # -- helpers --------------------------------------------------------------------------
+    # -- 辅助 --------------------------------------------------------------------------
 
     def video_bytes(self, **options) -> bytes:
         return make_video(self.temp / "source.mp4", **options)
@@ -68,7 +68,7 @@ class AppCase(unittest.TestCase):
         return self.client.post("/api/videos", params={"name": name, "interval_seconds": interval}, content=data)
 
     def wait(self, key: str, timeout: float = 20.0) -> dict:
-        """The video once its extraction has ended."""
+        """抽帧结束后的视频。"""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             videos = self.client.get("/api/videos").json()["videos"]

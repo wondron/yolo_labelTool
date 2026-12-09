@@ -1,4 +1,4 @@
-"""P5: _refresh_artifact_paths only recognizes runs/train."""
+"""P5：_refresh_artifact_paths 只识别 runs/train。"""
 
 from __future__ import annotations
 
