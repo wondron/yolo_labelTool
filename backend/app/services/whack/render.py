@@ -1,4 +1,5 @@
-"""The preview: a frame with the holes, the boss places in use, the detections and the latest taps drawn on it.
+"""The preview: a frame with the holes, the boss places in use, the detections, what the game's controls
+were read as (倍率, 余额, the other players' stakes) and the latest taps drawn on it.
 
 Labels are Chinese, which OpenCV cannot write: each one is drawn once with Pillow and kept as a small
 image, so a frame costs a few small copies instead of converting the whole picture back and forth.
@@ -35,6 +36,7 @@ STATE_COLORS: dict[HoleState, tuple[int, int, int]] = {  # BGR
     HoleState.COOLDOWN: (110, 110, 110),
 }
 _GREY = (128, 128, 128)
+_READ = (90, 200, 90)  # a control that was read
 _TAP_SHOWN_S = 0.4
 
 
@@ -107,9 +109,12 @@ def _ink(state: HoleState) -> tuple[int, int, int]:
 def render(image: np.ndarray, *, detections: Sequence[Detection], names: Mapping[int, str],
            roles: Mapping[int, ClassRole], holes: Holes | None, slots: Sequence[SlotView],
            taps: Sequence[tuple[float, float, float]], now: float, reward_showing: bool = False,
-           flow_text: str | None = None) -> np.ndarray:
+           flow_text: str | None = None,
+           controls: Sequence[tuple[tuple[float, float, float, float], str, bool]] = (),
+           stake_text: str | None = None) -> np.ndarray:
     """A copy of image (BGR) with everything drawn. taps: (x, y as fractions, when) of recent taps; flow_text:
-    what the flow running is doing."""
+    what the flow running is doing; controls: the game's controls as they were read, (box as fractions, what
+    it says, whether that can be gone by) each; stake_text: what a change of stake under way is doing."""
     out = image.copy()
     height, width = out.shape[:2]
     if holes is not None and holes.aspect_matches(width, height):
@@ -153,13 +158,23 @@ def render(image: np.ndarray, *, detections: Sequence[Detection], names: Mapping
             name = f"{name} ×{boss.clicks}"
         label = _LABELS.get(f"{name} {found.confidence:.2f}", fill, ink)
         _paste(out, label, x1, y1 - label.shape[0])
+    for (x1, y1, x2, y2), text, sure in controls:
+        fill, ink = (_READ, (0, 0, 0)) if sure else (_GREY, (255, 255, 255))
+        corner = (int(x1 * width), int(y1 * height))
+        cv2.rectangle(out, corner, (int(x2 * width), int(y2 * height)), fill, 1)
+        label = _LABELS.get(text, fill, ink)
+        _paste(out, label, corner[0], corner[1] - label.shape[0])
     top = 8
     if reward_showing:
         label = _LABELS.get("奖励出现中：屏幕点不了，暂停点击", (0, 0, 200), (255, 255, 255))
         _paste(out, label, 8, top)
         top += label.shape[0] + 4
     if flow_text:
-        _paste(out, _LABELS.get(flow_text, (150, 70, 20), (255, 255, 255)), 8, top)
+        label = _LABELS.get(flow_text, (150, 70, 20), (255, 255, 255))
+        _paste(out, label, 8, top)
+        top += label.shape[0] + 4
+    if stake_text:
+        _paste(out, _LABELS.get(stake_text, (20, 110, 150), (255, 255, 255)), 8, top)
     for x, y, at in taps:
         if now - at <= _TAP_SHOWN_S:
             cv2.drawMarker(out, (int(x * width), int(y * height)), (255, 255, 255), cv2.MARKER_CROSS, 26, 3)

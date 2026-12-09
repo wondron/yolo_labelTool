@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { WhackConfigWire, WhackStatusWire } from '../../shared/api'
+import type { WhackConfigWire, WhackStakeWire, WhackStatusWire } from '../../shared/api'
 import {
   clampTunable, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, reasonLabel, resultOf,
   slotLabel, statusTitle,
@@ -13,6 +13,14 @@ const SESSION = {
 }
 
 const REGIONS = [{ slot: -2, holes: [0, 3, 4] }, { slot: -3, holes: [1, 4, 5] }, { slot: -4, holes: [2, 5, 6] }]
+
+const STAKE: WhackStakeWire = {
+  ready: true, auto: true, stakes: [100, 1000, 10000, 50000, 100000, 200000], panel: true, layout_width: 1280,
+  layout_height: 800, fits: true, current: 1000, sure: true, seen: true, wanted: 1000, why: 'boss', taps: 'bosses',
+  others: 0, seats: [null, null], balance: 2_350_000, changing: null, error: null, changes: 3,
+  log: [{ target: 1000, origin: 'auto', method: 'arrows', fell_back: false, status: 'done', error: null,
+    started_at: '2026-12-06T10:00:09+08:00', elapsed_s: 0.6, taps: 1, before: 100, after: 1000 }],
+}
 
 function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
   return {
@@ -48,6 +56,7 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
       video_name: '打地鼠低置信度 第3次 2026-12-06 10:00:02', dropped: 1, error: null },
     flow: null,
     flow_runs: [],
+    stake: STAKE,
     store_error: null,
     ...patch,
   }
@@ -60,6 +69,7 @@ const CONFIG: WhackConfigWire = {
   reward_wait_ms: 3000, life_tolerance_ms: 1000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
   scene_change_ms: 400, keyframes: 'all', preview_fps: 12, clip_seconds: 10, clip_fps: 10,
   lowconf: true, lowconf_min: 0.15, lowconf_max: 0.5, lowconf_gap_s: 2, lowconf_max_frames: 500,
+  stake_auto: false, stake_low: 100, stake_boss: 1000, stake_bankroll: 500, stake_method: 'arrows',
   class_roles: { 小怪打掉: 'kill_self', 小怪被抢: 'kill_other', 龙: 'skip', 狮子打掉: 'boss_hit', 狮子奖励: 'boss_reward',
     钥匙奖励: 'bonus' },
   class_life_ms: { 老鼠: 10600, 狮子: 51400, 狼人: 0 },
@@ -84,6 +94,11 @@ describe('whack status', () => {
       sessionId: 3, saved: 12, full: false, videoKey: '打地鼠低置信度_第3次_09da66d8',
       videoName: '打地鼠低置信度 第3次 2026-12-06 10:00:02', dropped: 1, error: null,
     })
+    expect(mapped.stake).toMatchObject({
+      auto: true, current: 1000, sure: true, wanted: 1000, why: 'boss', taps: 'bosses', others: 0, balance: 2_350_000,
+      layoutWidth: 1280, layoutHeight: 800, changes: 3,
+    })
+    expect(mapped.stake?.log[0]).toMatchObject({ target: 1000, origin: 'auto', fellBack: false, before: 100, after: 1000 })
     expect(isWhackTapping(mapped)).toBe(true)
     expect(statusTitle(mapped)).toBe('正在点击')
   })
@@ -109,6 +124,15 @@ describe('whack status', () => {
     expect(toWhackStatus({ ...status(), layout: { points: [], regions: [{ slot: 2, holes: [] }] } })).toBeNull()
     expect(toWhackStatus({ ...status(), clip: { frames: -1, seconds: 0, bytes: 0, keep_seconds: 10, fps: 10 } })).toBeNull()
     expect(toWhackStatus({ ...status(), lowconf: { saved: 1, dropped: 0, full: 'no' } })).toBeNull()
+    expect(toWhackStatus({ ...status(), stake: { ...STAKE, why: 'bored' } })).toBeNull()
+    expect(toWhackStatus({ ...status(), stake: { ...STAKE, changing: { target: 1000 } } })).toBeNull()
+  })
+
+  it('takes a backend that does not read the stake', () => {
+    const { stake: _, ...older } = status()
+    const mapped = toWhackStatus(older)!
+    expect(mapped.stake).toBeNull()
+    expect(mapped.session?.taps).toBe(40)
   })
 
   it('takes a backend that keeps nothing in memory', () => {
@@ -167,6 +191,17 @@ describe('whack config', () => {
     expect(state.classes.map(entry => entry.lifeMs)).toEqual([10600, 0, 0])
     expect([state.config.lowconf, state.config.lowconfMin, state.config.lowconfMax, state.config.lowconfGapS,
       state.config.lowconfMaxFrames]).toEqual([true, 0.15, 0.5, 2, 500])
+    expect([state.config.stakeAuto, state.config.stakeLow, state.config.stakeBoss, state.config.stakeBankroll,
+      state.config.stakeMethod]).toEqual([false, 100, 1000, 500, 'arrows'])
+  })
+
+  it('rejects stakes the game does not have, and a way to change them it does not know', () => {
+    const body = (patch: object) => ({ ok: true, config: { ...CONFIG, ...patch }, defaults: CONFIG, limits: {}, classes: [] })
+    expect(toWhackConfigState(body({}))).not.toBeNull()
+    expect(toWhackConfigState(body({ stake_low: 500 }))).toBeNull()
+    expect(toWhackConfigState(body({ stake_boss: '1000' }))).toBeNull()
+    expect(toWhackConfigState(body({ stake_method: 'swipe' }))).toBeNull()
+    expect(toWhackConfigState(body({ stake_auto: 1 }))).toBeNull()
   })
 
   it('rejects 低置信度截图 that is not on or off', () => {
@@ -186,6 +221,10 @@ describe('whack config', () => {
     expect(toConfigPatch({ lifeToleranceMs: 800, classLifeMs: { 老鼠: 11000 } })).toEqual({
       life_tolerance_ms: 800, class_life_ms: { 老鼠: 11000 },
     })
+    expect(toConfigPatch({ stakeAuto: true, stakeBoss: 10000, stakeBankroll: 300, stakeMethod: 'panel' })).toEqual({
+      stake_auto: true, stake_boss: 10000, stake_bankroll: 300, stake_method: 'panel',
+    })
+    expect(toConfigPatch({ stakeLow: 1000 })).toEqual({ stake_low: 1000 })
     expect(state.config.clipSeconds).toBe(10)
   })
 
@@ -356,12 +395,18 @@ describe('whack records', () => {
       created_at: '2026-12-06T10:00:11+08:00', confirm_ms: 120, first_click_ms: 150, last_click_ms: 900,
       last_seen_ms: 1000, vanish_ms: 1050, effect_ms: 1300, decided_ms: 1400,
       keyframes: { appear: '/api/whack/keyframes/3/12_appear.jpg', last: 'https://example.com/x.jpg', effect: null },
-      taps: [{ n: 1, x: 410, y: 220, frame_width: 1280, frame_height: 592, frame_seq: 88, t_frame: 1.0, t_sent: 1.02,
-        t_down: 1.021, t_up: 1.061, ok: true, error: null }],
+      taps: [
+        { n: 1, x: 410, y: 220, frame_width: 1280, frame_height: 592, frame_seq: 88, t_frame: 1.0, t_sent: 1.02,
+          t_down: 1.021, t_up: 1.061, ok: true, error: null, stake: 1000, balance: 2_350_000 },
+        // A record from before the stake was read: the two are not there
+        { n: 2, x: 410, y: 220, frame_width: 1280, frame_height: 592, frame_seq: 96, t_frame: 1.3, t_sent: 1.32,
+          t_down: 1.321, t_up: 1.361, ok: true, error: null },
+      ],
     })!
     expect(event.keyframes).toEqual({ appear: '/api/whack/keyframes/3/12_appear.jpg', last: null, effect: null })
     expect(event.votes[0]).toEqual({ name: '老鼠', frames: 9 })
     expect(event.taps[0].tDown).toBe(1.021)
+    expect(event.taps.map(tap => [tap.stake, tap.balance])).toEqual([[1000, 2_350_000], [null, null]])
     expect(event.result).toBe('killed')
   })
 })

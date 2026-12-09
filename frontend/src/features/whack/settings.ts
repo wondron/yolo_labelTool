@@ -1,14 +1,15 @@
 import {
   FRACTION_KEYS, clampTunable, parseLifetime, type WhackClass, type WhackClassRole, type WhackConfig,
-  type WhackConfigState, type WhackKeyframeMode, type WhackNumberKey,
+  type WhackConfigState, type WhackKeyframeMode, type WhackNumberKey, type WhackStakeMethod,
 } from '../../entities/whack'
 
-/** The pages of the parameters panel: three of numbers, one of the model's classes. */
-export type SettingsTab = 'tap' | 'judge' | 'picture' | 'classes'
+/** The pages of the parameters panel: four of numbers and choices, one of the model's classes. */
+export type SettingsTab = 'tap' | 'stake' | 'judge' | 'picture' | 'classes'
 export type ParamTab = Exclude<SettingsTab, 'classes'>
 
 export const SETTINGS_TABS: readonly { key: SettingsTab; label: string }[] = [
   { key: 'tap', label: '点击' },
+  { key: 'stake', label: '倍率' },
   { key: 'judge', label: '判定' },
   { key: 'picture', label: '画面' },
   { key: 'classes', label: '类别' },
@@ -28,6 +29,11 @@ export interface ParamSection {
   keyframes?: true
   /** 低置信度截图 on or off comes before the numbers here: they are what it keeps. */
   lowconf?: true
+  /**
+   * 自动倍率. rule: on or off and its two stakes come before the number here; method: how the stake is changed
+   * is the one setting here.
+   */
+  stake?: 'rule' | 'method'
   /** The rules the numbers belong to, opened from the heading. */
   note?: string
 }
@@ -54,6 +60,32 @@ export const PARAM_SECTIONS: Readonly<Record<ParamTab, readonly ParamSection[]>>
         { key: 'confidence', label: '地鼠的置信度下限' },
         { key: 'effectConfidence', label: '特效的置信度下限', hint: '「小怪打掉」「狮子奖励」「钥匙奖励」这类' },
       ],
+    },
+  ],
+  stake: [
+    {
+      title: '自动倍率',
+      stake: 'rule',
+      fields: [
+        { key: 'stakeBankroll', label: '余额至少是倍率的', unit: '倍',
+          hint: '余额不到「倍率 × 这个数」就不用那一档，退到够得着的最高一档（不低于平时的倍率）；读不出余额时只用平时的倍率' },
+      ],
+      note: '只在点击时管倍率，一切以画面上读到的为准。桌上有别的玩家（左右两侧有头像）、没有大怪在场、'
+        + '或者还不确定有没有别人时，用「平时的倍率」；只有自己、又有大怪在场时调到「独自打大怪时」的倍率，'
+        + '大怪走了或者有人进来就调回去。倍率比平时的高时只点大怪（小怪每一下都是亏的，倍率越高亏得越多）；'
+        + '比该用的还高、或者读不出现在的倍率时先不点，调好、读出来再点。'
+        + '停止点击、或者点击中把它关掉时，先把倍率调回「平时的倍率」；急停和断开来不及调，页面会提示当时的倍率。'
+        + '关着的时候不动游戏里的倍率，每一下都按游戏里现在的倍率算。',
+    },
+    {
+      title: '怎么切换',
+      stake: 'method',
+      fields: [],
+      note: '点箭头：点倍率数字两边的箭头，一次一档；每点一下都按画面上的读数核对，连点 3 下倍率没变就算没切成，过一会儿再试。'
+        + '面板直选：点倍率数字打开面板，再点要的那一档；没切成会改用箭头。面板直选还没有在真机上验证过。'
+        + '第一次用之前，先在画面上方「倍率」一栏手动切换一次，看它切得对不对。'
+        + '控件的位置是在一种比例的画面上量的（默认 1280×800），比例不同的画面读不了倍率，'
+        + '要把在那种画面上量好的位置写进数据目录的 hud.json，再重启后端。',
     },
   ],
   judge: [
@@ -168,13 +200,26 @@ export interface SettingsEdits {
   keyframes: WhackKeyframeMode | null
   /** 低置信度截图 on or off; null while untouched. */
   lowconf: boolean | null
+  /** 自动倍率 on or off, its two stakes and how the stake is changed; null while untouched. */
+  stakeAuto: boolean | null
+  stakeLow: number | null
+  stakeBoss: number | null
+  stakeMethod: WhackStakeMethod | null
   /** By class name. */
   roles: Readonly<Record<string, WhackClassRole>>
   /** Lifetimes as typed (seconds), by class name. */
   lives: Readonly<Record<string, string>>
 }
 
-export const NO_EDITS: SettingsEdits = { texts: {}, keyframes: null, lowconf: null, roles: {}, lives: {} }
+export const NO_EDITS: SettingsEdits = {
+  texts: {}, keyframes: null, lowconf: null, stakeAuto: null, stakeLow: null, stakeBoss: null, stakeMethod: null,
+  roles: {}, lives: {},
+}
+
+/** The ids of the settings of 自动倍率 that are picked, not typed. */
+export const STAKE_FIELD_IDS = {
+  auto: 'wk-param-stake-auto', low: 'wk-param-stake-low', boss: 'wk-param-stake-boss', method: 'wk-param-stake-method',
+} as const
 
 function without<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> {
   const rest = { ...record }
@@ -237,6 +282,29 @@ export function withLowconf(edits: SettingsEdits, on: boolean, state: WhackConfi
   return { ...edits, lowconf: on === state.config.lowconf ? null : on }
 }
 
+export function withStakeAuto(edits: SettingsEdits, on: boolean, state: WhackConfigState): SettingsEdits {
+  return { ...edits, stakeAuto: on === state.config.stakeAuto ? null : on }
+}
+
+export function withStakeLow(edits: SettingsEdits, stake: number, state: WhackConfigState): SettingsEdits {
+  return { ...edits, stakeLow: stake === state.config.stakeLow ? null : stake }
+}
+
+export function withStakeBoss(edits: SettingsEdits, stake: number, state: WhackConfigState): SettingsEdits {
+  return { ...edits, stakeBoss: stake === state.config.stakeBoss ? null : stake }
+}
+
+export function withStakeMethod(edits: SettingsEdits, method: WhackStakeMethod, state: WhackConfigState): SettingsEdits {
+  return { ...edits, stakeMethod: method === state.config.stakeMethod ? null : method }
+}
+
+/** Why the two stakes of 自动倍率 would not be saved (the backend refuses them); null when they go together. */
+export function stakeProblem(edits: SettingsEdits, state: WhackConfigState): string | null {
+  const low = edits.stakeLow ?? state.config.stakeLow
+  const boss = edits.stakeBoss ?? state.config.stakeBoss
+  return boss < low ? '独自打大怪时的倍率不能低于平时的倍率' : null
+}
+
 /** A number as it would be saved: null while what is typed is no number. */
 function nextNumber(key: WhackNumberKey, edits: SettingsEdits, state: WhackConfigState): number | null {
   const text = edits.texts[key]
@@ -294,8 +362,8 @@ function tabOf(key: WhackNumberKey): ParamTab {
 
 export function markTabs(edits: SettingsEdits, state: WhackConfigState): Record<SettingsTab, TabMark> {
   const marks: Record<SettingsTab, TabMark> = {
-    tap: { changed: 0, invalid: 0 }, judge: { changed: 0, invalid: 0 }, picture: { changed: 0, invalid: 0 },
-    classes: { changed: 0, invalid: 0 },
+    tap: { changed: 0, invalid: 0 }, stake: { changed: 0, invalid: 0 }, judge: { changed: 0, invalid: 0 },
+    picture: { changed: 0, invalid: 0 }, classes: { changed: 0, invalid: 0 },
   }
   for (const [key, text] of Object.entries(edits.texts) as [WhackNumberKey, string][]) {
     const typed = typedNumber(key, text, state)
@@ -305,6 +373,11 @@ export function markTabs(edits: SettingsEdits, state: WhackConfigState): Record<
   if (edits.keyframes !== null && edits.keyframes !== state.config.keyframes) marks.picture.changed += 1
   if (edits.lowconf !== null && edits.lowconf !== state.config.lowconf) marks.picture.changed += 1
   if (lowconfBandProblem(edits, state) !== null) marks.picture.invalid += 1
+  if (edits.stakeAuto !== null && edits.stakeAuto !== state.config.stakeAuto) marks.stake.changed += 1
+  if (edits.stakeLow !== null && edits.stakeLow !== state.config.stakeLow) marks.stake.changed += 1
+  if (edits.stakeBoss !== null && edits.stakeBoss !== state.config.stakeBoss) marks.stake.changed += 1
+  if (edits.stakeMethod !== null && edits.stakeMethod !== state.config.stakeMethod) marks.stake.changed += 1
+  if (stakeProblem(edits, state) !== null) marks.stake.invalid += 1
   marks.classes.changed += Object.keys(changedRoles(edits, state)).length
   for (const [name, text] of Object.entries(edits.lives)) {
     const typed = typedLife(name, text, state)
@@ -333,6 +406,7 @@ export function firstInvalid(edits: SettingsEdits, state: WhackConfigState): { t
       }
     }
   }
+  if (stakeProblem(edits, state) !== null) return { tab: 'stake', fieldId: STAKE_FIELD_IDS.boss }
   if (lowconfBandProblem(edits, state) !== null) return { tab: 'picture', fieldId: paramFieldId('lowconfMax') }
   for (const entry of state.classes) {
     const text = edits.lives[entry.name]
@@ -357,6 +431,10 @@ export function buildPatch(edits: SettingsEdits, state: WhackConfigState): Parti
   }
   if (edits.keyframes !== null && edits.keyframes !== state.config.keyframes) patch.keyframes = edits.keyframes
   if (edits.lowconf !== null && edits.lowconf !== state.config.lowconf) patch.lowconf = edits.lowconf
+  if (edits.stakeAuto !== null && edits.stakeAuto !== state.config.stakeAuto) patch.stakeAuto = edits.stakeAuto
+  if (edits.stakeLow !== null && edits.stakeLow !== state.config.stakeLow) patch.stakeLow = edits.stakeLow
+  if (edits.stakeBoss !== null && edits.stakeBoss !== state.config.stakeBoss) patch.stakeBoss = edits.stakeBoss
+  if (edits.stakeMethod !== null && edits.stakeMethod !== state.config.stakeMethod) patch.stakeMethod = edits.stakeMethod
   const roles = changedRoles(edits, state)
   if (Object.keys(roles).length > 0) patch.classRoles = { ...state.config.classRoles, ...roles }
   const lives: Record<string, number> = {}

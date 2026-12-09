@@ -26,6 +26,9 @@ EffectRoleWire = Literal["kill_self", "kill_other"]
 ResultFilter = Literal["killed", "stolen", "escaped", "uncertain"]
 HoleStateWire = Literal["empty", "confirmed", "hitting", "beaten", "ended", "cooldown"]
 KeyframeModeWire = Literal["all", "uncertain", "none"]
+StakeWire = Literal[100, 1000, 10000, 50000, 100000, 200000]  # the stakes the game has
+StakeMethodWire = Literal["arrows", "panel"]
+StakeWhyWire = Literal["off", "misfit", "idle", "others", "unsure", "quiet", "boss", "poor"]
 EffectFilter = Literal["all", "kill_self", "kill_other"]
 KindWire = Literal["small", "boss"]
 TrendAxis = Literal["timeline", "hour"]
@@ -76,6 +79,13 @@ class WhackConfigItem(BaseModel):
     lowconf_max: float = Field(description="低置信度截图：并且低于这个；要大于 lowconf_min")
     lowconf_gap_s: int = Field(description="低置信度截图：两张之间至少隔几秒")
     lowconf_max_frames: int = Field(description="低置信度截图：每次点击最多存几张")
+    stake_auto: bool = Field(description="自动倍率：点击时自己调游戏里的倍率。桌上只有自己、又有大怪可打时用 stake_boss"
+                                         "（只点大怪），其余时候用 stake_low；读不出倍率时不点；停止点击后调回 stake_low")
+    stake_low: StakeWire = Field(description="自动倍率：平时的倍率，也是桌上有别的玩家时的倍率")
+    stake_boss: StakeWire = Field(description="自动倍率：独自打大怪时的倍率；不能低于 stake_low")
+    stake_bankroll: int = Field(description="自动倍率：余额至少是倍率的多少倍才用这一档；不够就用低一档，直到 stake_low")
+    stake_method: StakeMethodWire = Field(description="自动倍率怎么切换：arrows 点倍率两边的箭头，一次一档；"
+                                                      "panel 点倍率打开面板直接选，不成再用箭头")
     class_roles: dict[str, ClassRoleWire]
     class_life_ms: dict[str, int] = Field(description="每类的出场时长（毫秒，按类别名）：没被打掉时从出现到不见的时间；0 不知道")
 
@@ -119,6 +129,11 @@ class WhackConfigPatch(BaseModel):
     lowconf_max: _limited("lowconf_max", float) = None
     lowconf_gap_s: _limited("lowconf_gap_s", int) = None
     lowconf_max_frames: _limited("lowconf_max_frames", int) = None
+    stake_auto: bool | None = None
+    stake_low: StakeWire | None = None
+    stake_boss: StakeWire | None = None
+    stake_bankroll: _limited("stake_bankroll", int) = None
+    stake_method: StakeMethodWire | None = None
     class_roles: dict[Annotated[str, Field(min_length=1, max_length=100)], ClassRoleWire] | None = None
     class_life_ms: dict[Annotated[str, Field(min_length=1, max_length=100)],
                         Annotated[int, Field(ge=0, le=MAX_LIFETIME_MS)]] | None = None
@@ -245,6 +260,15 @@ class WhackOperateRequest(BaseModel):
     x2: _Fraction = 0.5
     y2: _Fraction = 0.5
     ms: int | None = Field(None, ge=0, le=MAX_STEP_MS, description="tap：按住多久（0：用参数 press_ms）；swipe：滑多久")
+
+
+class WhackStakeRequest(BaseModel):
+    """Set the game's stake now, by hand."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    stake: StakeWire = Field(description="要调到的倍率")
+    method: StakeMethodWire | None = Field(None, description="怎么切换；省略：用参数 stake_method")
 
 
 class WhackHolesResponse(BaseModel):
@@ -436,6 +460,62 @@ class WhackFlowLogItem(BaseModel):
     steps: int
 
 
+class WhackStakeChange(BaseModel):
+    """A change of the stake ordered or under way."""
+
+    target: int
+    origin: Literal["auto", "manual", "restore"] = Field(description="auto：自动倍率；manual：手动；restore：停止后调回低倍率")
+    method: StakeMethodWire
+    status: Literal["waiting", "running"] = Field(description="waiting：等正在进行的那次点击做完")
+    taps: int = Field(description="已经点了几下控件")
+    elapsed_s: float
+    cancelling: bool
+
+
+class WhackStakeLogItem(BaseModel):
+    target: int
+    origin: Literal["auto", "manual", "restore"]
+    method: StakeMethodWire
+    fell_back: bool = Field(description="面板没切成，改用了箭头")
+    status: Literal["done", "cancelled", "failed"]
+    error: str | None = Field(description="失败或取消的原因")
+    started_at: str
+    elapsed_s: float
+    taps: int = Field(description="点了几下控件")
+    before: int | None = Field(description="开始时读到的倍率")
+    after: int | None = Field(description="做完后读到的倍率；没做完为 null")
+
+
+class WhackStakeItem(BaseModel):
+    """倍率: what the game's own controls show (read off every frame while connected), and what 自动倍率
+    makes of it."""
+
+    ready: bool = Field(description="读数能用：数字模板加载了。false 时什么都读不了")
+    auto: bool = Field(description="参数 stake_auto")
+    stakes: list[int] = Field(description="游戏里有的倍率，从低到高")
+    panel: bool = Field(description="控件布局里有倍率面板的位置：可以用面板切换")
+    layout_width: int = Field(description="控件位置是在多大的画面上量的；比例不同的画面读不了")
+    layout_height: int
+    fits: bool | None = Field(description="现在的画面和控件布局对得上；没连接时为 null")
+    current: int | None = Field(description="游戏里现在的倍率；读不出（或刚点过控件还没再读到）为 null")
+    sure: bool = Field(description="current 现在可以作数：两秒内看到过，而且最新一帧没有显示别的倍率")
+    seen: bool = Field(description="最新一帧读到了倍率：控件看得见、点得动")
+    wanted: int | None = Field(description="自动倍率现在想用的倍率；没在管（没开、没在点击、画面对不上）为 null")
+    why: StakeWhyWire = Field(description="为什么：off 没开；idle 没在点击；misfit 画面和控件布局对不上；others 桌上有别的玩家；"
+                                          "unsure 还不确定有没有别的玩家；quiet 只有自己、没有大怪；boss 只有自己、有大怪；"
+                                          "poor 只有自己、有大怪，但余额不够（或读不出余额）")
+    taps: Literal["all", "bosses", "nothing"] | None = Field(
+        description="按现在的倍率可以点什么：all 都点；bosses 只点大怪；nothing 不点（读不出倍率，或倍率比想用的高）；"
+                    "null：自动倍率没在管，照常都点")
+    others: int | None = Field(description="桌上别的玩家有几个；还不确定为 null")
+    seats: list[int | None] = Field(description="每个玩家位上的人用的倍率；没人为 null")
+    balance: int | None = Field(description="余额；读不出为 null")
+    changing: WhackStakeChange | None = Field(description="正在切换倍率（期间不点地鼠）")
+    error: str | None = Field(description="最近一次切换失败的原因；之后切成了一次就清掉")
+    changes: int = Field(description="这次连接以来切换成功的次数")
+    log: list[WhackStakeLogItem] = Field(description="最近的切换，新的在前")
+
+
 class WhackStatusResponse(BaseModel):
     """Also what /api/whack/ws pushes, a few times a second."""
 
@@ -459,6 +539,7 @@ class WhackStatusResponse(BaseModel):
     lowconf: WhackLowconfItem
     flow: WhackFlowRunItem | None = Field(None, description="正在执行（或等着执行）的流程；执行期间不点地鼠")
     flow_runs: list[WhackFlowLogItem] = Field(default_factory=list, description="最近执行过的流程，新的在前")
+    stake: WhackStakeItem
     store_error: str | None
 
 
@@ -656,6 +737,8 @@ class WhackTapItem(BaseModel):
     t_up: float | None
     ok: bool
     error: str | None
+    stake: int | None = Field(None, description="这一下的倍率（下单时游戏里显示的）；没读到为 null")
+    balance: int | None = Field(None, description="这一下之前最近读到的余额；没读到为 null")
 
 
 class WhackEventDetail(WhackEventItem):

@@ -2,7 +2,7 @@ export {
   getWhackStatus, getWhackDevices, connectWhack, disconnectWhack, startWhack, stopWhack, estopWhack,
   getWhackConfig, putWhackConfig, resetWhackConfig, getWhackHoles, putWhackHoles, resetWhackHoles,
   calibrateWhackHoles, saveWhackClip, getWhackStats, getWhackTrend, getWhackSessions, getWhackEvents, getWhackEvent,
-  getWhackFlows, putWhackFlows, runWhackFlow, cancelWhackFlow, operateWhack,
+  getWhackFlows, putWhackFlows, runWhackFlow, cancelWhackFlow, operateWhack, setWhackStake,
   getWhackData, previewWhackPurge, purgeWhackData, restoreWhackTrash, discardWhackTrash,
   whackPreviewUrl, whackKeyframeUrl, whackKeyframeThumbUrl, whackSocketUrl, type WhackEventsQuery, type WhackTrendQuery,
 } from './api'
@@ -23,6 +23,13 @@ export {
 export {
   tapsText, tapsRange, signed, forecastText, forecastSpread, forecastComparison, forecastTitle, trendChange,
 } from './forecast'
+export {
+  WHACK_STAKES, STAKE_METHODS, STAKE_METHOD_LABELS, STAKE_ORIGIN_LABELS, STAKE_STATUS_LABELS, asGameStake, toStake,
+  toStakeBody, stakeText, stakeInPlay, tableText, stakeChangingText, stakeLogText, stakeSummary, stakeChangeBlocked,
+  stakeToTry,
+  type WhackStakeMethod, type WhackStakeWhy, type WhackStakeTaps, type WhackStakeOrigin, type WhackStakeChange,
+  type WhackStakeLog, type WhackStake, type StakeTone, type StakeSummary,
+} from './stake'
 export {
   BOSS_SLOT, DEFAULT_REGIONS, CLASS_ROLES, OUTCOMES, EFFECT_ROLES, RESULTS, HOLE_STATES, KEYFRAME_MODES,
   EFFECT_FILTERS, KINDS, TREND_AXES, TREND_DIRECTIONS, NUMBER_KEYS, FRACTION_KEYS, ROLE_LABELS, RESULT_LABELS,

@@ -3,9 +3,10 @@ import {
   NUMBER_KEYS, type WhackClass, type WhackConfig, type WhackConfigState, type WhackNumberKey,
 } from '../../entities/whack'
 import {
-  NO_EDITS, PARAM_SECTIONS, buildPatch, firstInvalid, groupClasses, lifeFieldId, markClasses, markTabs, paramFieldId,
-  paramStep, settleLife, settleText, shownNumber, totalMark, typedLife, typedNumber, withDefault, withKeyframes,
-  lowconfBandProblem, withLife, withLowconf, withRole, withText, type ParamField, type SettingsEdits,
+  NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, STAKE_FIELD_IDS, buildPatch, firstInvalid, groupClasses, lifeFieldId,
+  markClasses, markTabs, paramFieldId, paramStep, settleLife, settleText, shownNumber, stakeProblem, totalMark,
+  typedLife, typedNumber, withDefault, withKeyframes, lowconfBandProblem, withLife, withLowconf, withRole,
+  withStakeAuto, withStakeBoss, withStakeLow, withStakeMethod, withText, type ParamField, type SettingsEdits,
 } from './settings'
 
 const KEYS = Object.keys(NUMBER_KEYS) as WhackNumberKey[]
@@ -14,8 +15,8 @@ function config(patch: Partial<WhackConfig> = {}): WhackConfig {
   const numbers = Object.fromEntries(KEYS.map(key => [key, 1])) as Record<WhackNumberKey, number>
   return {
     ...numbers, confidence: 0.35, effectConfidence: 0.3, tapIntervalMs: 150, holeIntervalMs: 350, pressMs: 40,
-    lowconfMin: 0.15, lowconfMax: 0.5,
-    keyframes: 'all', lowconf: true,
+    lowconfMin: 0.15, lowconfMax: 0.5, stakeBankroll: 500,
+    keyframes: 'all', lowconf: true, stakeAuto: false, stakeLow: 100, stakeBoss: 1000, stakeMethod: 'arrows',
     classRoles: { 狮子: 'boss', 狮子打掉: 'boss_hit', 小怪打掉: 'kill_self', 龙: 'skip' },
     classLifeMs: { 老鼠: 10600, 狮子: 51400 },
     ...patch,
@@ -34,7 +35,7 @@ const CLASSES: readonly WhackClass[] = [
 const STATE: WhackConfigState = {
   config: config({ tapIntervalMs: 100 }),
   defaults: config(),
-  limits: { tapIntervalMs: [30, 5000], confidence: [0.01, 0.99], pressMs: [10, 500] },
+  limits: { tapIntervalMs: [30, 5000], confidence: [0.01, 0.99], pressMs: [10, 500], stakeBankroll: [10, 1_000_000] },
   classes: CLASSES,
 }
 
@@ -46,6 +47,11 @@ describe('the numbers of the panel', () => {
   it('has every tunable once, under one heading', () => {
     const placed = Object.values(PARAM_SECTIONS).flatMap(sections => sections.flatMap(section => section.fields))
     expect(placed.map(field => field.key).sort()).toEqual([...KEYS].sort())
+  })
+
+  it('has a page for every heading it is put under', () => {
+    expect(SETTINGS_TABS.map(tab => tab.key)).toEqual(['tap', 'stake', 'judge', 'picture', 'classes'])
+    expect(Object.keys(PARAM_SECTIONS)).toEqual(['tap', 'stake', 'judge', 'picture'])
   })
 
   it('has the one choice on the page of the picture', () => {
@@ -148,6 +154,54 @@ describe('the choices', () => {
   })
 })
 
+describe('自动倍率', () => {
+  it('has its switch, its two stakes and its number on one page, how to change the stake under another heading', () => {
+    expect(PARAM_SECTIONS.stake.map(section => [section.stake, section.fields.map(field => field.key)]))
+      .toEqual([['rule', ['stakeBankroll']], ['method', []]])
+    const others = [...PARAM_SECTIONS.tap, ...PARAM_SECTIONS.judge, ...PARAM_SECTIONS.picture]
+    expect(others.some(section => section.stake)).toBe(false)
+  })
+
+  it('keeps what is picked only while it is not the saved one', () => {
+    expect(withStakeAuto(NO_EDITS, true, STATE).stakeAuto).toBe(true)
+    expect(withStakeAuto(edits({ stakeAuto: true }), false, STATE)).toEqual(NO_EDITS)
+    expect(withStakeLow(NO_EDITS, 1000, STATE).stakeLow).toBe(1000)
+    expect(withStakeLow(edits({ stakeLow: 1000 }), 100, STATE)).toEqual(NO_EDITS)
+    expect(withStakeBoss(NO_EDITS, 50000, STATE).stakeBoss).toBe(50000)
+    expect(withStakeBoss(edits({ stakeBoss: 50000 }), 1000, STATE)).toEqual(NO_EDITS)
+    expect(withStakeMethod(NO_EDITS, 'panel', STATE).stakeMethod).toBe('panel')
+    expect(withStakeMethod(edits({ stakeMethod: 'panel' }), 'arrows', STATE)).toEqual(NO_EDITS)
+  })
+
+  it('does not take a boss stake below the usual one, as they would be saved', () => {
+    expect(stakeProblem(NO_EDITS, STATE)).toBeNull()
+    expect(stakeProblem(edits({ stakeLow: 1000 }), STATE)).toBeNull() // the same stake: it just never goes up
+    expect(stakeProblem(edits({ stakeLow: 10000 }), STATE)).toBe('独自打大怪时的倍率不能低于平时的倍率')
+    expect(stakeProblem(edits({ stakeLow: 10000, stakeBoss: 50000 }), STATE)).toBeNull()
+    expect(stakeProblem(edits({ stakeBoss: 100 }), STATE)).toBeNull()
+    const high: typeof STATE = { ...STATE, config: { ...STATE.config, stakeLow: 1000, stakeBoss: 10000 } }
+    expect(stakeProblem(edits({ stakeBoss: 100 }), high)).toBe('独自打大怪时的倍率不能低于平时的倍率')
+  })
+
+  it('counts on its page, and is found there when it cannot be saved', () => {
+    const picked = edits({ stakeAuto: true, stakeBoss: 10000, stakeMethod: 'panel', texts: { stakeBankroll: '300' } })
+    expect(markTabs(picked, STATE).stake).toEqual({ changed: 4, invalid: 0 })
+    expect(firstInvalid(picked, STATE)).toBeNull()
+    const wrong = edits({ stakeLow: 10000 })
+    expect(markTabs(wrong, STATE).stake).toEqual({ changed: 1, invalid: 1 })
+    expect(firstInvalid(wrong, STATE)).toEqual({ tab: 'stake', fieldId: STAKE_FIELD_IDS.boss })
+    expect(firstInvalid(edits({ texts: { stakeBankroll: 'x' } }), STATE))
+      .toEqual({ tab: 'stake', fieldId: paramFieldId('stakeBankroll') })
+  })
+
+  it('sends only what is new', () => {
+    expect(buildPatch(edits({ stakeAuto: true, stakeBoss: 10000, texts: { stakeBankroll: '5' } }), STATE))
+      .toEqual({ stakeAuto: true, stakeBoss: 10000, stakeBankroll: 10 })
+    expect(buildPatch(edits({ stakeAuto: false, stakeLow: 100, stakeBoss: 1000, stakeMethod: 'arrows' }), STATE)).toEqual({})
+    expect(buildPatch(edits({ stakeMethod: 'panel', stakeLow: 1000 }), STATE)).toEqual({ stakeMethod: 'panel', stakeLow: 1000 })
+  })
+})
+
 describe('the band of 低置信度截图', () => {
   it('has its lower end below its upper one, as they would be saved', () => {
     expect(lowconfBandProblem(NO_EDITS, STATE)).toBeNull()
@@ -175,6 +229,7 @@ describe('what the changes come to', () => {
   it('counts by page what would be saved and what cannot be', () => {
     expect(markTabs(several, STATE)).toEqual({
       tap: { changed: 1, invalid: 1 },
+      stake: { changed: 0, invalid: 0 },
       judge: { changed: 1, invalid: 0 },
       picture: { changed: 1, invalid: 0 },
       classes: { changed: 2, invalid: 1 },

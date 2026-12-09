@@ -400,6 +400,21 @@ export type WhackKeyframeModeWire = 'all' | 'uncertain' | 'none'
 export type WhackEffectFilterWire = 'all' | 'kill_self' | 'kill_other'
 export type WhackEngineStateWire = 'idle' | 'connecting' | 'connected' | 'error'
 export type WhackCalibrationStatusWire = 'running' | 'computing' | 'done' | 'failed'
+/** The stakes the game has. */
+export type WhackStakeValueWire = 100 | 1000 | 10000 | 50000 | 100000 | 200000
+/** arrows: the arrows beside the stake, a step a tap; panel: the stake opens a panel, the stake wanted is tapped there. */
+export type WhackStakeMethodWire = 'arrows' | 'panel'
+/**
+ * Why 自动倍率 wants the stake it wants. off: switched off; idle: not tapping; misfit: the picture is of another
+ * shape than the one the controls were measured on; others: somebody else is at the table; unsure: not known yet
+ * whether somebody is; quiet: alone, no boss up; boss: alone with a boss up; poor: the same, but the balance does
+ * not allow the boss stake (or cannot be read).
+ */
+export type WhackStakeWhyWire = 'off' | 'misfit' | 'idle' | 'others' | 'unsure' | 'quiet' | 'boss' | 'poor'
+/** What is tapped at the stake the game shows. */
+export type WhackStakeTapsWire = 'all' | 'bosses' | 'nothing'
+/** auto: 自动倍率; manual: asked for on the page; restore: back to the low stake once tapping is over. */
+export type WhackStakeOriginWire = 'auto' | 'manual' | 'restore'
 
 export type WhackConfigWire = {
   confidence: number
@@ -445,6 +460,17 @@ export type WhackConfigWire = {
   lowconf_gap_s: number
   /** At most this many frames of a session. */
   lowconf_max_frames: number
+  /**
+   * 自动倍率: while tapping, the game's stake is kept at stake_low, and raised to stake_boss while we are alone
+   * at the table with a boss up.
+   */
+  stake_auto: boolean
+  stake_low: WhackStakeValueWire
+  /** Not below stake_low. */
+  stake_boss: WhackStakeValueWire
+  /** The balance has to be this many times a stake for it to be played at. */
+  stake_bankroll: number
+  stake_method: WhackStakeMethodWire
   class_roles: Record<string, WhackClassRoleWire>
   /** By class name: how long an animal of it stays up when nobody knocks it out (ms); 0: not known. */
   class_life_ms: Record<string, number>
@@ -761,6 +787,82 @@ export type WhackFlowLogWire = {
   steps: number
 }
 
+/** A change of the stake ordered or under way: no mole is tapped meanwhile. */
+export type WhackStakeChangeWire = {
+  target: number
+  origin: WhackStakeOriginWire
+  method: WhackStakeMethodWire
+  /** waiting: for the tap under way to be done. */
+  status: 'waiting' | 'running'
+  /** Taps on the game's controls so far. */
+  taps: number
+  elapsed_s: number
+  cancelling: boolean
+}
+
+export type WhackStakeLogWire = {
+  target: number
+  origin: WhackStakeOriginWire
+  method: WhackStakeMethodWire
+  /** The panel did not do it: the arrows were used after all. */
+  fell_back: boolean
+  status: 'done' | 'cancelled' | 'failed'
+  error: string | null
+  started_at: string
+  elapsed_s: number
+  taps: number
+  /** The stake read when it started, and once it was done (null when it was not). */
+  before: number | null
+  after: number | null
+}
+
+/** 倍率: what the game's own controls show, read off every frame while connected, and what 自动倍率 makes of it. */
+export type WhackStakeWire = {
+  /** The digits it reads with are loaded; false: nothing can be read. */
+  ready: boolean
+  /** The setting stake_auto. */
+  auto: boolean
+  /** The game's stakes, lowest first. */
+  stakes: number[]
+  /** The layout of the controls has the panel: it can be used to change the stake. */
+  panel: boolean
+  /** The size of the picture the controls were measured on; one of another shape cannot be read. */
+  layout_width: number
+  layout_height: number
+  /** The picture has that shape; null while not connected. */
+  fits: boolean | null
+  /** The game's stake; null when it cannot be read (or was just changed and not read again). */
+  current: number | null
+  /** current can be gone by: seen in the last two seconds, and the latest frame shows no other. */
+  sure: boolean
+  /** The latest frame shows a stake: the controls are in sight. */
+  seen: boolean
+  /** The stake 自动倍率 plays at now; null while it leaves the stake alone. */
+  wanted: number | null
+  why: WhackStakeWhyWire
+  /** null: 自动倍率 leaves the stake alone, everything is tapped as ever. */
+  taps: WhackStakeTapsWire | null
+  /** How many others are at the table; null: not known yet. */
+  others: number | null
+  /** The stake of whoever sits in each of the other seats; null for an empty one. */
+  seats: (number | null)[]
+  balance: number | null
+  changing: WhackStakeChangeWire | null
+  /** Why the latest change failed; gone once one works. */
+  error: string | null
+  /** Changes done since connecting. */
+  changes: number
+  /** The latest changes, newest first. */
+  log: WhackStakeLogWire[]
+}
+
+/** POST /api/whack/stake: the stake set by hand, to see that the controls are where the layout says. */
+export type WhackStakeRequestWire = {
+  stake: number
+  /** Omitted: the setting stake_method. */
+  method?: WhackStakeMethodWire
+}
+
 /** GET /api/whack/status, and what /api/whack/ws pushes. */
 export type WhackStatusWire = {
   ok: true
@@ -786,6 +888,7 @@ export type WhackStatusWire = {
   flow: WhackFlowRunWire | null
   /** The flows run lately, newest first. */
   flow_runs: WhackFlowLogWire[]
+  stake: WhackStakeWire
   store_error: string | null
 }
 
@@ -1003,6 +1106,9 @@ export type WhackTapWire = {
   t_up: number | null
   ok: boolean
   error: string | null
+  /** The game's stake and the balance as read off the frame the tap was decided on; null: not read. */
+  stake: number | null
+  balance: number | null
 }
 
 export type WhackEventDetailWire = WhackEventWire & {

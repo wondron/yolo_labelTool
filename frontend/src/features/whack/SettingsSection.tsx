@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { CircleCheck, CircleHelp, LoaderCircle, RotateCcw, Save, TriangleAlert, Undo2 } from 'lucide-react'
 import {
-  FRACTION_KEYS, KEYFRAME_MODE_LABELS, KEYFRAME_MODES, getWhackConfig, putWhackConfig, resetWhackConfig,
-  type WhackConfigState, type WhackKeyframeMode, type WhackNumberKey,
+  FRACTION_KEYS, KEYFRAME_MODE_LABELS, KEYFRAME_MODES, STAKE_METHOD_LABELS, STAKE_METHODS, WHACK_STAKES,
+  getWhackConfig, putWhackConfig, resetWhackConfig, stakeText,
+  type WhackConfigState, type WhackKeyframeMode, type WhackNumberKey, type WhackStakeMethod,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { SettingsClasses } from './SettingsClasses'
 import {
-  NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, buildPatch, firstInvalid, lowconfBandProblem, markTabs, paramFieldId,
-  paramStep, settleLife, settleText, shownNumber, totalMark, typedNumber, withDefault, withKeyframes, withLife,
-  withLowconf, withRole, withText, type ParamField, type ParamSection, type SettingsEdits, type SettingsTab, type TypedNumber,
+  NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, STAKE_FIELD_IDS, buildPatch, firstInvalid, lowconfBandProblem, markTabs,
+  paramFieldId, paramStep, settleLife, settleText, shownNumber, stakeProblem, totalMark, typedNumber, withDefault,
+  withKeyframes, withLife, withLowconf, withRole, withStakeAuto, withStakeBoss, withStakeLow, withStakeMethod, withText,
+  type ParamField, type ParamSection, type SettingsEdits, type SettingsTab, type TypedNumber,
 } from './settings'
 
 const TAB_KEY = 'yolo26-annotation.whack-settings-tab'
@@ -158,6 +160,85 @@ function LowconfRow({ state, picked, onPick }: {
   )
 }
 
+/** One setting picked from a few: its line, and what it is for while it has the keyboard. */
+function ChoiceRow<T extends string | number>({ id, label, value, options, edited, invalid, help, onPick }: {
+  id: string
+  label: string
+  /** As it would be saved. */
+  value: T
+  options: readonly { value: T; label: string }[]
+  /** Picked and not saved yet. */
+  edited: boolean
+  /** It cannot be saved as picked. */
+  invalid?: boolean
+  help: string
+  onPick: (value: T) => void
+}) {
+  return (
+    <div className={`wk-param${edited ? ' wk-param-edited' : ''}${invalid ? ' wk-param-bad' : ''}`}>
+      <div className="wk-param-row">
+        <span className="wk-param-name"><label htmlFor={id}>{label}</label></span>
+        <select id={id} className="wk-param-select" value={String(value)} aria-invalid={invalid === true}
+          aria-describedby={`${id}-help`}
+          onChange={event => {
+            const picked = options.find(option => String(option.value) === event.target.value)
+            if (picked) onPick(picked.value)
+          }}>
+          {options.map(option => <option key={String(option.value)} value={String(option.value)}>{option.label}</option>)}
+        </select>
+      </div>
+      <p className="wk-param-help" id={`${id}-help`}>{help}</p>
+    </div>
+  )
+}
+
+const ON_OFF: readonly { value: 'on' | 'off'; label: string }[] = [
+  { value: 'on', label: '打开' }, { value: 'off', label: '关闭' },
+]
+const STAKE_OPTIONS = WHACK_STAKES.map(stake => ({ value: stake, label: stakeText(stake) }))
+const METHOD_OPTIONS = STAKE_METHODS.map(method => ({ value: method, label: STAKE_METHOD_LABELS[method] }))
+
+/** 自动倍率 on or off, and the two stakes it plays at. */
+function StakeRuleRows({ state, edits, problem, onAuto, onLow, onBoss }: {
+  state: WhackConfigState
+  edits: SettingsEdits
+  /** Why the two stakes do not go together; null when they do. */
+  problem: string | null
+  onAuto: (on: boolean) => void
+  onLow: (stake: number) => void
+  onBoss: (stake: number) => void
+}) {
+  const { config, defaults } = state
+  return (
+    <>
+      <ChoiceRow id={STAKE_FIELD_IDS.auto} label="点击时自动调倍率" options={ON_OFF} edited={edits.stakeAuto !== null}
+        value={(edits.stakeAuto ?? config.stakeAuto) ? 'on' : 'off'} onPick={value => onAuto(value === 'on')}
+        help={`按下面的规则点游戏里的倍率控件；关着的时候不动游戏里的倍率。默认「${defaults.stakeAuto ? '打开' : '关闭'}」`} />
+      <ChoiceRow id={STAKE_FIELD_IDS.low} label="平时的倍率" options={STAKE_OPTIONS} edited={edits.stakeLow !== null}
+        value={edits.stakeLow ?? config.stakeLow} onPick={onLow}
+        help={`桌上有别的玩家、没有大怪在场、或者还不确定有没有别人时用它；小怪只在这一档点。默认 ${stakeText(defaults.stakeLow)}`} />
+      <ChoiceRow id={STAKE_FIELD_IDS.boss} label="独自打大怪时" options={STAKE_OPTIONS} edited={edits.stakeBoss !== null}
+        invalid={problem !== null} value={edits.stakeBoss ?? config.stakeBoss} onPick={onBoss}
+        help={`桌上只有自己、又有大怪在场时调到这一档，这期间只点大怪。不能低于平时的倍率。默认 ${stakeText(defaults.stakeBoss)}`} />
+      {problem !== null && <p className="mg-field-error wk-param-band" role="alert">{problem}</p>}
+    </>
+  )
+}
+
+function StakeMethodRow({ state, picked, onPick }: {
+  state: WhackConfigState
+  /** null while untouched. */
+  picked: WhackStakeMethod | null
+  onPick: (method: WhackStakeMethod) => void
+}) {
+  return (
+    <ChoiceRow id={STAKE_FIELD_IDS.method} label="切换方式" options={METHOD_OPTIONS} edited={picked !== null}
+      value={picked ?? state.config.stakeMethod} onPick={onPick}
+      help={`点箭头：倍率两边的箭头，一次一档。面板直选：点开倍率面板直接选，还没有在真机上验证过，没切成会改用箭头。`
+        + `默认「${STAKE_METHOD_LABELS[state.defaults.stakeMethod]}」`} />
+  )
+}
+
 /** A heading and its numbers; the rules they belong to open from the heading. */
 function Section({ section, children }: { section: ParamSection; children: ReactNode }) {
   return (
@@ -235,6 +316,7 @@ export function SettingsSection({ model }: {
   const marks = markTabs(edits, current)
   const total = totalMark(marks)
   const band = lowconfBandProblem(edits, current)
+  const stakes = stakeProblem(edits, current)
 
   function open(next: SettingsTab) {
     setTab(next)
@@ -345,6 +427,16 @@ export function SettingsSection({ model }: {
                 <LowconfRow state={current} picked={edits.lowconf}
                   onPick={on => setEdits(now => withLowconf(now, on, current))} />
               )}
+              {section.stake === 'rule' && (
+                <StakeRuleRows state={current} edits={edits} problem={stakes}
+                  onAuto={on => setEdits(now => withStakeAuto(now, on, current))}
+                  onLow={stake => setEdits(now => withStakeLow(now, stake, current))}
+                  onBoss={stake => setEdits(now => withStakeBoss(now, stake, current))} />
+              )}
+              {section.stake === 'method' && (
+                <StakeMethodRow state={current} picked={edits.stakeMethod}
+                  onPick={method => setEdits(now => withStakeMethod(now, method, current))} />
+              )}
               {section.fields.map(field => (
                 <ParamRow
                   key={field.key}
@@ -367,7 +459,7 @@ export function SettingsSection({ model }: {
 
         {asking ? (
           <div className="wk-params-foot wk-params-ask">
-            <p>全部数字、关键帧截图、低置信度截图、类别的作用和出场时长都恢复默认？没保存的修改也会丢掉。</p>
+            <p>全部数字、关键帧截图、低置信度截图、自动倍率、类别的作用和出场时长都恢复默认？没保存的修改也会丢掉。</p>
             <span className="wk-params-actions">
               <button type="button" className="mg-btn mg-small mg-secondary" onClick={() => setAsking(false)}>取消</button>
               <button type="button" className="mg-btn mg-small mg-danger" onClick={() => void reset()}>恢复默认</button>

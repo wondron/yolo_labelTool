@@ -89,6 +89,7 @@ ERROR_CODES: dict[str, ErrorSpec] = {
     "WHACK_CLIP_EMPTY": ErrorSpec(422),
     "WHACK_FLOW_NOT_FOUND": ErrorSpec(404),
     "WHACK_FLOW_MISFIT": ErrorSpec(409),
+    "WHACK_STAKE_UNREADABLE": ErrorSpec(409),
     "KEYFRAME_NOT_FOUND": ErrorSpec(404),
     # -- its records taken out and brought back (数据管理)
     "WHACK_TRASH_NOT_FOUND": ErrorSpec(404),
@@ -369,6 +370,11 @@ def whack_flow_misfit(detail: str) -> AppError:
 
 def keyframe_not_found(detail: str) -> AppError:
     return AppError("KEYFRAME_NOT_FOUND", detail)
+
+
+def whack_stake_unreadable(detail: str) -> AppError:
+    """The game's stake cannot be read off this screen (another shape of screen, no digits): it is not set."""
+    return AppError("WHACK_STAKE_UNREADABLE", detail)
 
 
 def whack_trash_not_found(detail: str) -> AppError:

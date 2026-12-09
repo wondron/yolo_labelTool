@@ -132,6 +132,8 @@ CREATE TABLE IF NOT EXISTS clicks (
     t_up REAL,
     ok INTEGER NOT NULL CHECK (ok IN (0, 1)),
     error TEXT,
+    stake INTEGER,                       -- 倍率: what the tap cost, as the game showed it; NULL: not read
+    balance INTEGER,                     -- 余额: our coins as last read before the tap; NULL: not read
     UNIQUE (mole_id, n)
 );
 CREATE INDEX IF NOT EXISTS clicks_by_session ON clicks (session_id);
@@ -151,12 +153,23 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 """
 SCHEMA = "PRAGMA journal_mode = WAL;" + TABLES
+# Columns that came after the first databases were written: a table that lacks one gains it
+ADDED_COLUMNS = (("clicks", "stake", "INTEGER"), ("clicks", "balance", "INTEGER"))
 # meta key → the table whose ids it remembers
 ID_KEYS = (("last_session", "sessions"), ("last_mole", "mole_events"))
 
 
 def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def add_columns(connection: sqlite3.Connection) -> None:
+    """A database written by an older version gains the columns that came since (ADDED_COLUMNS); the rows
+    there are have nothing in them."""
+    for table, column, kind in ADDED_COLUMNS:
+        have = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+        if have and column not in have:
+            connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -449,6 +462,8 @@ class WhackStore:
                 connection = sqlite3.connect(self.path, timeout=10.0)
                 try:
                     connection.executescript(SCHEMA)
+                    add_columns(connection)
+                    connection.commit()
                 finally:
                     connection.close()
             except OSError as exc:
@@ -634,11 +649,12 @@ class WhackStore:
             )
             connection.executemany(
                 "INSERT INTO clicks (session_id, mole_id, n, slot, x, y, frame_width, frame_height, frame_seq,"
-                " t_frame, t_sent, t_down, t_up, ok, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " t_frame, t_sent, t_down, t_up, ok, error, stake, balance)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (settled.session_id, item.mole_id, number, click.slot, click.x, click.y, click.width,
                      click.height, click.frame_seq, click.t_frame, click.t_sent, click.t_down, click.t_up,
-                     0 if click.ok is False else 1, click.error)
+                     0 if click.ok is False else 1, click.error, click.stake, click.balance)
                     for number, click in enumerate(settled.clicks, start=1)
                 ],
             )
@@ -991,7 +1007,8 @@ class WhackStore:
         event = self._event(row)
         event["taps"] = [
             {key: tap[key] for key in ("n", "x", "y", "frame_width", "frame_height", "frame_seq", "t_frame",
-                                       "t_sent", "t_down", "t_up", "error")} | {"ok": bool(tap["ok"])}
+                                       "t_sent", "t_down", "t_up", "error", "stake", "balance")}
+            | {"ok": bool(tap["ok"])}
             for tap in taps
         ]
         return event

@@ -254,6 +254,8 @@
 .ws-taps { max-height: 280px; overflow-y: auto; border: 1px solid var(--border); border-radius: 9px; }
 .ws-taps .mg-table { font-size: 12.5px; }
 .ws-taps .mg-table th, .ws-taps .mg-table td { padding: 6px 10px; }
+/* With the stake and the balance there are nine columns: a number stays whole, the table scrolls sideways instead */
+.ws-taps .mg-table .mg-number, .ws-taps .mg-table .ws-ok { white-space: nowrap; overflow-wrap: normal; }
 .ws-ok { color: #2f7d4a; }
 .ws-bad { color: #b42318; }
 

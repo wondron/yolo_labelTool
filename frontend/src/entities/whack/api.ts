@@ -4,6 +4,7 @@ import {
   type WhackDataPreview, type WhackDataSelection,
 } from './data'
 import { toFlowsBody, toOperateBody, toWhackFlows, type WhackFlow, type WhackFlowStep } from './flows'
+import { toStakeBody, type WhackStakeMethod } from './stake'
 import type { WhackConnectRequestWire } from '../../shared/api'
 import {
   toConfigPatch, toHolesBody, toWhackConfigState, toWhackDevices, toWhackEventDetail, toWhackEventsPage,
@@ -232,6 +233,15 @@ export function cancelWhackFlow(): Promise<WhackStatus> {
 /** One tap, swipe or back key on the device now (recording a flow); returns once it is done. */
 export function operateWhack(step: WhackFlowStep): Promise<WhackStatus> {
   return status('/api/whack/operate', '操作设备', 'POST', toOperateBody(step))
+}
+
+/**
+ * The game's stake set by hand, by taps on its own controls: to see that they are where the layout says. Not
+ * while tapping. It returns at once; how it goes is in the status (stake.changing, then the first of stake.log).
+ * `method` null: the one the settings name.
+ */
+export function setWhackStake(stake: number, method: WhackStakeMethod | null = null): Promise<WhackStatus> {
+  return status('/api/whack/stake', '切换倍率', 'POST', toStakeBody(stake, method))
 }
 
 /** The live MJPEG preview; `token` changes per connection so the browser never shows a stale stream. */

@@ -8,11 +8,12 @@ import type {
   WhackHolesWire, WhackKeyframeModeWire, WhackKeyframesWire, WhackLayoutWire, WhackLoopInfoWire,
   WhackKindWire, WhackModelInfoWire, WhackOutcomeWire, WhackRecentWire, WhackRegionWire, WhackResultWire,
   WhackScrcpyServerWire, WhackSessionRowWire, WhackSessionsResponseWire, WhackSessionWire, WhackSlotWire,
-  WhackStatsResponseWire, WhackStatusWire, WhackTapWire, WhackTrendAxisWire, WhackTrendBucketWire,
+  WhackStakeValueWire, WhackStatsResponseWire, WhackStatusWire, WhackTapWire, WhackTrendAxisWire, WhackTrendBucketWire,
   WhackTrendCellWire, WhackTrendResponseWire, WhackTrendSeriesWire,
 } from '../../shared/api'
 import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../shared/lib'
 import { toFlowLog, toFlowRun, type WhackFlowLog, type WhackFlowRun } from './flows'
+import { STAKE_METHODS, asGameStake, toStake, type WhackStake, type WhackStakeMethod } from './stake'
 
 export type WhackClassRole = WhackClassRoleWire
 export type WhackOutcome = WhackOutcomeWire
@@ -305,6 +306,8 @@ export interface WhackStatus {
   flow: WhackFlowRun | null
   /** The flows run lately, newest first. */
   flowRuns: readonly WhackFlowLog[]
+  /** 倍率: the game's stake and what 自动倍率 makes of it; null from a backend that does not read it. */
+  stake: WhackStake | null
   storeError: string | null
 }
 
@@ -528,16 +531,17 @@ export function toWhackStatus(value: unknown): WhackStatus | null {
   const lowconf = optional(body.lowconf, toLowconf)
   const flow = optional(body.flow, toFlowRun)
   const flowRuns = body.flow_runs === undefined ? [] : listOf(body.flow_runs, toFlowLog)  // [] from an older backend
+  const stake = optional(body.stake, toStake)
   if (
     device === undefined || model === undefined || loop === undefined || frame === undefined
     || session === undefined || lastSession === undefined || calibration === undefined || layout === undefined
-    || clip === undefined || lowconf === undefined || flow === undefined || !flowRuns
+    || clip === undefined || lowconf === undefined || flow === undefined || !flowRuns || stake === undefined
   ) {
     return null
   }
   return {
     state, device, model, loop, frame, session, lastSession, slots, recent, calibration, layout, clip, lowconf, flow,
-    flowRuns,
+    flowRuns, stake,
     rewardShowing: body.reward_showing === true,
     error: asText(body.error),
     notice: asText(body.notice),
@@ -683,13 +687,25 @@ export interface WhackConfig {
   lowconfGapS: number
   /** At most this many frames of a session. */
   lowconfMaxFrames: number
+  /** 自动倍率: while tapping, the stake is kept at stakeLow and raised to stakeBoss while alone with a boss up. */
+  stakeAuto: boolean
+  /** One of the game's stakes. */
+  stakeLow: number
+  /** One of the game's stakes, not below stakeLow. */
+  stakeBoss: number
+  /** The balance has to be this many times a stake for it to be played at. */
+  stakeBankroll: number
+  stakeMethod: WhackStakeMethod
   classRoles: Readonly<Record<string, WhackClassRole>>
   /** By class name: how long an animal of it stays up when nobody knocks it out (ms); missing or 0: not known. */
   classLifeMs: Readonly<Record<string, number>>
 }
 
-/** The numeric tunables, by their name in the page model. */
-export type WhackNumberKey = Exclude<keyof WhackConfig, 'keyframes' | 'lowconf' | 'classRoles' | 'classLifeMs'>
+/** The numeric tunables, by their name in the page model: the numbers that are typed, not picked from a list. */
+export type WhackNumberKey = Exclude<
+  keyof WhackConfig,
+  'keyframes' | 'lowconf' | 'classRoles' | 'classLifeMs' | 'stakeAuto' | 'stakeLow' | 'stakeBoss' | 'stakeMethod'
+>
 
 export interface WhackClass {
   id: number
@@ -739,6 +755,7 @@ export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>
   lowconfMax: 'lowconf_max',
   lowconfGapS: 'lowconf_gap_s',
   lowconfMaxFrames: 'lowconf_max_frames',
+  stakeBankroll: 'stake_bankroll',
 }
 
 /** Fractions (0..1, shown with two decimals); the rest are whole numbers. */
@@ -791,14 +808,25 @@ export function toWhackConfig(value: unknown): WhackConfig | null {
   const keyframes = asOneOf(body?.keyframes, KEYFRAME_MODES)
   const classRoles = toClassRoles(body?.class_roles)
   const classLifeMs = toClassLifeMs(body?.class_life_ms)
-  if (!body || !keyframes || !classRoles || !classLifeMs || typeof body.lowconf !== 'boolean') return null
+  const stakeLow = asGameStake(body?.stake_low)
+  const stakeBoss = asGameStake(body?.stake_boss)
+  const stakeMethod = asOneOf(body?.stake_method, STAKE_METHODS)
+  if (
+    !body || !keyframes || !classRoles || !classLifeMs || typeof body.lowconf !== 'boolean'
+    || typeof body.stake_auto !== 'boolean' || stakeLow === null || stakeBoss === null || !stakeMethod
+  ) {
+    return null
+  }
   const numbers: Partial<Record<WhackNumberKey, number>> = {}
   for (const [key, wireKey] of Object.entries(NUMBER_KEYS) as [WhackNumberKey, keyof WhackConfigWire][]) {
     const number = asFiniteNumber(body[wireKey])
     if (number === null) return null
     numbers[key] = number
   }
-  return { ...(numbers as Record<WhackNumberKey, number>), keyframes, lowconf: body.lowconf, classRoles, classLifeMs }
+  return {
+    ...(numbers as Record<WhackNumberKey, number>), keyframes, lowconf: body.lowconf, classRoles, classLifeMs,
+    stakeAuto: body.stake_auto, stakeLow, stakeBoss, stakeMethod,
+  }
 }
 
 function toLimits(value: unknown): WhackConfigState['limits'] | null {
@@ -843,6 +871,10 @@ export function toConfigPatch(patch: Partial<WhackConfig>): WhackConfigPatchWire
   }
   if (patch.keyframes !== undefined) body.keyframes = patch.keyframes
   if (patch.lowconf !== undefined) body.lowconf = patch.lowconf
+  if (patch.stakeAuto !== undefined) body.stake_auto = patch.stakeAuto
+  if (patch.stakeLow !== undefined) body.stake_low = patch.stakeLow as WhackStakeValueWire
+  if (patch.stakeBoss !== undefined) body.stake_boss = patch.stakeBoss as WhackStakeValueWire
+  if (patch.stakeMethod !== undefined) body.stake_method = patch.stakeMethod
   if (patch.classRoles !== undefined) body.class_roles = { ...patch.classRoles }
   if (patch.classLifeMs !== undefined) body.class_life_ms = { ...patch.classLifeMs }
   return body
@@ -1324,6 +1356,9 @@ export interface WhackTap {
   tUp: number | null
   ok: boolean
   error: string | null
+  /** The game's stake and the balance read off the frame the tap was decided on; null: not read (or an older record). */
+  stake: number | null
+  balance: number | null
 }
 
 export interface WhackEventDetail extends WhackEvent {
@@ -1412,6 +1447,8 @@ function toTap(value: unknown): WhackTap | null {
     tDown: asFiniteNumber(body.t_down),
     tUp: asFiniteNumber(body.t_up),
     error: asText(body.error),
+    stake: asCount(body.stake),
+    balance: asCount(body.balance),
   }
 }
 

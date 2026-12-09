@@ -50,6 +50,7 @@ from app.schemas.whack import (
     WhackHolesResponse,
     WhackOperateRequest,
     WhackSessionsResponse,
+    WhackStakeRequest,
     WhackStatsResponse,
     WhackStatusResponse,
     WhackTrendResponse,
@@ -63,8 +64,8 @@ from app.services.whack.config import (
     Holes,
     WhackConfig,
     boss_regions_problem,
+    config_problem,
     default_boss_regions,
-    lowconf_problem,
     with_default_lifetimes,
     with_default_roles,
 )
@@ -176,7 +177,9 @@ def get_config(state: StateDep) -> WhackConfigResponse:
 @router.put("/api/whack/config", response_model=WhackConfigResponse, summary="Change some tunables",
             description="只传要改的项；立即生效（点击中也可以改），并存到数据目录的 config.json。"
                         "class_roles、class_life_ms 整个替换，没列出的类别用默认的作用和出场时长。"
-                        "低置信度截图的下限 lowconf_min 要小于上限 lowconf_max，否则 VALIDATION_ERROR（422）。",
+                        "低置信度截图的下限 lowconf_min 要小于上限 lowconf_max，自动倍率打大怪的倍率 stake_boss "
+                        "不能低于平时的 stake_low，否则 VALIDATION_ERROR（422）。点击中关掉自动倍率（stake_auto）时"
+                        "先把倍率调回 stake_low。",
             responses=error_statuses(422))
 def put_config(state: StateDep, body: WhackConfigPatch) -> WhackConfigResponse:
     changes = body.model_dump(exclude_none=True)
@@ -190,7 +193,7 @@ def put_config(state: StateDep, body: WhackConfigPatch) -> WhackConfigResponse:
         if isinstance(getattr(current, name), float) and not isinstance(value, float):
             changes[name] = float(value)
     config = dataclasses.replace(current, **changes)
-    problem = lowconf_problem(config)
+    problem = config_problem(config)
     if problem is not None:
         raise errors.validation_error(problem)
     state.whack.set_config(config)
@@ -309,6 +312,18 @@ def post_operate(state: StateDep, body: WhackOperateRequest) -> WhackStatusRespo
     except FlowError as exc:
         raise errors.validation_error(str(exc)) from exc
     state.whack.operate(step)
+    return _status(state)
+
+
+@router.post("/api/whack/stake", response_model=WhackStatusResponse, status_code=202,
+             summary="Set the game's stake by hand",
+             description="把游戏里的倍率调到 stake：点游戏自己的控件（箭头一次一档，或面板直接选），每点一下都按画面上"
+                         "读到的倍率核对。马上返回；进度在状态的 stake.changing 里，结果是 stake.log 的第一条。用来确认控件"
+                         "的位置对、点得动。点击进行中、流程执行中或另一次切换还没结束时返回 WHACK_BUSY；画面比例和控件"
+                         "布局对不上（读不了倍率）时返回 WHACK_STAKE_UNREADABLE。",
+             responses=error_statuses(409, 422))
+def post_stake(state: StateDep, body: WhackStakeRequest) -> WhackStatusResponse:
+    state.whack.set_stake(body.stake, body.method)
     return _status(state)
 
 

@@ -231,6 +231,8 @@ class Click:
     t_up: float | None = None
     ok: bool | None = None  # None while under way
     error: str | None = None
+    stake: int | None = None  # what the tap cost, as the game showed it when it was ordered; None: not read
+    balance: int | None = None  # our coins as last read before it; None: not read
 
 
 @dataclass(slots=True)
@@ -1272,6 +1274,17 @@ class Tracker:
             out.append(Target(slot=slot.index, uid=mole.uid, box=seen.box, clicks=len(mole.clicks),
                               t_confirm=mole.t_confirm))
         return out
+
+    def boss_up(self) -> bool:
+        """A boss stands in its place and is still to be hit: one of this session, not knocked down, below
+        its tap limit. Whether this very frame shows it does not matter (targets() asks for that): a boss
+        the model misses for a frame, or one behind a reward, is still up."""
+        if self.session_id is None:
+            return False
+        return any(
+            mole is not None and mole.boss and mole.session_id is not None and mole.beaten is None
+            and mole.verdict is None and len(mole.clicks) < self._tap_limit(mole)
+            for mole in (slot.mole for slot in self._slots.values()))
 
     def add_click(self, uid: int, click: Click) -> bool:
         """Count a tap ordered on a present animal; False when it is no longer there."""

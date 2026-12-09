@@ -8,20 +8,29 @@ A tap on the door (when there is one) leaves the room: everything in it is gone,
 while the next room loads, then the next room's script plays from then on (switching rooms, for flows).
 GameDetector plays the model: it answers, for a frame, what the game showed in it (the frame number is
 written into its first pixels).
+
+With a Table the game also has its own controls, drawn into every frame as the real game draws them (bright
+digits on a dark ground): the stake with an arrow on each side and the panel a tap on it opens, the balance,
+and the stake under each other player's card. Taps on the arrows and the panel set the stake; while a
+reward is on the screen the controls are dim and dead.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import json
 import threading
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+import cv2
 import numpy as np
 
 from app.clients.controller import Controller, ControllerError, Frame, FrameSlot, TapTiming
 from app.clients.detector import Detection
 from app.services.whack.config import DEFAULT_HOLES, Holes
+from app.services.whack.hud import DIGITS_FILE, STAKES, Hud, Rect
 
 # As in the real model
 NAMES = {0: "老鼠", 1: "鼹鼠", 2: "小狗", 8: "白熊", 10: "狮子", 14: "龙", 15: "小怪打掉", 16: "小怪被抢",
@@ -31,6 +40,7 @@ KNOCKED, STOLEN = 15, 16  # a small mole's kill effects: ours, somebody else's
 LION_HIT, LION_REWARD, BEAR_STOLEN, BEAR_REWARD, BEAR_HIT = 17, 18, 19, 20, 29
 KEY = 30  # a bonus that comes at random
 BOSS_EFFECTS = {LION: (LION_HIT, LION_REWARD), BEAR: (BEAR_HIT, BEAR_REWARD)}
+COVERS = (LION_REWARD, BEAR_REWARD, KEY)  # on the screen: it is dim, and takes no taps
 FRAME = (1280, 592)
 
 # A boss standing in each place of DEFAULT_HOLES (left: holes 1·4·5, middle: 2·5·6, right: 3·6·7), by slot
@@ -41,6 +51,159 @@ BOSS_BOXES = {
 }
 REWARD_BOX = (0.25, 0.30, 0.75, 0.95)  # big, in the middle, wherever the boss stood
 LIFETIME = 4.0  # how long an animal stays up when nobody knocks it out
+
+
+def _table_hud() -> Hud:
+    """The controls of the real 1280 × 800 table moved up into a frame of FRAME: below the lowest hole, where
+    no tap on an animal lands."""
+    width, height = FRAME
+
+    def box(x1: float, y1: float, x2: float, y2: float) -> Rect:
+        return x1 / width, y1 / height, x2 / width, y2 / height
+
+    return Hud(
+        frame_width=width, frame_height=height,
+        stake=box(566, 512, 716, 555), down=(520 / width, 533 / height), up=(760 / width, 533 / height),
+        panel=tuple(box(x - 43, 456, x + 43, 488) for x in (350, 466, 582, 698, 814, 930)),
+        balance=box(186, 518, 355, 556),
+        seats=(box(28, 238, 103, 262), box(1184, 238, 1259, 262)),
+    )
+
+
+TABLE_HUD = _table_hud()
+
+
+class _Glyphs:
+    """The digits the reader knows (digits.json), to write numbers with."""
+
+    def __init__(self) -> None:
+        self._pictures: dict[str, tuple[float, np.ndarray]] = {}
+        for entry in json.loads(DIGITS_FILE.read_text(encoding="utf-8"))["templates"]:
+            picture = np.array([[int(char) for char in row] for row in entry["rows"]], np.float32) / 9.0
+            self._pictures.setdefault(str(entry["digit"]), (float(entry["aspect"]), picture))
+
+    def stamp(self, digit: str, tall: int) -> np.ndarray:
+        """The digit `tall` pixels high: True where it is bright."""
+        aspect, picture = self._pictures[digit]
+        wide = max(2, round(tall * aspect))
+        return cv2.resize(picture, (wide, tall), interpolation=cv2.INTER_LINEAR) > 0.5
+
+
+_GLYPHS: _Glyphs | None = None
+
+
+def draw_number(image: np.ndarray, rect: Rect, text: str, *, tall: float = 0.56, bright: int = 255,
+                shift: int = 0, skip: Sequence[int] = ()) -> None:
+    """text (digits and commas) written into rect as the game writes its numbers: in the middle, the digits
+    `tall` of the box high. shift: pixels to the right of the middle; skip: the digits (counted from 0) that
+    something covers, left dark."""
+    global _GLYPHS
+    if _GLYPHS is None:
+        _GLYPHS = _Glyphs()
+    height, width = image.shape[:2]
+    x1, y1 = round(rect[0] * width), round(rect[1] * height)
+    x2, y2 = round(rect[2] * width), round(rect[3] * height)
+    size = max(8, round((y2 - y1) * tall))
+    gap = max(2, round(size * 0.1))
+    pieces: list[np.ndarray | None] = []  # None: a comma
+    for char in text:
+        pieces.append(None if char == "," else _GLYPHS.stamp(char, size))
+    comma = (max(2, round(size * 0.12)), max(2, round(size * 0.3)))
+    total = sum(comma[0] if piece is None else piece.shape[1] for piece in pieces) + gap * (len(pieces) - 1)
+    x = round((x1 + x2) / 2 - total / 2) + shift
+    top = round((y1 + y2) / 2 - size / 2)
+    digit = 0
+    for piece in pieces:
+        if piece is None:
+            image[top + size - comma[1] + 2:top + size + 2, x:x + comma[0]] = bright
+            x += comma[0] + gap
+            continue
+        if digit not in skip:
+            image[top:top + size, x:x + piece.shape[1]][piece] = bright
+        digit += 1
+        x += piece.shape[1] + gap
+
+
+@dataclass(slots=True)
+class Table:
+    """The game's own controls: what they show and how they take taps."""
+
+    hud: Hud = TABLE_HUD
+    stake: int = STAKES[0]  # what a tap costs now
+    balance: int | None = 843_000
+    seats: list[int | None] = field(default_factory=lambda: [None, None])  # the stake of the player in each seat
+    hidden: bool = False  # nothing of the controls shows (something else is in front), and nothing takes taps
+    arrows_dead: bool = False  # taps on the arrows change nothing
+    panel_dead: bool = False  # a tap on the stake does not open the panel
+    panel_stays: bool = False  # the panel stays open after a stake was chosen: a tap on the stake closes it
+    lag: float = 0.0  # the stake written follows the stake set this much later
+    panel_open: bool = False
+    shown: int | None = None  # the stake written; None: the one set
+    pending: tuple[float, int] | None = None  # (when, the stake written from then on)
+    taps: list[str] = field(default_factory=list)  # the taps the controls took: down, up, box, or the stake chosen
+
+    def set(self, stake: int, now: float) -> None:
+        if self.lag > 0:
+            if self.shown is None:
+                self.shown = self.stake
+            self.pending = (now + self.lag, stake)
+        self.stake = stake
+
+    def written(self, now: float) -> int:
+        if self.pending is not None and now >= self.pending[0]:
+            self.shown, self.pending = self.pending[1], None
+        if self.shown is not None and self.pending is None:
+            self.shown = None
+        return self.stake if self.shown is None else self.shown
+
+    def tap(self, fx: float, fy: float, now: float) -> bool:
+        """A tap at (fx, fy): True when it fell on a control."""
+        hud = self.hud
+
+        def near(point: tuple[float, float]) -> bool:
+            return abs(fx - point[0]) <= 0.02 and abs(fy - point[1]) <= 0.03
+
+        def inside(rect: Rect) -> bool:
+            return rect[0] <= fx <= rect[2] and rect[1] <= fy <= rect[3]
+
+        index = STAKES.index(self.stake)
+        if near(hud.down) or near(hud.up):
+            up = near(hud.up)
+            self.taps.append("up" if up else "down")
+            step = index + (1 if up else -1)
+            if not self.arrows_dead and 0 <= step < len(STAKES):
+                self.set(STAKES[step], now)
+            return True
+        if inside(hud.stake):
+            self.taps.append("box")
+            if self.panel_open:
+                self.panel_open = False
+            elif not self.panel_dead:
+                self.panel_open = True
+            return True
+        if self.panel_open:
+            for rect, stake in zip(hud.panel, STAKES, strict=True):
+                if inside(rect):
+                    self.taps.append(str(stake))
+                    self.set(stake, now)
+                    self.panel_open = self.panel_stays
+                    return True
+        return False
+
+    def draw(self, image: np.ndarray, now: float, *, dim: bool) -> None:
+        if self.hidden:
+            return
+        bright = 40 if dim else 255
+        hud = self.hud
+        draw_number(image, hud.stake, f"{self.written(now):,}", bright=bright)
+        if self.balance is not None:
+            draw_number(image, hud.balance, f"{self.balance:,}", bright=bright)
+        for rect, stake in zip(hud.seats, self.seats, strict=False):
+            if stake is not None:
+                draw_number(image, rect, f"{stake:,}", bright=bright)
+        if self.panel_open:
+            for rect, stake in zip(hud.panel, STAKES, strict=True):
+                draw_number(image, rect, f"{stake:,}", bright=bright)
 
 
 def mole_box(holes: Holes, hole: int, *, width: float = 0.1, height: float = 0.28) -> tuple[float, float, float, float]:
@@ -105,6 +268,8 @@ class FakeGame(Controller):
     next_room: list[Spawn] = field(default_factory=list)  # its script, from when it has loaded
     loading: float = 0.2
     rooms: int = 0  # rooms left
+    table: Table | None = None  # the game's own controls; None: it draws none and has one price
+    costs: list[tuple[int, int]] = field(default_factory=list)  # (class, stake) of every tap that fell on an animal
     taps: list[tuple[float, float]] = field(default_factory=list)
     tapped_at: list[float] = field(default_factory=list)  # game time of each tap
     swipes: list[tuple[float, float, float, float]] = field(default_factory=list)
@@ -175,10 +340,16 @@ class FakeGame(Controller):
                 number += 1
                 self.shown[number] = shown
                 self.shown.pop(number - 300, None)
-            image = np.zeros((height, width, 3), np.uint8)
+                image = np.zeros((height, width, 3), np.uint8)
+                if self.table is not None:
+                    self.table.draw(image, now, dim=self._covered(now))
             image[0, 0] = (number & 0xFF, (number >> 8) & 0xFF, (number >> 16) & 0xFF)
             self._slot.publish(image, lambda raw: raw)
             self._stop.wait(period)
+
+    def _covered(self, now: float) -> bool:
+        """A reward is on the screen (with the lock held)."""
+        return any(effect.class_id in COVERS and effect.start <= now < effect.end for effect in self._effects)
 
     def tap(self, x: float, y: float, *, width: int, height: int, press_s: float,
             abort: threading.Event | None = None) -> TapTiming:
@@ -193,9 +364,14 @@ class FakeGame(Controller):
             door = self.door
             if door is not None and door[0] <= fx <= door[2] and door[1] <= fy <= door[3]:
                 self._leave(now)
-            for animal in self._animals:
+            table = self.table
+            on_control = (table is not None and not table.hidden and not self._covered(now)
+                          and table.tap(fx, fy, now))
+            for animal in [] if on_control else self._animals:
                 x1, y1, x2, y2 = animal.box
                 if x1 <= fx <= x2 and y1 <= fy <= y2:
+                    if table is not None:
+                        self.costs.append((animal.spawn.class_id, table.stake))
                     animal.taps += 1
                     animal.hits -= 1
                     if animal.hits <= 0:

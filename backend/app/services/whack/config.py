@@ -1,6 +1,7 @@
 """What can be tuned on the page, and where the holes are. Both are JSON files in the data directory.
 
 Durations are milliseconds here and on the wire; the tracker works in seconds of time.perf_counter().
+Stakes (倍率: what a tap costs) are the game's own coins.
 """
 
 from __future__ import annotations
@@ -16,10 +17,15 @@ from typing import Any, Literal
 
 from app.core.enums import ClassRole
 from app.services.whack.flows import Flow, flows_from_json, flows_to_json
+from app.services.whack.hud import DEFAULT_HUD, STAKES, Hud, hud_from_json
 
 logger = logging.getLogger("whack")
 
 KeyframeMode = Literal["all", "uncertain", "none"]
+# How the loop changes the stake: by the arrows beside the number (one stake a tap), or by the panel a tap on
+# the number opens (any stake in two taps)
+StakeMethod = Literal["arrows", "panel"]
+STAKE_METHODS: tuple[StakeMethod, ...] = ("arrows", "panel")
 
 BOSSES = ("白熊", "龙龟", "狮子", "牛魔王", "火焰鸟", "腾蛇")
 
@@ -85,6 +91,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "lowconf_max": (0.02, 1.0),
     "lowconf_gap_s": (1, 600),
     "lowconf_max_frames": (1, 5000),
+    "stake_bankroll": (10, 1_000_000),
 }
 
 
@@ -142,6 +149,16 @@ class WhackConfig:
     lowconf_max: float = 0.50
     lowconf_gap_s: int = 2
     lowconf_max_frames: int = 500
+    # 自动倍率 (app.services.whack.hud): the loop sets what a tap costs by itself, from what the game's own
+    # controls show. Alone at the table with a boss to hit it plays at stake_boss, as far as the balance
+    # allows: the balance must be at least stake_bankroll times the stake. Otherwise at stake_low: always
+    # while another player is at the table, or while that cannot be told. At more than stake_low only bosses
+    # are tapped; while the stake cannot be read, nothing is. stake_method: how the stake is changed
+    stake_auto: bool = False
+    stake_low: int = STAKES[0]
+    stake_boss: int = STAKES[1]
+    stake_bankroll: int = 500
+    stake_method: StakeMethod = "arrows"
     class_roles: dict[str, ClassRole] = field(default_factory=lambda: dict(DEFAULT_ROLES))
     class_life_ms: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_LIFETIMES_MS))
 
@@ -169,6 +186,20 @@ def lowconf_problem(config: WhackConfig) -> str | None:
     if config.lowconf_min >= config.lowconf_max:
         return "低置信度截图：置信度的下限要小于上限"
     return None
+
+
+def stake_problem(config: WhackConfig) -> str | None:
+    """Why the stakes of 自动倍率 do not go together; None when they do."""
+    if config.stake_low not in STAKES or config.stake_boss not in STAKES:
+        return "自动倍率：倍率只能是 " + "、".join(f"{stake:,}" for stake in STAKES)
+    if config.stake_boss < config.stake_low:
+        return "自动倍率：打大怪的倍率不能低于平时的倍率"
+    return None
+
+
+def config_problem(config: WhackConfig) -> str | None:
+    """Why these tunables cannot be saved together; None when they can."""
+    return lowconf_problem(config) or stake_problem(config)
 
 
 def with_default_roles(roles: dict[str, ClassRole]) -> dict[str, ClassRole]:
@@ -218,11 +249,21 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
         elif item.name == "keyframes":
             if value in ("all", "uncertain", "none"):
                 changes["keyframes"] = value
-        elif item.name == "lowconf":
+        elif item.name in ("lowconf", "stake_auto"):
             if isinstance(value, bool):
-                changes["lowconf"] = value
+                changes[item.name] = value
             else:
-                logger.warning("ignoring lowconf=%r in the whack config", value)
+                logger.warning("ignoring %s=%r in the whack config", item.name, value)
+        elif item.name in ("stake_low", "stake_boss"):
+            if not isinstance(value, bool) and value in STAKES:
+                changes[item.name] = int(value)
+            else:
+                logger.warning("ignoring %s=%r in the whack config: not a stake of the game", item.name, value)
+        elif item.name == "stake_method":
+            if value in STAKE_METHODS:
+                changes["stake_method"] = value
+            else:
+                logger.warning("ignoring stake_method=%r in the whack config", value)
         elif item.name in LIMITS and _number_ok(item.name, value):
             changes[item.name] = float(value) if isinstance(base.__getattribute__(item.name), float) else int(value)
         else:
@@ -231,6 +272,9 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
     if lowconf_problem(config) is not None:  # each in range, but not a band together
         logger.warning("ignoring the band %s–%s of 低置信度截图", config.lowconf_min, config.lowconf_max)
         config = replace(config, lowconf_min=base.lowconf_min, lowconf_max=base.lowconf_max)
+    if stake_problem(config) is not None:  # each a stake, but the boss one below the usual one
+        logger.warning("ignoring the stakes %s and %s of 自动倍率", config.stake_low, config.stake_boss)
+        config = replace(config, stake_low=base.stake_low, stake_boss=base.stake_boss)
     return config
 
 
@@ -325,7 +369,8 @@ DEFAULT_HOLES = Holes(frame_width=1280, frame_height=592, radius=0.09, points=DE
 
 class ConfigFiles:
     """config.json, holes.json and flows.json in the data directory; written whole, then renamed (never
-    half-written)."""
+    half-written). hud.json, when somebody put one there, says where the game's controls are on a screen of
+    another shape (see app.services.whack.hud); it is only read."""
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
@@ -359,6 +404,10 @@ class ConfigFiles:
 
     def save_holes(self, holes: Holes) -> None:
         self._write("holes.json", holes.to_json())
+
+    def load_hud(self) -> Hud:
+        data = self._read("hud.json")
+        return DEFAULT_HUD if data is None else (hud_from_json(data) or DEFAULT_HUD)
 
     def load_flows(self) -> list[Flow]:
         return flows_from_json(self._read("flows.json"))

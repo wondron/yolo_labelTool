@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import { Dialog } from '../../components/Dialog'
 import {
-  RESULT_LABELS, getWhackEvent, reasonLabel, slotLabel, whackKeyframeUrl, type WhackEventDetail, type WhackRegion,
+  RESULT_LABELS, getWhackEvent, reasonLabel, slotLabel, stakeText, whackKeyframeUrl, type WhackEventDetail,
+  type WhackRegion,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 
@@ -45,6 +46,8 @@ export function EventDialog({ id, regions, onClose }: {
   }, [id])
 
   const title = event ? `${slotLabel(event.slot, regions)} · ${event.className ?? '类型未知'} · ${RESULT_LABELS[event.result]}` : '地鼠记录'
+  // The game's stake and the balance were read off the frame of each tap: not in the records from before that
+  const staked = event?.taps.some(tap => tap.stake !== null || tap.balance !== null) ?? false
   return (
     <Dialog title={title} wide onClose={onClose}>
       <div className="dialog-content ws-event">
@@ -94,6 +97,12 @@ export function EventDialog({ id, regions, onClose }: {
                   <thead>
                     <tr>
                       <th className="mg-number">第几下</th><th>位置（像素）</th><th className="mg-number">画面帧</th>
+                      {staked && (
+                        <>
+                          <th className="mg-number" title="点这一下时游戏里的倍率，从画面上读的">倍率</th>
+                          <th className="mg-number" title="点这一下时的余额，从画面上读的；被挡住时读不出">余额</th>
+                        </>
+                      )}
                       <th className="mg-number">画面到发出</th><th className="mg-number">发出到按下</th>
                       <th className="mg-number">按住</th><th>结果</th>
                     </tr>
@@ -104,6 +113,12 @@ export function EventDialog({ id, regions, onClose }: {
                         <td className="mg-number">{tap.n}</td>
                         <td>{Math.round(tap.x)}, {Math.round(tap.y)} <small className="ws-muted">/ {tap.frameWidth}×{tap.frameHeight}</small></td>
                         <td className="mg-number">{tap.frameSeq}</td>
+                        {staked && (
+                          <>
+                            <td className="mg-number">{tap.stake !== null ? stakeText(tap.stake) : '—'}</td>
+                            <td className="mg-number">{tap.balance !== null ? stakeText(tap.balance) : '—'}</td>
+                          </>
+                        )}
                         <td className="mg-number">{ms((tap.tSent - tap.tFrame) * 1000)}</td>
                         <td className="mg-number">{tap.tDown !== null ? ms((tap.tDown - tap.tSent) * 1000) : '—'}</td>
                         <td className="mg-number">{tap.tDown !== null && tap.tUp !== null ? ms((tap.tUp - tap.tDown) * 1000) : '—'}</td>

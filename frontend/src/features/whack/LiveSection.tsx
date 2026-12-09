@@ -7,6 +7,7 @@ import {
 import { errorMessage, isAbort } from '../../shared/api'
 import { HoleEditor } from './HoleEditor'
 import { SessionFigures } from './SessionFigures'
+import { StakeBar } from './StakeBar'
 import { StreamImage } from './StreamImage'
 import type { ShowBanner } from './WhackPanel'
 
@@ -25,7 +26,7 @@ function calibrationText(calibration: WhackCalibration): string {
   return `自动标定失败：${calibration.error ?? '请重试'}`
 }
 
-/** The session in numbers, the live preview with the holes, and setting the holes up. */
+/** The session in numbers, the game's stake, the live preview with the holes, and setting the holes up. */
 export function LiveSection({ whack, stream, onEditing, onStatus, onBanner }: {
   whack: WhackStatus | null
   /** Changes with each new connection. */
@@ -125,6 +126,7 @@ export function LiveSection({ whack, stream, onEditing, onStatus, onBanner }: {
   return (
     <section className="mg-panel wk-live" aria-label="点击的结果和实时画面">
       <SessionFigures session={whack?.session ?? null} last={whack?.lastSession ?? null} />
+      <StakeBar whack={whack} onStatus={onStatus} onBanner={onBanner} />
 
       <div className="wk-panel-body">
         <div className="wk-preview">
