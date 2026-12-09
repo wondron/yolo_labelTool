@@ -1,0 +1,372 @@
+import {
+  FRACTION_KEYS, clampTunable, parseLifetime, type WhackClass, type WhackClassRole, type WhackConfig,
+  type WhackConfigState, type WhackKeyframeMode, type WhackNumberKey,
+} from '../../entities/whack'
+
+/** The pages of the parameters panel: three of numbers, one of the model's classes. */
+export type SettingsTab = 'tap' | 'judge' | 'picture' | 'classes'
+export type ParamTab = Exclude<SettingsTab, 'classes'>
+
+export const SETTINGS_TABS: readonly { key: SettingsTab; label: string }[] = [
+  { key: 'tap', label: '点击' },
+  { key: 'judge', label: '判定' },
+  { key: 'picture', label: '画面' },
+  { key: 'classes', label: '类别' },
+]
+
+export interface ParamField {
+  key: WhackNumberKey
+  label: string
+  unit?: string
+  hint?: string
+}
+
+export interface ParamSection {
+  title: string
+  fields: readonly ParamField[]
+  /** 关键帧截图 comes after the numbers here: the one setting that is a choice, not a number. */
+  keyframes?: true
+  /** The rules the numbers belong to, opened from the heading. */
+  note?: string
+}
+
+/** Every number that can be tuned, by page and under the heading it belongs to. */
+export const PARAM_SECTIONS: Readonly<Record<ParamTab, readonly ParamSection[]>> = {
+  tap: [
+    {
+      title: '节奏', fields: [
+        { key: 'tapIntervalMs', label: '两次点击的最短间隔', unit: 'ms', hint: '所有洞合起来算；多只同时在场时轮流点' },
+        { key: 'holeIntervalMs', label: '同一个洞两次点击的最短间隔', unit: 'ms', hint: '游戏要一点时间才认这一下' },
+        { key: 'pressMs', label: '按下多久再抬起', unit: 'ms' },
+      ],
+    },
+    {
+      title: '上限', fields: [
+        { key: 'maxClicksPerMole', label: '每只小怪最多点', unit: '下',
+          hint: '点满就停手；之后到时间回去的照常算超时，停手后才被打掉的记为不确定（要几下说不准）' },
+        { key: 'maxClicksPerBoss', label: '每只大怪最多点', unit: '下', hint: '大怪要打得多，单独一个上限；点满后的记法和小怪一样' },
+      ],
+    },
+    {
+      title: '检测', fields: [
+        { key: 'confidence', label: '地鼠的置信度下限' },
+        { key: 'effectConfidence', label: '特效的置信度下限', hint: '「小怪打掉」「狮子奖励」「钥匙奖励」这类' },
+      ],
+    },
+  ],
+  judge: [
+    {
+      title: '出现和消失（防抖）', fields: [
+        { key: 'appearFrames', label: '连续看到几帧才算出现', unit: '帧' },
+        { key: 'appearMs', label: '并且至少持续', unit: 'ms' },
+        { key: 'vanishFrames', label: '连续几帧看不到才算消失', unit: '帧' },
+        { key: 'vanishMs', label: '并且至少持续', unit: 'ms' },
+        { key: 'cooldownMs', label: '判定后这个洞冷却', unit: 'ms', hint: '免得把消失动画当成新的一只' },
+      ],
+    },
+    {
+      title: '小怪：打掉、被抢还是超时', fields: [
+        { key: 'effectWaitMs', label: '消失后最多等特效', unit: 'ms',
+          hint: '「小怪打掉」算打掉，「小怪被抢」算被抢；等满都没有（或洞里换成别的动物）：到了出场时长算超时，没到记为不确定' },
+        { key: 'effectLeadMs', label: '特效最多可以早于消失', unit: 'ms' },
+        { key: 'effectMargin', label: '特效位置的容差', hint: '把地鼠最后的框向外扩大这么多倍再看特效在不在里面' },
+        { key: 'minVoteShare', label: '类型投票的最低占比', hint: '出现期间所有帧投票，票数不够的记为不确定' },
+        { key: 'switchFrames', label: '换成另一种动物：连续', unit: '帧' },
+        { key: 'switchMs', label: '换成另一种动物：至少', unit: 'ms' },
+      ],
+    },
+    {
+      title: '出场时长',
+      fields: [
+        { key: 'lifeToleranceMs', label: '比出场时长早多少还算超时', unit: 'ms',
+          hint: '没被打掉的动物到了出场时长自己回去；早于这么多就不见了、又没看到击杀特效的记为不确定' },
+      ],
+      note: '每一类的出场时长在「类别」页里填。奖励挡住画面时看不到的动物不当作消失：奖励过后还在就是同一只，'
+        + '不在了按出场时长判断是不是超时。',
+    },
+    {
+      title: '大怪',
+      fields: [
+        { key: 'rewardWaitMs', label: '打倒后最多等奖励', unit: 'ms',
+          hint: '等到「X奖励」算打掉，等满没有算被抢。白熊只认「白熊被抢」，两样都没有记为不确定' },
+      ],
+      note: '大怪倒下离场才算打倒：「X打掉」出现在还站着的大怪身上只是疑似，先停手一会儿（最多 1.5 秒），它不见了才不再点、'
+        + '开始等奖励；一直站着就接着点。判为打倒后又站稳 2 秒、身上也没有「X打掉」的，撤销、接着点，这一只记为不确定。'
+        + '站满了出场时长才出现的「X打掉」不算打倒，按超时。',
+    },
+    {
+      title: '异常情况', fields: [
+        { key: 'maxFrameGapMs', label: '画面中断超过', unit: 'ms', hint: '中间发生了什么不知道，在场的记为不确定' },
+        { key: 'staleFrameMs', label: '画面比这更旧就不点', unit: 'ms' },
+        { key: 'sceneChangeHoles', label: '几个洞一起清空算换场景', unit: '个' },
+        { key: 'sceneChangeMs', label: '「一起」指在这段时间内', unit: 'ms' },
+      ],
+    },
+  ],
+  picture: [
+    {
+      title: '预览和截图', keyframes: true, fields: [
+        { key: 'previewFps', label: '预览帧率', unit: '帧/秒', hint: '10–15 合适；只影响页面预览' },
+      ],
+    },
+    {
+      title: '保留数据',
+      fields: [
+        { key: 'clipSeconds', label: '内存里保留最近', unit: '秒', hint: '点「保留数据」时存下的就是这么长' },
+        { key: 'clipFps', label: '每秒保留', unit: '帧', hint: '越多越占内存，最多占 512 MB，超出时先丢最早的' },
+      ],
+      note: '连接设备后就在内存里缓存原始画面（不带框）；点画面上方的「保留数据」，把它存进当前保存位置，'
+        + '成为标注工作台里的一个视频。断开或急停后还能保存断开前的画面。',
+    },
+  ],
+}
+
+const PARAM_TABS = Object.keys(PARAM_SECTIONS) as ParamTab[]
+
+/** A tunable as the page writes it: fractions with two decimals. */
+export function shownNumber(value: number, key: WhackNumberKey): string {
+  return FRACTION_KEYS.has(key) ? value.toFixed(2) : String(value)
+}
+
+/** What the arrow keys step a number by: 10 ms at a time, a hundredth of a fraction, else one. */
+export function paramStep(field: ParamField): number {
+  if (FRACTION_KEYS.has(field.key)) return 0.01
+  return field.unit === 'ms' ? 10 : 1
+}
+
+export function paramFieldId(key: WhackNumberKey): string {
+  return `wk-param-${key}`
+}
+
+export function lifeFieldId(classId: number): string {
+  return `wk-life-${classId}`
+}
+
+// --- what is typed and not saved yet ---
+
+/** The changes on the page that are not saved: an entry only for what was touched. */
+export interface SettingsEdits {
+  /** Numbers as typed. */
+  texts: Readonly<Partial<Record<WhackNumberKey, string>>>
+  keyframes: WhackKeyframeMode | null
+  /** By class name. */
+  roles: Readonly<Record<string, WhackClassRole>>
+  /** Lifetimes as typed (seconds), by class name. */
+  lives: Readonly<Record<string, string>>
+}
+
+export const NO_EDITS: SettingsEdits = { texts: {}, keyframes: null, roles: {}, lives: {} }
+
+function without<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> {
+  const rest = { ...record }
+  delete rest[key]
+  return rest
+}
+
+/**
+ * What a number typed comes to. same: it is the saved one; changed: it is saved as typed; adjusted: it is saved
+ * as another (out of the range, or finer than the tunable goes); invalid: not a number.
+ */
+export type TypedNumber =
+  | { kind: 'same' }
+  | { kind: 'changed'; value: number }
+  | { kind: 'adjusted'; value: number }
+  | { kind: 'invalid' }
+
+export function typedNumber(key: WhackNumberKey, text: string, state: WhackConfigState): TypedNumber {
+  const trimmed = text.trim()
+  const typed = trimmed === '' ? Number.NaN : Number(trimmed)
+  const value = clampTunable(key, typed, state)
+  if (value === null) return { kind: 'invalid' }
+  if (value !== typed) return { kind: 'adjusted', value }
+  return value === state.config[key] ? { kind: 'same' } : { kind: 'changed', value }
+}
+
+export type TypedLife = { kind: 'same' } | { kind: 'changed'; ms: number } | { kind: 'invalid' }
+
+function savedLife(name: string, state: WhackConfigState): number {
+  return state.config.classLifeMs[name] ?? 0
+}
+
+export function typedLife(name: string, text: string, state: WhackConfigState): TypedLife {
+  const ms = parseLifetime(text)
+  if (ms === null) return { kind: 'invalid' }
+  return ms === savedLife(name, state) ? { kind: 'same' } : { kind: 'changed', ms }
+}
+
+export function withText(edits: SettingsEdits, key: WhackNumberKey, text: string): SettingsEdits {
+  return { ...edits, texts: { ...edits.texts, [key]: text } }
+}
+
+/** The field was left: a number that is the saved one again is no change any more. */
+export function settleText(edits: SettingsEdits, key: WhackNumberKey, state: WhackConfigState): SettingsEdits {
+  const text = edits.texts[key]
+  if (text === undefined || typedNumber(key, text, state).kind !== 'same') return edits
+  return { ...edits, texts: without(edits.texts, key) as SettingsEdits['texts'] }
+}
+
+/** The default typed in; no change when the saved number is the default. */
+export function withDefault(edits: SettingsEdits, key: WhackNumberKey, state: WhackConfigState): SettingsEdits {
+  return settleText(withText(edits, key, shownNumber(state.defaults[key], key)), key, state)
+}
+
+export function withKeyframes(edits: SettingsEdits, mode: WhackKeyframeMode, state: WhackConfigState): SettingsEdits {
+  return { ...edits, keyframes: mode === state.config.keyframes ? null : mode }
+}
+
+/** An animal: it has a lifetime. */
+export function isAnimal(role: WhackClassRole): boolean {
+  return role === 'mole' || role === 'boss'
+}
+
+/** Another role for a class; what was typed as its lifetime goes when it is no animal any more. */
+export function withRole(edits: SettingsEdits, entry: WhackClass, role: WhackClassRole): SettingsEdits {
+  const roles = role === entry.role ? without(edits.roles, entry.name) : { ...edits.roles, [entry.name]: role }
+  return { ...edits, roles, lives: isAnimal(role) ? edits.lives : without(edits.lives, entry.name) }
+}
+
+export function withLife(edits: SettingsEdits, name: string, text: string): SettingsEdits {
+  return { ...edits, lives: { ...edits.lives, [name]: text } }
+}
+
+export function settleLife(edits: SettingsEdits, name: string, state: WhackConfigState): SettingsEdits {
+  const text = edits.lives[name]
+  if (text === undefined || typedLife(name, text, state).kind !== 'same') return edits
+  return { ...edits, lives: without(edits.lives, name) }
+}
+
+// --- what the changes come to ---
+
+/** Of a page: how many of its settings would be saved as something new, and how many cannot be saved. */
+export interface TabMark {
+  changed: number
+  invalid: number
+}
+
+/** The roles picked that are not the saved ones (the model read again may have made one the same). */
+function changedRoles(edits: SettingsEdits, state: WhackConfigState): Record<string, WhackClassRole> {
+  const saved = new Map(state.classes.map(entry => [entry.name, entry.role]))
+  return Object.fromEntries(Object.entries(edits.roles).filter(([name, role]) => saved.get(name) !== role))
+}
+
+function tabOf(key: WhackNumberKey): ParamTab {
+  return PARAM_TABS.find(tab => PARAM_SECTIONS[tab].some(section => section.fields.some(field => field.key === key)))
+    ?? 'tap'
+}
+
+export function markTabs(edits: SettingsEdits, state: WhackConfigState): Record<SettingsTab, TabMark> {
+  const marks: Record<SettingsTab, TabMark> = {
+    tap: { changed: 0, invalid: 0 }, judge: { changed: 0, invalid: 0 }, picture: { changed: 0, invalid: 0 },
+    classes: { changed: 0, invalid: 0 },
+  }
+  for (const [key, text] of Object.entries(edits.texts) as [WhackNumberKey, string][]) {
+    const typed = typedNumber(key, text, state)
+    if (typed.kind === 'invalid') marks[tabOf(key)].invalid += 1
+    else if (typed.kind !== 'same') marks[tabOf(key)].changed += 1
+  }
+  if (edits.keyframes !== null && edits.keyframes !== state.config.keyframes) marks.picture.changed += 1
+  marks.classes.changed += Object.keys(changedRoles(edits, state)).length
+  for (const [name, text] of Object.entries(edits.lives)) {
+    const typed = typedLife(name, text, state)
+    if (typed.kind === 'invalid') marks.classes.invalid += 1
+    else if (typed.kind === 'changed') marks.classes.changed += 1
+  }
+  return marks
+}
+
+export function totalMark(marks: Readonly<Record<SettingsTab, TabMark>>): TabMark {
+  return Object.values(marks).reduce(
+    (sum, mark) => ({ changed: sum.changed + mark.changed, invalid: sum.invalid + mark.invalid }),
+    { changed: 0, invalid: 0 },
+  )
+}
+
+/** Where the first setting that cannot be saved is: its page, and the id of its field. */
+export function firstInvalid(edits: SettingsEdits, state: WhackConfigState): { tab: SettingsTab; fieldId: string } | null {
+  for (const tab of PARAM_TABS) {
+    for (const section of PARAM_SECTIONS[tab]) {
+      for (const field of section.fields) {
+        const text = edits.texts[field.key]
+        if (text !== undefined && typedNumber(field.key, text, state).kind === 'invalid') {
+          return { tab, fieldId: paramFieldId(field.key) }
+        }
+      }
+    }
+  }
+  for (const entry of state.classes) {
+    const text = edits.lives[entry.name]
+    if (text !== undefined && typedLife(entry.name, text, state).kind === 'invalid') {
+      return { tab: 'classes', fieldId: lifeFieldId(entry.id) }
+    }
+  }
+  return null
+}
+
+/**
+ * What to send: only what would be saved as something new. The roles and the lifetimes go as whole tables,
+ * as the backend takes them.
+ */
+export function buildPatch(edits: SettingsEdits, state: WhackConfigState): Partial<WhackConfig> {
+  const patch: Partial<WhackConfig> = {}
+  for (const [key, text] of Object.entries(edits.texts) as [WhackNumberKey, string][]) {
+    const typed = typedNumber(key, text, state)
+    if ((typed.kind === 'changed' || typed.kind === 'adjusted') && typed.value !== state.config[key]) {
+      patch[key] = typed.value
+    }
+  }
+  if (edits.keyframes !== null && edits.keyframes !== state.config.keyframes) patch.keyframes = edits.keyframes
+  const roles = changedRoles(edits, state)
+  if (Object.keys(roles).length > 0) patch.classRoles = { ...state.config.classRoles, ...roles }
+  const lives: Record<string, number> = {}
+  for (const [name, text] of Object.entries(edits.lives)) {
+    const typed = typedLife(name, text, state)
+    if (typed.kind === 'changed') lives[name] = typed.ms
+  }
+  if (Object.keys(lives).length > 0) patch.classLifeMs = { ...state.config.classLifeMs, ...lives }
+  return patch
+}
+
+// --- the classes ---
+
+export type ClassGroupKey = 'mole' | 'boss' | 'effect' | 'idle'
+
+export interface ClassGroup {
+  key: ClassGroupKey
+  title: string
+  entries: readonly WhackClass[]
+}
+
+const GROUP_OF: Readonly<Record<WhackClassRole, ClassGroupKey>> = {
+  mole: 'mole', boss: 'boss', kill_self: 'effect', kill_other: 'effect', boss_hit: 'effect', boss_reward: 'effect',
+  boss_stolen: 'effect', bonus: 'effect', skip: 'idle', ignore: 'idle',
+}
+
+const GROUPS: readonly { key: ClassGroupKey; title: string }[] = [
+  { key: 'mole', title: '小怪' },
+  { key: 'boss', title: '大怪' },
+  { key: 'effect', title: '特效和奖励' },
+  { key: 'idle', title: '不点的' },
+]
+
+/**
+ * The model's classes by what they do as saved, in the model's order: a class stays where it is while another
+ * role is picked for it, and moves once that is saved. Kinds the model has no class of are left out.
+ */
+export function groupClasses(classes: readonly WhackClass[]): ClassGroup[] {
+  return GROUPS
+    .map(group => ({ ...group, entries: classes.filter(entry => GROUP_OF[entry.role] === group.key) }))
+    .filter(group => group.entries.length > 0)
+}
+
+/** Of the classes given: how many have a change, and how many a lifetime that cannot be saved. */
+export function markClasses(entries: readonly WhackClass[], edits: SettingsEdits, state: WhackConfigState): TabMark {
+  const mark: TabMark = { changed: 0, invalid: 0 }
+  for (const entry of entries) {
+    const text = edits.lives[entry.name]
+    const typed = text === undefined ? null : typedLife(entry.name, text, state)
+    const role = edits.roles[entry.name]
+    if (typed?.kind === 'invalid') mark.invalid += 1
+    else if (typed?.kind === 'changed' || (role !== undefined && role !== entry.role)) mark.changed += 1
+  }
+  return mark
+}

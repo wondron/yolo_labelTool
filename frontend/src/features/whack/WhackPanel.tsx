@@ -1,16 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Ban, Crosshair, Hammer, Hourglass, Swords } from 'lucide-react'
 import { MessageBanner } from '../../components/MessageBanner'
 import {
-  connectWhack, disconnectWhack, estopWhack, getWhackStats, isWhackTapping, percent, saveWhackClip, startWhack,
-  stopWhack, type WhackSession, type WhackStatus,
+  connectWhack, disconnectWhack, estopWhack, getWhackStats, isWhackTapping, saveWhackClip, startWhack, stopWhack,
+  type WhackStatus,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
-import { formatDuration } from '../../shared/lib'
-import { Metric } from '../../shared/ui'
 import { useWorkbench } from '../workbench'
+import { ControlBar } from './ControlBar'
 import { DeviceSection } from './DeviceSection'
-import { FlowsSection } from './FlowsSection'
+import { FlowRunStrip, FlowsSection } from './FlowsSection'
 import { LiveSection } from './LiveSection'
 import { SettingsSection } from './SettingsSection'
 import { SlotsSection, type Forecasts } from './SlotsSection'
@@ -18,6 +16,8 @@ import './whack.css'
 
 /** While tapping, what each type takes is read again this often: the records grow. */
 const FORECAST_REFRESH_MS = 60_000
+/** A success that offers nothing to do goes away by itself after this long. */
+const BANNER_MS = 6000
 
 export type WhackCommand = 'connect' | 'disconnect' | 'start' | 'stop'
 
@@ -30,28 +30,11 @@ export interface Banner {
 
 export type ShowBanner = (banner: Banner | null) => void
 
-function SessionMetrics({ session, last }: { session: WhackSession | null; last: WhackSession | null }) {
-  const shown = session ?? last
-  const what = session ? '本次' : last ? '上一次' : '还没有开始'
-  // The ones a result is known of: the uncertain ones say nothing about how well it went
-  const decided = shown ? shown.killed + shown.stolen + shown.escaped : 0
-  // All the taps over the kills: what one kill cost, the taps that knocked nothing out included
-  const perKill = shown && shown.killed > 0 ? ` · 每只花 ${(shown.taps / shown.killed).toFixed(1)} 下` : ''
-  return <div className="mg-metrics wk-metrics">
-    <Metric label="已点" value={shown ? String(shown.taps) : '—'} icon={Crosshair}
-      detail={shown ? `${what} · 用时 ${formatDuration(shown.elapsedS)}` : what} />
-    <Metric label="打掉" value={shown ? String(shown.killed) : '—'} icon={Hammer}
-      detail={!shown ? '小怪打掉；大怪等到奖励'
-        : decided > 0 ? `打掉率 ${percent(shown.killed / decided)}${perKill}` : `${what}还没有判定的`} />
-    <Metric label="被抢" value={shown ? String(shown.stolen) : '—'} icon={Swords}
-      detail="小怪被抢；大怪没等到奖励" />
-    <Metric label="超时" value={shown ? String(shown.escaped) : '—'} icon={Hourglass}
-      detail="没被打掉就不见了" />
-    <Metric label="不确定" value={shown ? String(shown.uncertain) : '—'} icon={Ban}
-      detail="判断不了，不计入统计" />
-  </div>
-}
-
+/**
+ * The whack-a-mole loop on a device. The main column: what it is doing with start / stop / emergency stop (kept
+ * in view while the page scrolls), the picture, every hole, the automatic flows. Beside it, kept in view as
+ * well: the device and the parameters.
+ */
 export function WhackPanel({ onStats, onAnnotate }: {
   onStats: () => void
   /** Opens a video in the annotation workbench. */
@@ -62,6 +45,7 @@ export function WhackPanel({ onStats, onAnnotate }: {
   const [busy, setBusy] = useState<WhackCommand | null>(null)
   const [estopping, setEstopping] = useState(false)
   const [keeping, setKeeping] = useState(false)
+  const [editingHoles, setEditingHoles] = useState(false)
   // A new MJPEG address per connection, so the browser never keeps showing a stream that has ended
   const [stream, setStream] = useState(0)
   const connected = whack?.state === 'connected'
@@ -69,6 +53,13 @@ export function WhackPanel({ onStats, onAnnotate }: {
 
   // Another tab may have connected or started meanwhile
   useEffect(() => { void refreshWhack() }, [refreshWhack])
+
+  // It sits over the page while it scrolls: what only reports that something worked does not stay there
+  useEffect(() => {
+    if (!banner || banner.kind !== 'success' || banner.action) return
+    const timer = window.setTimeout(() => setBanner(null), BANNER_MS)
+    return () => window.clearTimeout(timer)
+  }, [banner])
 
   const command = useCallback(async (name: WhackCommand, call: () => Promise<WhackStatus>) => {
     setBusy(name)
@@ -150,42 +141,42 @@ export function WhackPanel({ onStats, onAnnotate }: {
 
   return (
     <div className="mg-page wk-page">
-      {banner && (
-        <MessageBanner kind={banner.kind} onClose={() => setBanner(null)}>
-          {banner.text}
-          {banner.action && (
-            <button type="button" className="mg-text-button wk-banner-action" onClick={banner.action.run}>
-              {banner.action.label}
-            </button>
-          )}
-        </MessageBanner>
-      )}
-      {whack?.state === 'error' && whack.error && <MessageBanner kind="error">{whack.error}</MessageBanner>}
-      {whack?.notice && whack.state !== 'error' && <MessageBanner kind="success">{whack.notice}</MessageBanner>}
-      {whack?.storeError && <MessageBanner kind="error">点击记录写入失败：{whack.storeError}</MessageBanner>}
-
-      <SessionMetrics session={whack?.session ?? null} last={whack?.lastSession ?? null} />
-
       <div className="mg-split wk-split">
         <div className="wk-main">
-          <LiveSection
-            whack={whack}
-            stream={stream}
-            busy={busy}
-            estopping={estopping}
-            onStart={() => void command('start', startWhack)}
-            onStop={() => void command('stop', stopWhack)}
-            onEstop={() => void estop()}
-            keeping={keeping}
-            saveDirReady={workspace?.available === true}
-            onKeep={() => void keep()}
-            onStatus={setWhack}
-            onBanner={setBanner}
-          />
+          {/* Stays at the top while the page scrolls: stopping, and what was just said, are never out of view */}
+          <div className="wk-dock">
+            <ControlBar
+              whack={whack}
+              busy={busy}
+              estopping={estopping}
+              keeping={keeping}
+              saveDirReady={workspace?.available === true}
+              editingHoles={editingHoles}
+              onStart={() => void command('start', startWhack)}
+              onStop={() => void command('stop', stopWhack)}
+              onEstop={() => void estop()}
+              onKeep={() => void keep()}
+            />
+            {whack?.flow && <FlowRunStrip run={whack.flow} onStatus={setWhack} onBanner={setBanner} />}
+            {banner && (
+              <MessageBanner kind={banner.kind} onClose={() => setBanner(null)}>
+                {banner.text}
+                {banner.action && (
+                  <button type="button" className="mg-text-button wk-banner-action" onClick={banner.action.run}>
+                    {banner.action.label}
+                  </button>
+                )}
+              </MessageBanner>
+            )}
+            {whack?.state === 'error' && whack.error && <MessageBanner kind="error">{whack.error}</MessageBanner>}
+            {whack?.notice && whack.state !== 'error' && <MessageBanner kind="success">{whack.notice}</MessageBanner>}
+            {whack?.storeError && <MessageBanner kind="error">点击记录写入失败：{whack.storeError}</MessageBanner>}
+          </div>
+          <LiveSection whack={whack} stream={stream} onEditing={setEditingHoles} onStatus={setWhack} onBanner={setBanner} />
           <SlotsSection whack={whack} forecasts={forecasts} onStats={onStats} />
           <FlowsSection whack={whack} stream={stream} onStatus={setWhack} onBanner={setBanner} />
         </div>
-        <aside className="wk-side">
+        <aside className="wk-side" aria-label="设备和参数">
           <DeviceSection
             whack={whack}
             busy={busy}
@@ -193,7 +184,7 @@ export function WhackPanel({ onStats, onAnnotate }: {
             onDisconnect={() => void command('disconnect', disconnectWhack)}
             onBanner={setBanner}
           />
-          <SettingsSection onBanner={setBanner} />
+          <SettingsSection model={whack?.model?.name ?? ''} />
         </aside>
       </div>
     </div>

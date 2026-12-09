@@ -13,7 +13,7 @@ import { moveEntry } from './flowEdit'
 import { clockTime } from './SlotsSection'
 import type { ShowBanner } from './WhackPanel'
 
-/** The flow ordered or running, and a way to stop it. */
+/** The flow ordered or running, and a way to stop it; shown at the top of the page, where it stays in view. */
 export function FlowRunStrip({ run, onStatus, onBanner }: {
   run: WhackFlowRun
   onStatus: (status: WhackStatus) => void
@@ -186,8 +186,6 @@ export function FlowsSection({ whack, stream, onStatus, onBanner }: {
       </div>
 
       <div className="wk-panel-body">
-        {running && <FlowRunStrip run={running} onStatus={onStatus} onBanner={onBanner} />}
-
         {draft ? (
           <FlowEditor flow={draft} update={update} isNew={isNew} classes={classes} whack={whack} stream={stream}
             saving={saving} onSave={() => void saveDraft()} onCancel={() => setDraft(null)} onStatus={onStatus}

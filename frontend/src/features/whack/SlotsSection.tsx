@@ -258,11 +258,14 @@ export function SlotsSection({ whack, forecasts, onStats }: {
           <>
             <h3 className="wk-subhead">大怪位置</h3>
             <BossPlaces places={places} geometry={fits ? geometry : null} regions={regions} forecasts={forecasts} />
-            <p className="wk-hint">
-              {'大怪一只占三个洞，只站在这几个位置；共用洞的两个位置不会同时有大怪。大怪倒下离场才算打倒：'
-                + '「X打掉」出现在还站着的大怪身上只是疑似，先停手一会儿，它不见了才不再点；'
-                + '之后等到「X奖励」算打掉，没等到或它的位置上出现别的动物算被抢。判为打倒后又站稳了的撤销、接着点，这一只记为不确定。'}
-            </p>
+            <details className="wk-more wk-rules">
+              <summary>大怪怎么算打掉</summary>
+              <p className="wk-hint">
+                {'大怪一只占三个洞，只站在这几个位置；共用洞的两个位置不会同时有大怪。大怪倒下离场才算打倒：'
+                  + '「X打掉」出现在还站着的大怪身上只是疑似，先停手一会儿，它不见了才不再点；'
+                  + '之后等到「X奖励」算打掉，没等到或它的位置上出现别的动物算被抢。判为打倒后又站稳了的撤销、接着点，这一只记为不确定。'}
+              </p>
+            </details>
           </>
         )}
 

@@ -1,8 +1,62 @@
-.wk-page { display: flex; flex-direction: column; gap: 14px; }
-.wk-metrics { grid-template-columns: repeat(5, minmax(0, 1fr)); margin-bottom: 0; }
-.wk-split { grid-template-columns: minmax(0, 1fr) minmax(290px, 340px); }
-.wk-main, .wk-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+/* 打地鼠. The main column: the loop's bar (kept in view), the picture, the holes, the flows. Beside it, kept in
+   view as well: the device, and the parameters scrolling inside their own panel. */
+/* No room under the page of its own: the side, as high as the page shows, then ends where the page does */
+.wk-page { --wk-gap: 14px; display: flex; flex-direction: column; gap: 14px; padding-bottom: 0; }
+.wk-split { grid-template-columns: minmax(0, 1fr) minmax(320px, 360px); }
+.wk-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+/* As high as the page shows, and it stays where it is: what does not fit scrolls inside the parameters.
+   (A sticky offset counts from inside the padding of what scrolls: 0 is already a gap below the top bar.) */
+.wk-side {
+  position: sticky; top: 0; display: flex; flex-direction: column; gap: 14px; min-width: 0;
+  height: calc(100dvh - var(--app-topbar-h) - 2 * var(--wk-gap));
+}
 .wk-panel-body { padding: 14px 18px 16px; }
+.wk-side .mg-panel-heading { padding: 10px 14px 10px 16px; }
+.wk-side .wk-panel-body { padding: 12px 16px 14px; }
+
+/* The bar, and what was just said under it: they stay at the top while the page scrolls */
+/* The page's own ground behind them: what scrolls by does not show between the bar and a message under it */
+.wk-dock {
+  position: sticky; top: 0; z-index: 20; display: flex; flex-direction: column; gap: 8px; background: var(--canvas);
+}
+/* The strip of page above it: what scrolls by does not show between it and the top bar */
+.wk-dock::before {
+  content: ''; position: absolute; right: 0; bottom: 100%; left: 0; height: var(--wk-gap); background: var(--canvas);
+}
+.wk-dock > * { box-shadow: 0 12px 22px -20px rgba(15, 23, 42, .5); }
+.wk-dock .message-banner { margin-bottom: 0; }
+.wk-dock .wk-flow-strip { margin-top: 0; }
+.wk-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  padding: 10px 12px 10px 16px; border: 1px solid var(--border); border-radius: 12px; background: #fff;
+}
+/* It gives way before the buttons do: a long line under the title wraps, the buttons stay on the right */
+.wk-bar-status { display: flex; flex: 1 1 240px; align-items: flex-start; gap: 11px; min-width: 0; }
+.wk-bar-status > div { min-width: 0; }
+.wk-bar-status h2 { font-size: 16px; font-weight: 700; line-height: 1.4; }
+.wk-bar-status .wk-subtitle { margin-top: 1px; line-height: 1.5; }
+/* Why 开始点击 does nothing now: a line of its own */
+.wk-bar-wait { display: block; color: #9a3412; }
+/* Off, busy, connected, tapping (a ring going out), broken: the word beside it says the same */
+.wk-lamp { flex-shrink: 0; width: 10px; height: 10px; margin-top: 6px; border-radius: 50%; background: #a5afbd; }
+.wk-lamp-on, .wk-lamp-live { background: #34c759; }
+.wk-lamp-live { animation: wk-ring 1.8s ease-out infinite; }
+.wk-lamp-busy { background: #ff9f0a; animation: pulse 1.4s infinite; }
+.wk-lamp-bad { background: #d9534f; }
+@keyframes wk-ring { from { box-shadow: 0 0 0 0 rgba(52, 199, 89, .55); } to { box-shadow: 0 0 0 8px rgba(52, 199, 89, 0); } }
+
+/* The session in one row of figures, a hairline between two */
+.wk-figures {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); row-gap: 12px; margin: 0; padding: 12px 4px 13px;
+  border-bottom: 1px solid var(--border);
+}
+.wk-figure { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 0 14px; border-left: 1px solid #edf0f5; }
+.wk-figure:first-child { border-left-color: transparent; }
+.wk-figure dt { color: var(--muted); font-size: 12.5px; }
+.wk-figure dd { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; }
+/* They change while looked at: digits of one width keep them still */
+.wk-figure strong { color: var(--text); font-size: 22px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.wk-figure small { color: var(--muted); font-size: 12px; line-height: 1.45; font-variant-numeric: tabular-nums; }
 
 .wk-muted { color: var(--muted); font-size: 13px; line-height: 1.7; }
 .wk-hint { margin-top: 8px; color: var(--muted); font-size: 12px; line-height: 1.6; }
@@ -26,7 +80,10 @@
   background: #fff; color: #223046; font-size: 13px; font-weight: 600;
 }
 .wk-more { margin-top: 12px; }
-.wk-more summary, .wk-group summary { cursor: pointer; color: var(--primary); font-size: 13px; font-weight: 600; user-select: none; }
+.wk-more summary { cursor: pointer; color: var(--primary); font-size: 13px; font-weight: 600; user-select: none; }
+.wk-rules > .wk-hint { margin-top: 6px; }
+.wk-device { flex-shrink: 0; }
+.wk-connect { margin-top: 12px; }
 
 /* Live */
 .wk-controls { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -55,6 +112,7 @@
 .wk-hole-selected .wk-hole-anchor { fill: #f43f5e; }
 .wk-holes-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 12px; }
 .wk-holes-summary { color: #334155; font-size: 13px; font-weight: 600; }
+.wk-calibrate { display: inline-flex; align-items: center; gap: 6px; }
 .wk-seconds { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; }
 .wk-seconds input { width: 58px; height: 30px; padding: 0 6px; border: 1px solid #d7e0ee; border-radius: 8px; font-size: 13px; text-align: right; }
 .wk-radius { display: inline-flex; align-items: center; gap: 8px; color: #5f6d80; font-size: 13px; }
@@ -110,29 +168,101 @@
 .wk-result-escaped { color: #5f6d80; }
 .wk-result-uncertain { color: #8a5f2c; }
 
-/* Settings */
-.wk-group { margin-top: 10px; padding-top: 10px; border-top: 1px solid #eef2f7; }
-.wk-group:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
-.wk-setting { display: flex; flex-direction: column; gap: 5px; margin-top: 10px; color: #334155; font-size: 13px; }
-.wk-setting > span small { color: var(--muted); font-weight: 400; }
-.wk-setting input, .wk-setting select {
-  width: 100%; min-height: 34px; padding: 5px 9px; border: 1px solid #d7e0ee; border-radius: 8px;
-  background: #fff; color: #223046; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums;
+/* Parameters: four pages in one panel; the page scrolls inside it, what is not saved shows at its foot */
+.wk-params { display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; }
+.wk-params > form { display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; }
+.wk-params .mg-panel-heading { flex-shrink: 0; padding-bottom: 4px; border-bottom: 0; }
+.wk-params-nav { flex-shrink: 0; padding: 4px 14px 10px; border-bottom: 1px solid var(--border); }
+.wk-params-nav .segmented button { min-height: 28px; padding: 4px 5px; font-size: 13px; }
+.wk-params-nav .segmented button.selected { font-weight: 600; }
+/* A page with something not saved on it; red when some of it cannot be saved */
+.wk-tab-dot { flex-shrink: 0; width: 6px; height: 6px; border-radius: 50%; background: var(--primary); }
+.wk-tab-dot-bad { background: #c2410c; }
+.wk-params-body {
+  flex: 1 1 0; min-height: 0; padding: 0 6px 14px 16px; overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: #cfd6e0 transparent;
 }
-.wk-setting input[aria-invalid='true'] { border-color: #e2b4b4; background: #fff8f7; }
-.wk-setting-hint { color: var(--muted); font-size: 11.5px; line-height: 1.5; }
-.wk-setting-changed input, .wk-setting-changed select { border-color: #9db8ec; background: #f5f8ff; }
-.wk-roles { margin: 10px 0 0; padding: 0; list-style: none; }
-.wk-roles li { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid #f1f4f8; }
-.wk-role-name { flex: 1; min-width: 0; overflow: hidden; color: #223046; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-.wk-roles select { width: 150px; height: 30px; padding: 0 6px; border: 1px solid #d7e0ee; border-radius: 7px; background: #fff; color: #334155; font-size: 12.5px; }
-.wk-lives input {
-  width: 76px; height: 30px; padding: 0 6px; border: 1px solid #d7e0ee; border-radius: 7px; background: #fff;
-  color: #223046; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+.wk-sec { padding-top: 12px; }
+.wk-sec + .wk-sec { margin-top: 10px; border-top: 1px solid #eef2f7; }
+.wk-sec-head { margin-bottom: 3px; }
+.wk-sec-head h3, .wk-cgroup > summary h3 { color: #223046; font-size: 13px; font-weight: 700; }
+.wk-sec-head > summary, .wk-cgroup > summary { cursor: pointer; list-style: none; user-select: none; border-radius: 6px; }
+.wk-sec-head > summary::-webkit-details-marker, .wk-cgroup > summary::-webkit-details-marker { display: none; }
+.wk-sec-head > summary:focus-visible, .wk-cgroup > summary:focus-visible { outline: 2px solid #85a8e2; outline-offset: 2px; }
+.wk-sec-head > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wk-sec-head > summary > span { display: inline-flex; align-items: center; gap: 4px; color: var(--primary); font-size: 12px; font-weight: 600; }
+.wk-sec-head > .wk-hint { margin: 6px 0 5px; padding: 8px 10px; border-radius: 8px; background: #f5f7fa; }
+
+/* One number on one line. What it is for shows while it has the keyboard, or cannot be saved as typed */
+.wk-param { margin-inline: -8px -4px; padding: 2px 4px 2px 8px; border-radius: 8px; }
+.wk-param:focus-within { background: #f5f8fc; }
+.wk-param-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 32px; }
+.wk-param-name { min-width: 0; color: #334155; font-size: 13px; line-height: 1.45; }
+.wk-param-name label { cursor: pointer; }
+.wk-param-reset {
+  display: inline-grid; place-items: center; width: 20px; height: 20px; margin-left: 3px; border-radius: 5px;
+  color: var(--primary); vertical-align: -4px;
 }
-.wk-lives input[aria-invalid='true'] { border-color: #e2b4b4; background: #fff8f7; }
-.wk-lives .wk-setting-changed input { border-color: #9db8ec; background: #f5f8ff; }
-.wk-lives small { color: var(--muted); font-size: 11.5px; }
+.wk-param-reset:hover { background: var(--primary-soft); }
+.wk-param-field { display: inline-flex; flex-shrink: 0; align-items: center; gap: 6px; }
+.wk-param-field input, .wk-param-select, .wk-class-role, .wk-class-life input {
+  height: 30px; border: 1px solid #d7e0ee; border-radius: 7px; background: #fff; color: #223046; font-size: 13px;
+  font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.wk-param-field input { width: 76px; padding: 0 4px 0 8px; }
+.wk-param-unit { width: 34px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+/* As wide as a number and its unit: the fields end on one line */
+.wk-param-select { flex-shrink: 0; width: 116px; padding: 0 4px; }
+.wk-param-edited input, .wk-param-edited .wk-param-select, .wk-classes .wk-edited { border-color: #9db8ec; background: #f5f8ff; }
+.wk-param-warn input { border-color: #e6c58f; background: #fffaf0; }
+.wk-param input[aria-invalid='true'], .wk-classes input[aria-invalid='true'] { border-color: #e2b4b4; background: #fff8f7; }
+.wk-param-help { display: none; margin: 1px 0 4px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.wk-param:focus-within .wk-param-help, .wk-param-bad .wk-param-help, .wk-param-warn .wk-param-help { display: block; }
+.wk-param-help strong { font-weight: 600; }
+.wk-param-bad .wk-param-help strong, .wk-class-problem { color: #a1554a; }
+.wk-param-warn .wk-param-help strong { color: #8a5f2c; }
+
+/* The classes, by what they do: one line each, the role and (of an animal) how long it stays up */
+.wk-classes-none { padding-top: 12px; }
+.wk-cgroup { padding-top: 10px; }
+.wk-cgroup + .wk-cgroup { margin-top: 8px; border-top: 1px solid #eef2f7; }
+.wk-cgroup > summary { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+.wk-cgroup > summary small { color: var(--muted); font-size: 12px; }
+.wk-cgroup-caret { flex-shrink: 0; margin-left: -3px; color: #9aa3af; transition: transform .15s; }
+.wk-cgroup[open] > summary .wk-cgroup-caret { transform: rotate(90deg); }
+.wk-cgroup-mark { margin-left: auto; color: var(--primary); font-size: 12px; font-weight: 600; }
+.wk-cgroup-mark-bad { color: #a1554a; }
+.wk-classes-head, .wk-classes li {
+  display: grid; grid-template-columns: 12px minmax(0, 1fr) 118px 76px; align-items: center; column-gap: 8px;
+}
+.wk-classes-head { margin-top: 6px; color: var(--muted); font-size: 11.5px; }
+.wk-classes-head span:first-child { grid-column: 3; }
+.wk-classes { margin: 2px 0 0; padding: 0; list-style: none; }
+.wk-classes li { padding: 4px 0; border-bottom: 1px solid #f1f4f8; }
+.wk-classes li:last-child { border-bottom: 0; }
+.wk-class-name { min-width: 0; overflow: hidden; color: #223046; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.wk-class-role { width: 100%; min-width: 0; padding: 0 2px; color: #334155; font-size: 12.5px; font-weight: 500; text-overflow: ellipsis; }
+/* No lifetime to its right: the role takes the room, and its long names fit */
+.wk-class-role-wide { grid-column: 3 / -1; }
+.wk-class-life { display: inline-flex; align-items: center; gap: 4px; }
+.wk-class-life input { width: 58px; padding: 0 6px; font-size: 12.5px; appearance: textfield; }
+/* No room for the arrows beside four digits: the arrow keys still step it */
+.wk-class-life input::-webkit-inner-spin-button, .wk-class-life input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.wk-class-life small { color: var(--muted); font-size: 12px; }
+.wk-class-problem { grid-column: 1 / -1; margin-top: 3px; font-size: 12px; line-height: 1.5; }
+
+/* The foot: what is not saved, and saving it; it stays while the page above it scrolls */
+.wk-params-foot {
+  display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 10px;
+  padding: 9px 12px 9px 16px; border-top: 1px solid var(--border); background: #fbfcfd; color: #334155; font-size: 13px;
+}
+.wk-params-count { font-weight: 600; }
+.wk-params-count-bad { display: inline-flex; align-items: center; gap: 5px; color: #a1554a; }
+.wk-params-count-bad:hover { text-decoration: underline; }
+.wk-params-actions { display: inline-flex; gap: 8px; margin-left: auto; }
+.wk-params-failure { flex-basis: 100%; margin: 0; }
+.wk-params-ask p { flex-basis: 100%; color: #8a5f2c; line-height: 1.6; }
+.wk-params-done { justify-content: flex-start; gap: 6px; color: #2f7d4a; font-weight: 600; }
 .wk-confirm { display: inline-flex; align-items: center; gap: 10px; color: #8a5f2c; font-size: 13px; }
 
 /* Flows */
@@ -147,7 +277,6 @@
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 10px; padding: 8px 10px;
   border: 1px solid #f5d9a8; border-radius: 8px; background: #fffaf0; color: #7c4a03; font-size: 13px; line-height: 1.6;
 }
-.wk-flows .wk-panel-body > .wk-flow-strip:first-child { margin-top: 0; margin-bottom: 12px; }
 .wk-flow-strip > span { flex: 1; min-width: 180px; overflow-wrap: anywhere; }
 .wk-flow-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .wk-flow-item {
@@ -256,17 +385,31 @@
 @keyframes wk-spin { to { transform: rotate(360deg); } }
 .wk-spin { animation: wk-spin .9s linear infinite; }
 
+/* Too narrow for two columns, or too low for a panel that scrolls inside: the side follows the page */
 @media (max-width: 1100px) {
-  .wk-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-@media (max-width: 560px) {
-  .wk-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .wk-board .wk-state-label { display: none; }
-  .wk-cell { padding: 6px 7px; }
-}
-@media (max-width: 900px) {
   .wk-split { grid-template-columns: 1fr; }
   .wk-preview-img { max-height: 50vh; }
+  /* One column: the device comes first (nothing happens before it is connected), the parameters last */
+  .wk-side { display: contents; }
+  .wk-device { order: -1; }
+  /* A name and its number stay within reach of each other on a wide line */
+  .wk-params-body > * { max-width: 620px; }
+}
+@media (max-width: 1100px), (max-height: 620px) {
+  .wk-side { position: static; height: auto; }
+  .wk-params, .wk-params > form, .wk-params-body { flex: none; }
+  /* Clipped, not hidden: the foot can then stick to the bottom of the page */
+  .wk-side .wk-params { overflow: clip; }
+  .wk-params-body { padding-right: 16px; overflow: visible; }
+  .wk-params-foot { position: sticky; bottom: 0; }
+}
+@media (max-width: 640px) {
+  .wk-figures { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .wk-figure:nth-child(4) { border-left-color: transparent; }
+}
+@media (max-width: 560px) {
+  .wk-board .wk-state-label { display: none; }
+  .wk-cell { padding: 6px 7px; }
 }
 @media (max-width: 1280px) {
   .wk-flow-work { grid-template-columns: 1fr; }
