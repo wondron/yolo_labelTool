@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { LoaderCircle, X } from 'lucide-react'
 import {
-  KIND_LABELS, RESULTS, RESULT_LABELS, getWhackEvents, reasonLabel, slotLabel, type WhackClassStats, type WhackEvent,
-  type WhackRegion, type WhackResult,
+  KINDS, KIND_LABELS, RESULTS, RESULT_LABELS, getWhackEvents, reasonLabel, slotLabel, type WhackClassStats,
+  type WhackEvent, type WhackKind, type WhackRegion, type WhackResult,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { EventDialog } from './EventDialog'
@@ -22,18 +22,28 @@ function clockOf(text: string): string {
   return Number.isNaN(date.getTime()) ? text : date.toLocaleTimeString('zh-CN', { hour12: false })
 }
 
+// The type list holds every type, all of one kind, or one type: each value says which, so no type's name
+// can pass for a kind
+const kindValue = (kind: WhackKind) => `kind:${kind}`
+const classValue = (className: string) => `class:${className}`
+
 /**
- * Every mole on its own, newest first, narrowed by type, result and a piece of the timeline; one opens
- * with its type vote, timeline, taps and keyframes. Beside it: why the uncertain ones are uncertain.
+ * Every mole on its own, newest first, narrowed by type (or all 大怪, all 小怪), result and a piece of the
+ * timeline; one opens with its type vote, timeline, taps and keyframes. Beside it: why the uncertain ones are
+ * uncertain.
  */
 export function EventsTab({
-  sessionId, classes, selected, onSelect, result, onResult, picked, onPick, tick, regions, reasons, onError,
+  sessionId, classes, selected, onSelect, kind, onKind, result, onResult, picked, onPick, tick, regions, reasons,
+  onError,
 }: {
   sessionId: number | null
   /** The types in the range, to pick one from. */
   classes: readonly WhackClassStats[]
   selected: string | null
   onSelect: (className: string | null) => void
+  /** All moles of one kind, while no type is picked: told by where each was recorded, as the statistics tell them. */
+  kind: WhackKind | null
+  onKind: (kind: WhackKind) => void
   result: WhackResult | null
   onResult: (result: WhackResult | null) => void
   /** A piece of the timeline picked on the trend. */
@@ -51,12 +61,15 @@ export function EventsTab({
   const [loaded, setLoaded] = useState(false)
   const [opened, setOpened] = useState<number | null>(null)
 
+  // A type picked is narrower than a kind; the page never keeps both
+  const wholeKind = selected === null ? kind : null
+
   const load = useCallback(async (beforeId: number | null, signal?: AbortSignal) => {
     setLoading(true)
     try {
       const page = await getWhackEvents({
-        sessionId: picked?.sessionId ?? sessionId, className: selected, result, beforeId, limit: PAGE,
-        fromS: picked?.fromS ?? null, toS: picked?.toS ?? null,
+        sessionId: picked?.sessionId ?? sessionId, className: selected, kind: wholeKind, result, beforeId,
+        limit: PAGE, fromS: picked?.fromS ?? null, toS: picked?.toS ?? null,
       }, signal)
       setEvents(current => beforeId === null ? [...page.events] : [...current, ...page.events])
       setNextBeforeId(page.nextBeforeId)
@@ -66,7 +79,7 @@ export function EventsTab({
     } finally {
       if (!signal?.aborted) setLoading(false)
     }
-  }, [sessionId, selected, result, picked, onError])
+  }, [sessionId, selected, wholeKind, result, picked, onError])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -75,9 +88,16 @@ export function EventsTab({
   }, [load, tick])
 
   const groups = groupsOf(classes)
-  // A type picked elsewhere that this range does not have still shows as picked
+  // A type picked elsewhere that this range does not have still shows as picked; so does a kind it has no type of
   const missing = selected !== null && !classes.some(entry => entry.className === selected) ? selected : null
+  const missingKind = wholeKind !== null && !groups.some(group => group.kind === wholeKind) ? wholeKind : null
   const uncertain = reasons.reduce((sum, entry) => sum + entry.count, 0)
+
+  function choose(value: string) {
+    const pickedKind = KINDS.find(option => value === kindValue(option))
+    if (pickedKind !== undefined) onKind(pickedKind)
+    else onSelect(value.startsWith('class:') ? value.slice('class:'.length) : null)
+  }
 
   return (
     <div className="ws-events-layout">
@@ -90,12 +110,17 @@ export function EventsTab({
         </div>
         <div className="ws-filters">
           <label className="ws-select">类型
-            <select value={selected ?? ''} onChange={event => onSelect(event.target.value || null)}>
+            <select value={selected !== null ? classValue(selected) : wholeKind !== null ? kindValue(wholeKind) : ''}
+              onChange={event => choose(event.target.value)}>
               <option value="">全部类型</option>
-              {missing !== null && <option value={missing}>{missing}</option>}
+              {missingKind !== null && <option value={kindValue(missingKind)}>全部{KIND_LABELS[missingKind]}</option>}
+              {missing !== null && <option value={classValue(missing)}>{missing}</option>}
               {groups.map(group => (
                 <optgroup key={group.kind} label={KIND_LABELS[group.kind]}>
-                  {group.classes.map(entry => <option key={entry.className} value={entry.className}>{entry.className}</option>)}
+                  <option value={kindValue(group.kind)}>全部{KIND_LABELS[group.kind]}</option>
+                  {group.classes.map(entry => (
+                    <option key={entry.className} value={classValue(entry.className)}>{entry.className}</option>
+                  ))}
                 </optgroup>
               ))}
             </select>

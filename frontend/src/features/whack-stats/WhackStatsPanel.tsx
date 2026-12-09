@@ -3,7 +3,7 @@ import { ChartColumn, LoaderCircle, RefreshCw } from 'lucide-react'
 import { MessageBanner } from '../../components/MessageBanner'
 import {
   EFFECT_FILTERS, EFFECT_FILTER_LABELS, getWhackSessions, getWhackStats, isWhackTapping, type WhackEffectFilter,
-  type WhackRegion, type WhackResult, type WhackSessionRow, type WhackStats,
+  type WhackKind, type WhackRegion, type WhackResult, type WhackSessionRow, type WhackStats,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { EmptyState } from '../../shared/ui'
@@ -68,6 +68,8 @@ export function WhackStatsPanel({ onLive, onPurge }: {
   const [tab, setTab] = useState<StatsTab>(loadTab)
   /** The type opened in the table; the trend marks it and the list of moles shows only it. */
   const [selected, setSelected] = useState<string | null>(null)
+  /** All 大怪 (or all 小怪) in the list of moles, picked there in place of one type. */
+  const [kind, setKind] = useState<WhackKind | null>(null)
   const [result, setResult] = useState<WhackResult | null>(null)
   /** A piece of time picked on the trend: the list of moles shows only it. */
   const [picked, setPicked] = useState<TrendWindow | null>(null)
@@ -115,19 +117,30 @@ export function WhackStatsPanel({ onLive, onPurge }: {
     })
   }, [])
 
+  // A type picked (or none) anywhere is what the list of moles shows from then on, not a kind picked before
+  const selectClass = useCallback((className: string | null) => {
+    setSelected(className)
+    setKind(null)
+  }, [])
+
+  const selectKind = useCallback((next: WhackKind) => {
+    setKind(next)
+    setSelected(null)
+  }, [])
+
   const pick = useCallback((window: TrendWindow | null, className?: string) => {
     setPicked(window)
-    if (window && className !== undefined) setSelected(className)
-  }, [])
+    if (window && className !== undefined) selectClass(className)
+  }, [selectClass])
 
   // An insight leads to the tab that shows it, narrowed to what it is about
   const follow = useCallback((action: InsightAction) => {
     if (action.tab === 'trend') {
-      if (action.className !== null) setSelected(action.className)
+      if (action.className !== null) selectClass(action.className)
       // The change it tells of is in how many taps a kill takes, type by type
       changeView({ group: 'class', metric: 'kill_taps' })
     } else {
-      setSelected(action.className)
+      selectClass(action.className)
     }
     if (action.tab === 'events') {
       setResult(action.result)
@@ -146,7 +159,7 @@ export function WhackStatsPanel({ onLive, onPurge }: {
       // The tabs sit under the overview: bring them to the top, with what they now show under them
       document.getElementById('ws-tabs')?.scrollIntoView({ behavior, block: 'start' })
     }
-  }, [changeView, open])
+  }, [changeView, open, selectClass])
 
   // Arrow keys move between the tabs, as in any tab list
   const onTabKey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -229,21 +242,21 @@ export function WhackStatsPanel({ onLive, onPurge }: {
           <div className="ws-tabpanel" role="tabpanel" id="ws-tabpanel" aria-labelledby={`ws-tab-${tab}`}>
             {tab === 'classes' && (
               <div className={`ws-fade-wrap${refreshing}`}>
-                <ClassTable stats={stats} effect={effect} selected={selected} onSelect={setSelected}
+                <ClassTable stats={stats} effect={effect} selected={selected} onSelect={selectClass}
                   onShowEvents={() => { setResult(null); setPicked(null); open('events') }}
                   onShowTrend={() => { changeView({ group: 'class' }); open('trend') }} />
               </div>
             )}
             {tab === 'trend' && (
               <TrendPanel sessionId={sessionId} effect={effect} tick={tick} view={trendView} onView={changeView}
-                selected={selected} onSelect={setSelected} picked={picked} onPick={pick}
+                selected={selected} onSelect={selectClass} picked={picked} onPick={pick}
                 onShowEvents={() => open('events')} onError={setBanner}
                 onPurge={onPurge && !tapping
                   ? piece => onPurge({ sessionId: piece.sessionId, fromS: piece.fromS, toS: piece.toS }) : undefined} />
             )}
             {tab === 'events' && (
-              <EventsTab sessionId={sessionId} classes={stats?.classes ?? []} selected={selected} onSelect={setSelected}
-                result={result} onResult={setResult} picked={picked} onPick={setPicked} tick={tick} regions={regions}
+              <EventsTab sessionId={sessionId} classes={stats?.classes ?? []} selected={selected} onSelect={selectClass}
+                kind={kind} onKind={selectKind} result={result} onResult={setResult} picked={picked} onPick={setPicked} tick={tick} regions={regions}
                 reasons={stats?.reasons ?? []} onError={setBanner} />
             )}
           </div>

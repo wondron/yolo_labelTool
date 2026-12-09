@@ -133,6 +133,11 @@ class SessionCase(WhackCase):
         boss = next(event for event in events if event["class_name"] == "白熊")
         self.assertEqual((boss["slot"], boss["outcome"], boss["effect_role"], boss["effect_class"]),
                          (-3, "killed", "kill_self", "白熊奖励"))
+        # the bosses together, and the small ones, told apart as the statistics tell them
+        bosses = self.client.get("/api/whack/events", params={"session_id": session, "kind": "boss"}).json()["events"]
+        self.assertEqual([event["id"] for event in bosses], [boss["id"]])
+        smalls = self.client.get("/api/whack/events", params={"session_id": session, "kind": "small"}).json()["events"]
+        self.assertEqual(sorted(event["id"] for event in smalls + bosses), sorted(event["id"] for event in events))
         detail = self.client.get(f"/api/whack/events/{boss['id']}").json()["event"]
         self.assertEqual([tap["n"] for tap in detail["taps"]], [1, 2, 3, 4])
         self.assertTrue(all(tap["ok"] and tap["t_down"] < tap["t_up"] for tap in detail["taps"]))
@@ -199,6 +204,7 @@ class SessionCase(WhackCase):
         self.assertFails(self.client.get("/api/whack/events", params={"from_s": 10}), 422, "VALIDATION_ERROR")
         self.assertFails(self.client.get("/api/whack/events", params={"session_id": 1, "to_s": 0}), 422,
                          "VALIDATION_ERROR")
+        self.assertFails(self.client.get("/api/whack/events", params={"kind": "dragon"}), 422, "VALIDATION_ERROR")
 
     def test_emergency_stop(self) -> None:
         game = FakeGame(script=[Spawn(0.1, 0, MOUSE, 999)])

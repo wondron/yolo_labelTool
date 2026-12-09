@@ -925,11 +925,12 @@ class WhackStore:
             for row in rows
         ]
 
-    def events(self, *, session_id: int | None = None, class_name: str | None = None,
+    def events(self, *, session_id: int | None = None, class_name: str | None = None, kind: str | None = None,
                result: str | None = None, before_id: int | None = None, limit: int = 100,
                from_s: float | None = None, to_s: float | None = None,
                with_keyframes: bool = False) -> list[dict[str, Any]]:
-        """result: killed (by us), stolen, escaped or uncertain. from_s / to_s: only those first seen this
+        """kind: small (小怪) or boss (大怪), told by where it was recorded, as the statistics tell them.
+        result: killed (by us), stolen, escaped or uncertain. from_s / to_s: only those first seen this
         many seconds after their session started, or later / before that (a piece of the timeline).
         with_keyframes: only those with a keyframe kept (自动截图)."""
         connection = self._reader()
@@ -942,6 +943,8 @@ class WhackStore:
             if value is not None:
                 conditions.append(f"{column} = ?")
                 params.append(value)
+        if kind is not None:
+            conditions.append({KIND_SMALL: "slot >= 0", KIND_BOSS: "slot < 0"}[kind])
         for operator, seconds in ((">=", from_s), ("<", to_s)):
             if seconds is not None:
                 conditions.append(

@@ -9,7 +9,8 @@ import {
   toConfigPatch, toHolesBody, toWhackConfigState, toWhackDevices, toWhackEventDetail, toWhackEventsPage,
   toWhackHolesState, toWhackKeptClip, toWhackSessions, toWhackStats, toWhackStatus, toWhackTrend,
   type WhackConfig, type WhackConfigState, type WhackDevices, type WhackEffectFilter, type WhackEventDetail,
-  type WhackEventsPage, type WhackHoles, type WhackHolesState, type WhackKeptClip, type WhackResult, type WhackSessionRow,
+  type WhackEventsPage, type WhackHoles, type WhackHolesState, type WhackKeptClip, type WhackKind, type WhackResult,
+  type WhackSessionRow,
   type WhackStats, type WhackStatus, type WhackTrend, type WhackTrendAxis,
 } from './model'
 
@@ -135,6 +136,8 @@ export async function getWhackSessions(signal?: AbortSignal, limit = 200): Promi
 export interface WhackEventsQuery {
   sessionId: number | null
   className?: string | null
+  /** 大怪 or 小怪 all together, told by where each was recorded, as the statistics tell them. */
+  kind?: WhackKind | null
   /** 打掉 / 被抢 / 超时 / 不确定 */
   result?: WhackResult | null
   beforeId?: number | null
@@ -152,6 +155,7 @@ export async function getWhackEvents(params: WhackEventsQuery, signal?: AbortSig
   const query = new URLSearchParams({ limit: String(params.limit ?? 50) })
   if (params.sessionId !== null) query.set('session_id', String(params.sessionId))
   if (params.className) query.set('class_name', params.className)
+  if (params.kind) query.set('kind', params.kind)
   if (params.result) query.set('outcome', params.result)
   if (params.beforeId) query.set('before_id', String(params.beforeId))
   if (params.sessionId !== null && params.fromS != null) query.set('from_s', String(params.fromS))

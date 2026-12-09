@@ -26,6 +26,7 @@ from app.schemas.common import error_statuses
 from app.schemas.whack import (
     EffectFilter,
     FrameSize,
+    KindWire,
     ResultFilter,
     TrendAxis,
     WhackCalibrateRequest,
@@ -367,6 +368,7 @@ def get_events(
     state: StateDep,
     session_id: int | None = Query(None, ge=1),
     class_name: str | None = Query(None, max_length=100),
+    kind: KindWire | None = Query(None, description="small：小怪；boss：大怪。按记录时在哪：在洞里的算小怪，在大怪位置上的算大怪，和统计一样"),
     outcome: ResultFilter | None = Query(None, description="killed：打掉（自己）；stolen：被抢；escaped：超时；uncertain：不确定"),
     before_id: int | None = Query(None, ge=1, description="翻页：只要 id 小于它的"),
     limit: int = Query(100, ge=1, le=500),
@@ -378,7 +380,7 @@ def get_events(
 ) -> WhackEventsResponse:
     if (from_s is not None or to_s is not None) and session_id is None:
         raise errors.validation_error("按时段筛选要同时给 session_id")
-    events = state.whack.store.events(session_id=session_id, class_name=class_name, result=outcome,
+    events = state.whack.store.events(session_id=session_id, class_name=class_name, kind=kind, result=outcome,
                                       before_id=before_id, limit=limit, from_s=from_s, to_s=to_s,
                                       with_keyframes=keyframes)
     return WhackEventsResponse.model_validate({

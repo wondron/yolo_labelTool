@@ -188,6 +188,25 @@ class StoreCase(unittest.TestCase):
         self.assertTrue(all(any(event["keyframes"].values()) for event in events))
         self.assertEqual(len(self.store.events(class_name="鼹鼠", with_keyframes=True)), 1)
 
+    def test_events_by_kind(self) -> None:
+        """大怪 and 小怪 apart by where each was recorded, as the statistics tell them, whatever the type."""
+        session = self.store.begin_session(INFO, 0.0)
+        bear = self.store.record(settled(session, "白熊", 30, MoleOutcome.ESCAPED, slot=-3), keyframes=False)
+        lion = self.store.record(settled(session, "狮子", 12, slot=-1), keyframes=False)  # a boss, no places known
+        mouse = self.store.record(settled(session, "老鼠", 2, slot=0), keyframes=False)
+        odd = self.store.record(settled(session, "老鼠", 5, slot=-2), keyframes=False)  # taken for a boss then
+        self.store.flush()
+
+        def ids(**filters) -> list[int]:
+            return [event["id"] for event in self.store.events(**filters)]
+
+        self.assertEqual(ids(kind="boss"), [odd, lion, bear])
+        self.assertEqual(ids(kind="small"), [mouse])
+        self.assertEqual(ids(kind="boss", class_name="老鼠"), [odd])
+        self.assertEqual(ids(kind="boss", result="escaped"), [bear])
+        self.assertEqual(ids(kind="boss", before_id=lion), [bear])
+        self.assertEqual(ids(kind="small", class_name="白熊"), [])
+
     def test_events_by_result(self) -> None:
         self.fill()
         counts = {result: len(self.store.events(result=result)) for result in ("killed", "stolen", "escaped", "uncertain")}
