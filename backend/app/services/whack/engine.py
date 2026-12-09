@@ -7,9 +7,9 @@
     estop()        紧急停止：手指立即抬起，场次结束并释放设备
     disconnect()   一切停止
 
-    run_flow()     立即手动运行一个流程（app.services.whack.flows）；场次期间流程也会由其
-                   触发条件触发。流程运行期间不点击地鼠；cancel_flow() 停止它
-    operate()      手动进行一次点击、滑动或返回键，在场次之外（在页面上录制流程）
+    run_flow()     立即手动执行一个动作（app.services.whack.flows）；场次期间动作也会由绑定它的
+                   触发条件启动。动作运行期间不点击地鼠；cancel_flow() 停止它
+    operate()      手动进行一次点击、滑动或返回键，在场次之外（在页面上录制动作）
 
     set_stake()    立即手动设置游戏的倍率（倍率：一次点击的花费），在场次之外。场次
                    期间由 自动倍率 设置它（app.services.whack.hud）：每一帧都从游戏自身的控件读取
@@ -22,8 +22,8 @@
                    或彻底删除。前两者只在场次之间进行，并且其中一个运行期间
                    不允许开始场次
 
-线程：循环（最新的帧 → 检测 → 跟踪 → 挑选一只地鼠，或到期的流程或倍率更改 →
-下令执行）、点击线程（一次只进行一次点击、一个流程或一次倍率更改，因此按压永远不会拖慢
+线程：循环（最新的帧 → 检测 → 跟踪 → 挑选一只地鼠，或到期的动作或倍率更改 →
+下令执行）、点击线程（一次只进行一次点击、一个动作或一次倍率更改，因此按压永远不会拖慢
 检测）、预览（只在有人观看时绘制并编码 JPEG）、录制线程（为 保留数据 保留屏幕最近几秒的画面，见
 app.services.whack.clip）和存储的写入线程。只有在持有引擎的锁时才触碰跟踪器。
 """
@@ -56,7 +56,7 @@ from app.services.whack.calibrate import cluster_holes
 from app.services.whack.cleanup import Cleanup, Selection
 from app.services.whack.clip import ClipBuffer, ClipFrame
 from app.services.whack.config import DEFAULT_HOLES, ConfigFiles, Holes, WhackConfig
-from app.services.whack.flows import SURE_S, Flow, FlowStep, FlowWatcher, Sighting
+from app.services.whack.flows import SURE_S, Flow, FlowStep, FlowWatcher, Sighting, Table, Trigger, met
 from app.services.whack.hud import (
     BOSSES,
     IDLE,
@@ -83,7 +83,7 @@ from app.services.whack.tracker import EFFECT_ROLES, TARGET_ROLES, Click, Settle
 logger = logging.getLogger("whack")
 
 CALIBRATION_SECONDS = (5.0, 120.0)
-_MISFIT_REST_S = 30.0  # 在另一种宽高比的帧上到期的流程，这么长时间内不再重试
+_MISFIT_REST_S = 30.0  # 触发条件到期时动作不适合这一帧（另一种宽高比）：这么长时间内不再重试
 _WAIT_POLL_S = 0.03  # wait_for 以这个频率查看最新的帧
 _STAKE_SETTLE_S = 0.5  # 点击控件之前那里显示的倍率，这么短时间内不会再被采信
 _STAKE_STABLE_S = 0.5  # 另一个倍率成为应使用的倍率这么久之后，才设置它
@@ -175,16 +175,17 @@ class PreviewBuffer:
 
 
 class _FlowFailed(Exception):
-    """流程无法继续；消息是给人看的。"""
+    """动作无法继续；消息是给人看的。"""
 
 
 @dataclass(eq=False, slots=True)
 class _FlowJob:
-    """被下令运行的流程，由其触发条件（auto）或手动（manual）下达。"""
+    """被下令运行的动作，由绑定它的一个触发条件（auto）或手动（manual）下达。"""
 
     flow: Flow
     trigger: str  # auto | manual
     started_at: str
+    trigger_id: str | None = None  # auto：是哪个触发条件
     cancel: threading.Event = field(default_factory=threading.Event)
     why: str | None = None  # 它为何被取消
     t_start: float | None = None  # None：仍在等待正在进行的点击
@@ -225,12 +226,14 @@ class _Run:
     model_label: str
     classes: dict[int, int] = field(default_factory=dict)
     stop: threading.Event = field(default_factory=threading.Event)
-    # 循环下令的点击（一次一个：tap_busy）、流程（一次一个：flow）和倍率
+    # 循环下令的点击（一次一个：tap_busy）、动作（一次一个：flow）和倍率
     # 更改（一次一个：stake_job）
     orders: queue.Queue[Click | _FlowJob | _StakeJob] = field(default_factory=lambda: queue.Queue(maxsize=4))
     threads: list[threading.Thread] = field(default_factory=list)
     tap_busy: bool = False
-    flow: _FlowJob | None = None  # 已下令或正在运行；期间不点击地鼠
+    flow: _FlowJob | None = None  # 已下令或正在运行的动作；期间不点击地鼠
+    # 最新一帧上每个触发条件的条件满不满足（flows.met；None：看不出来），按触发条件 id
+    trigger_states: dict[str, bool | None] = field(default_factory=dict)
     # 游戏的控件（app.services.whack.hud）
     hud: HudState = field(default_factory=HudState)
     hud_fits: bool = False  # 最新的帧已读取：控件可能在布局所说的位置
@@ -303,7 +306,10 @@ class WhackEngine:
         self._files = ConfigFiles(settings.data_dir)
         self.config: WhackConfig = self._files.load_config()
         self.holes: Holes = self._files.load_holes()
-        self.flows: list[Flow] = self._files.load_flows()
+        # 动作，以及绑定它们的触发条件（列表的顺序是同时到期时的先后）
+        self.flows: list[Flow]
+        self.triggers: list[Trigger]
+        self.flows, self.triggers = self._files.load_flows()
         self.store = WhackStore(settings.data_dir)
         self.cleanup = Cleanup(self.store)
         self.preview = PreviewBuffer()
@@ -549,7 +555,7 @@ class WhackEngine:
         logger.info("whack session %d started", session_id)
 
     def stop(self) -> None:
-        """正在进行的点击会完成，之后不再有别的点击；正在运行的流程也会被停止，倍率
+        """正在进行的点击会完成，之后不再有别的点击；正在运行的动作也会被停止，倍率
         更改也一样。启用 自动倍率 时，之后游戏会被恢复到低倍率。"""
         with self._lock:
             run, tapping = self._run, self._session is not None
@@ -564,7 +570,7 @@ class WhackEngine:
                 self._restore_stake(run, self.config.stake_low)
 
     def _drop_order(self, run: _Run) -> None:
-        """尚未接手的命令会被丢弃：点击不会发出，流程不会开始，倍率保持不变。"""
+        """尚未接手的命令会被丢弃：点击不会发出，动作不会开始，倍率保持不变。"""
         while True:
             try:
                 order = run.orders.get_nowait()
@@ -695,7 +701,7 @@ class WhackEngine:
         with self._lock:
             if self._run is not run:
                 return
-            found = run.tracker.dedupe(found)  # 被读到两次的大怪只算一只，对预览和流程也一样
+            found = run.tracker.dedupe(found)  # 被读到两次的大怪只算一只，对预览和触发条件也一样
             run.frames += 1
             config = self.config
             run.holes_match = self.holes.aspect_matches(frame.width, frame.height)
@@ -718,11 +724,13 @@ class WhackEngine:
             have = run.hud.stake_at(frame.t) if run.hud_fits else None
             run.stake_want, run.stake_why = want, why
             run.stake_may = None if want is None else tappable(have, want, config.stake_low)
-            due = self._due_flow(run, frame, found) if session is not None and job is None else None
+            run.trigger_states = self._trigger_states(run, frame, found)
+            due = self._due_flow(run, frame) if session is not None and job is None else None
             if due is not None:
                 if not run.tap_busy and run.stake_job is None:  # 否则先处理正在进行的，不做其他点击
-                    order = run.flow = _FlowJob(due, "auto", _now())
-                    logger.info("flow %r is due", due.name)
+                    trigger, flow = due
+                    order = run.flow = _FlowJob(flow, "auto", _now(), trigger_id=trigger.id)
+                    logger.info("flow %r is due (trigger %s)", flow.name, trigger.id)
             elif (session is not None and job is None and run.stake_job is None and run.holes_match
                     and not run.tap_busy and (now - frame.t) * 1000 <= config.stale_frame_ms):
                 if want is not None and self._stake_due(run, frame.t, now, want, have):
@@ -751,7 +759,7 @@ class WhackEngine:
 
     def _look_for_unsure(self, run: _Run, frame: Frame, found: list[Detection], config: WhackConfig) -> None:
         """低置信度截图：场次中模型对其中某些内容不确定的帧会被保留。只保留
-        跟踪器所看到的棋盘的帧：洞与屏幕不匹配时不保留，流程
+        跟踪器所看到的棋盘的帧：洞与屏幕不匹配时不保留，动作
         离开了棋盘时也不保留。"""
         with self._lock:
             session, job = self._session, run.flow
@@ -800,24 +808,46 @@ class WhackEngine:
                 self._shutdown(run, error=f"点击失败：{error}")
                 return
 
-    # -- 流程 --------------------------------------------------------------------------------
+    # -- 动作和触发条件 --------------------------------------------------------------------------------
 
-    def _due_flow(self, run: _Run, frame: Frame, found: list[Detection]) -> Flow | None:
-        """触发条件已持续足够久的流程，如果它适合这一帧（否则它会休息一会儿）。"""
-        if not any(flow.automatic for flow in self.flows):
+    @staticmethod
+    def _table(run: _Run, t: float) -> Table | None:
+        """持锁：游戏的控件现在说明的桌上的情况，给触发条件看。None：最新一帧上看不见控件
+        （奖励让屏幕变暗，或帧不是布局所量的形状），桌上的情况这一帧看不出来。"""
+        if not run.hud_fits or not run.hud.seen:
             return None
+        state = run.hud
+        return Table(others=state.others, alone=state.alone(t), seats=tuple(state.seat_stakes()),
+                     stake=state.stake_at(t), balance=state.balance_at(t))
+
+    def _trigger_states(self, run: _Run, frame: Frame, found: list[Detection]) -> dict[str, bool | None]:
+        """持锁：这一帧上每个触发条件的条件满不满足（不看已持续多久；None：看不出来）。场次
+        之外也算，页面上能看到正在设置的条件现在成不成立。"""
+        if not self.triggers:
+            return {}
         sightings = [Sighting(run.names.get(d.class_id, str(d.class_id)), float(d.confidence),
                               run.tracker.role(d.class_id) in TARGET_ROLES) for d in found]
-        due = self._watcher.due(self.flows, frame.t, sightings)
-        if due is None or due.aspect_matches(frame.width, frame.height):
-            return due
+        table = self._table(run, frame.t)
+        return {trigger.id: met(trigger.conditions, sightings, table) for trigger in self.triggers}
+
+    def _due_flow(self, run: _Run, frame: Frame) -> tuple[Trigger, Flow] | None:
+        """条件已持续足够久的触发条件和它要执行的动作，如果动作适合这一帧（否则这个触发条件
+        会休息一会儿）。"""
+        due = self._watcher.due(self.triggers, frame.t, run.trigger_states)
+        if due is None:
+            return None
+        flow = next((entry for entry in self.flows if entry.id == due.flow_id), None)
+        if flow is None:  # 保存时检查过：不会发生
+            return None
+        if flow.aspect_matches(frame.width, frame.height):
+            return due, flow
         self._watcher.rest(due.id, frame.t + max(due.cooldown_ms / 1000, _MISFIT_REST_S))
-        self._log_flow(due, "auto", "failed", self._misfit(due, frame.width, frame.height), _now(), 0.0, 0)
+        self._log_flow(flow, "auto", due.id, "failed", self._misfit(flow, frame.width, frame.height), _now(), 0.0, 0)
         return None
 
     @staticmethod
     def _misfit(flow: Flow, width: int, height: int) -> str:
-        return (f"流程是在 {flow.frame_width}×{flow.frame_height} 的画面上设置的，现在的画面是 {width}×{height}，"
+        return (f"动作是在 {flow.frame_width}×{flow.frame_height} 的画面上设置的，现在的画面是 {width}×{height}，"
                 "比例不同：请在现在的画面上重新选点")
 
     @staticmethod
@@ -826,10 +856,11 @@ class WhackEngine:
             job.why = why
             job.cancel.set()
 
-    def _log_flow(self, flow: Flow, trigger: str, status: str, error: str | None, started_at: str,
-                  elapsed_s: float, steps_done: int) -> None:
+    def _log_flow(self, flow: Flow, trigger: str, trigger_id: str | None, status: str, error: str | None,
+                  started_at: str, elapsed_s: float, steps_done: int) -> None:
         self._flow_log.appendleft({
-            "flow_id": flow.id, "name": flow.name, "trigger": trigger, "status": status, "error": error,
+            "flow_id": flow.id, "name": flow.name, "trigger": trigger, "trigger_id": trigger_id, "status": status,
+            "error": error,
             "started_at": started_at, "elapsed_s": round(elapsed_s, 1), "steps_done": steps_done,
             "steps": len(flow.steps),
         })
@@ -838,7 +869,8 @@ class WhackEngine:
             f": {error}" if error else "")
 
     def _flow_over(self, run: _Run, job: _FlowJob, status: str, error: str | None) -> None:
-        """持锁。每个触发条件都重新开始（屏幕已是另一个了），流程休息。"""
+        """持锁。每个触发条件都重新开始计时（屏幕已是另一个了），绑定这个动作的触发条件各自
+        休息自己的冷却时间（手动执行的也一样：它刚做过了）。"""
         t = time.perf_counter()
         if run.flow is job:
             run.flow = None
@@ -850,12 +882,14 @@ class WhackEngine:
             else:
                 run.hud.forget()
         self._watcher.reset()
-        self._watcher.rest(job.flow.id, t + job.flow.cooldown_ms / 1000)
-        self._log_flow(job.flow, job.trigger, status, error, job.started_at,
+        for trigger in self.triggers:
+            if trigger.flow_id == job.flow.id:
+                self._watcher.rest(trigger.id, t + trigger.cooldown_ms / 1000)
+        self._log_flow(job.flow, job.trigger, job.trigger_id, status, error, job.started_at,
                        t - job.t_start if job.t_start is not None else 0.0, job.steps_done)
 
     def _play(self, run: _Run, job: _FlowJob) -> bool:
-        """在点击线程中依次执行流程的步骤。False：设备失败（连接
+        """在点击线程中依次执行动作的步骤。False：设备失败（连接
         被关闭）。"""
         flow = job.flow
         with self._lock:
@@ -901,7 +935,7 @@ class WhackEngine:
                 run.tracker.release(time.perf_counter())
             self._flow_over(run, job, status, error)
         if device_error is not None:
-            self._shutdown(run, error=f"流程「{flow.name}」操作设备失败：{device_error}")
+            self._shutdown(run, error=f"动作「{flow.name}」操作设备失败：{device_error}")
             return False
         return True
 
@@ -924,7 +958,7 @@ class WhackEngine:
             self._touch(run, step, job.cancel)
 
     def _touch(self, run: _Run, step: FlowStep, abort: threading.Event) -> None:
-        """流程的一次点击或滑动，或手动完成的。"""
+        """动作的一次点击或滑动，或手动完成的。"""
         width, height = self._screen(run)
         if step.kind == "tap":
             press = step.ms / 1000 if step.ms > 0 else self.config.press_ms / 1000
@@ -970,16 +1004,17 @@ class WhackEngine:
             job.cancel.wait(_WAIT_POLL_S)
 
     def run_flow(self, flow_id: str) -> None:
-        """现在手动执行一个流程；它在正在进行的点击之后开始。"""
+        """现在手动执行一个动作（页面上的按钮，或画面上的快捷按钮），场次期间也可以；它在
+        正在进行的点击之后开始。"""
         with self._lock:
             run = self._run
             if run is None or self._state is not WhackState.CONNECTED:
                 raise errors.whack_not_connected("请先连接设备")
             flow = next((entry for entry in self.flows if entry.id == flow_id), None)
             if flow is None:
-                raise errors.whack_flow_not_found("没有这个流程，可能已经删掉了")
+                raise errors.whack_flow_not_found("没有这个动作，可能已经删掉了")
             if run.flow is not None:
-                raise errors.whack_busy(f"流程「{run.flow.flow.name}」正在执行，请等它结束或先停止它")
+                raise errors.whack_busy(f"动作「{run.flow.flow.name}」正在执行，请等它结束或先停止它")
             calibration = self._calibration
             if calibration is not None and calibration.status in ("running", "computing"):
                 raise errors.whack_busy("正在标定洞位，请等标定结束")
@@ -993,24 +1028,26 @@ class WhackEngine:
         logger.info("flow %r ordered by hand", flow.name)
 
     def cancel_flow(self) -> None:
-        """停止正在运行的流程（正在进行的按下会被提前截断）；没有流程在运行时什么都不做。"""
+        """停止正在运行的动作（正在进行的按下会被提前截断）；没有动作在运行时什么都不做。"""
         with self._lock:
             run = self._run
             if run is not None and run.flow is not None:
                 self._cancel_job(run.flow, "手动停止")
 
-    def set_flows(self, flows: Sequence[Flow]) -> None:
-        """正在运行的流程照原样继续。"""
+    def set_flows(self, flows: Sequence[Flow], triggers: Sequence[Trigger]) -> None:
+        """整份动作和触发条件（已由 flows.check_flows 检查过）；存不下来就不换。正在运行的动作
+        照原样继续；触发条件重新开始计时（条件可能改了），正在休息的接着休息。"""
         with self._lock:
-            self.flows = list(flows)
             try:
-                self._files.save_flows(self.flows)
+                self._files.save_flows(flows, triggers)
             except OSError as exc:
                 raise errors.storage_error(exc) from exc
+            self.flows, self.triggers = list(flows), list(triggers)
+            self._watcher.reset()
 
     def operate(self, step: FlowStep) -> None:
-        """现在手动执行一次点击、滑动或返回键：用于在页面上录制流程。不在点击期间或
-        流程运行期间执行，那会妨碍它们。"""
+        """现在手动执行一次点击、滑动或返回键：用于在页面上录制动作。不在点击期间或
+        动作运行期间执行，那会妨碍它们。"""
         if step.kind not in ("tap", "swipe", "back"):
             raise errors.validation_error("只能手动点击、滑动或按返回键")
         with self._lock:
@@ -1020,7 +1057,7 @@ class WhackEngine:
             if self._session is not None:
                 raise errors.whack_busy("点击进行中不能手动操作，请先停止")
             if run.flow is not None:
-                raise errors.whack_busy(f"流程「{run.flow.flow.name}」正在执行，请等它结束")
+                raise errors.whack_busy(f"动作「{run.flow.flow.name}」正在执行，请等它结束")
             if run.stake_job is not None:
                 raise errors.whack_busy("正在切换倍率，请等它结束")
             if self._latest is None:
@@ -1072,12 +1109,12 @@ class WhackEngine:
         if not run.hud_fits or (run.hud.stake is not None and run.hud.stake <= low):
             return
         job = run.stake_job = _StakeJob(low, "restore", self.config.stake_method, _now())
-        run.orders.put_nowait(job)  # 给它留位置：最多一个点击和一个流程在等待
+        run.orders.put_nowait(job)  # 给它留位置：最多一个点击和一个动作在等待
         logger.info("stake back to %s", low)
 
     def set_stake(self, stake: int, method: str | None = None) -> None:
         """现在手动设置游戏的倍率：用于查看它的控件是否在布局所说的位置，以及
-        对它们的点击是否有效。不在点击期间，也不在流程运行期间。结果在状态中：
+        对它们的点击是否有效。不在点击期间，也不在动作运行期间。结果在状态中：
         运行时为 stake.changing，之后是 stake.log 的第一条。"""
         if stake not in STAKES:
             raise errors.validation_error("倍率只能是 " + "、".join(f"{value:,}" for value in STAKES))
@@ -1088,7 +1125,7 @@ class WhackEngine:
             if self._session is not None:
                 raise errors.whack_busy("点击进行中不能手动切换倍率，请先停止")
             if run.flow is not None:
-                raise errors.whack_busy(f"流程「{run.flow.flow.name}」正在执行，请等它结束")
+                raise errors.whack_busy(f"动作「{run.flow.flow.name}」正在执行，请等它结束")
             if run.stake_job is not None:
                 raise errors.whack_busy("正在切换倍率，请等它结束")
             latest = self._latest
@@ -1290,8 +1327,8 @@ class WhackEngine:
                 roles = {class_id: run.tracker.role(class_id) for class_id in run.names}
                 job = run.flow
                 flow_text = None if job is None else (
-                    f"流程「{job.flow.name}」第 {job.step + 1}/{len(job.flow.steps)} 步：不点地鼠"
-                    if job.t_start is not None else f"流程「{job.flow.name}」等着开始")
+                    f"动作「{job.flow.name}」第 {job.step + 1}/{len(job.flow.steps)} 步：不点地鼠"
+                    if job.t_start is not None else f"动作「{job.flow.name}」等着开始")
                 controls, stake_text = self._hud_overlay(run, latest.frame.t) if latest is not None else ([], None)
             if latest is not None and latest.frame.seq != drawn:
                 drawn = latest.frame.seq
@@ -1353,7 +1390,7 @@ class WhackEngine:
             if self._session is not None:
                 raise errors.whack_busy("点击进行中不能标定洞位，请先停止")
             if self._run.flow is not None:
-                raise errors.whack_busy("流程正在执行，请等它结束再标定")
+                raise errors.whack_busy("动作正在执行，请等它结束再标定")
             calibration = self._calibration
             if calibration is not None and calibration.status in ("running", "computing"):
                 raise errors.whack_busy("已经在标定了")
@@ -1580,6 +1617,7 @@ class WhackEngine:
                 },
                 "flow": self._flow_json(run, now),
                 "flow_runs": list(self._flow_log),
+                "triggers": self._triggers_json(run, now),
                 "store_error": self.store.error,
                 "lowconf": self._lowconf_json(config),
                 "stake": self._stake_json(run, latest, now, config),
@@ -1622,6 +1660,13 @@ class WhackEngine:
         return {**kept, "full": kept["session_id"] is not None and picker.session_id == kept["session_id"]
                 and picker.full(config)}
 
+    def _triggers_json(self, run: _Run | None, now: float) -> list[dict[str, Any]]:
+        """每个触发条件现在的情况（在锁下）：最新一帧上它的条件满不满足（None：看不出来，或没有
+        连接），以及它还要休息多少秒。"""
+        states = run.trigger_states if run is not None else {}
+        return [{"id": trigger.id, "holds": states.get(trigger.id),
+                 "rest_s": round(self._watcher.resting(trigger.id, now), 1)} for trigger in self.triggers]
+
     @staticmethod
     def _flow_json(run: _Run | None, now: float) -> dict[str, Any] | None:
         job = run.flow if run is not None else None
@@ -1630,7 +1675,7 @@ class WhackEngine:
         flow = job.flow
         step = flow.steps[min(job.step, len(flow.steps) - 1)]
         return {
-            "flow_id": flow.id, "name": flow.name, "trigger": job.trigger,
+            "flow_id": flow.id, "name": flow.name, "trigger": job.trigger, "trigger_id": job.trigger_id,
             "status": "running" if job.t_start is not None else "waiting", "leaves_board": flow.leaves_board,
             "step": job.step, "steps": len(flow.steps), "step_kind": step.kind, "step_note": step.note or None,
             "elapsed_s": round(now - job.t_start, 1) if job.t_start is not None else 0.0,

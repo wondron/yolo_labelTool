@@ -2,10 +2,12 @@ import { useCallback, useEffect, useState } from 'react'
 import { Info, LoaderCircle, MonitorSmartphone, Pencil, RotateCcw, Save, ScanSearch, Trash2, X } from 'lucide-react'
 import {
   calibrateWhackHoles, getWhackHoles, holesForFrame, isWhackTapping, putWhackHoles, resetWhackHoles,
-  whackPreviewUrl, type WhackCalibration, type WhackHoles, type WhackHolesState, type WhackStatus,
+  whackPreviewUrl, type WhackCalibration, type WhackFlow, type WhackHoles, type WhackHolesState, type WhackStatus,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
+import { runBlocked, useFlowRunner } from './flowBook'
 import { HoleEditor } from './HoleEditor'
+import { QuickBar, QuickButtons } from './QuickButtons'
 import { SessionFigures } from './SessionFigures'
 import { StakeBar } from './StakeBar'
 import { StreamImage } from './StreamImage'
@@ -26,16 +28,24 @@ function calibrationText(calibration: WhackCalibration): string {
   return `自动标定失败：${calibration.error ?? '请重试'}`
 }
 
-/** The session in numbers, the game's stake, the live preview with the holes, and setting the holes up. */
-export function LiveSection({ whack, stream, onEditing, onStatus, onBanner }: {
+/**
+ * The session in numbers, the game's stake, the live preview with the holes, and setting the holes up.
+ * 画面上还有动作的快捷按钮（在「打地鼠动作」页摆的位置），画面下面一排是没摆上去的动作：点一下就执行。
+ */
+export function LiveSection({ whack, stream, flows, onEditing, onActions, onStatus, onBanner }: {
   whack: WhackStatus | null
   /** Changes with each new connection. */
   stream: number
+  /** 全部动作；null：还在读 */
+  flows: readonly WhackFlow[] | null
   /** The holes are being moved on the picture, or no longer: tapping does not start meanwhile. */
   onEditing: (editing: boolean) => void
+  /** 去「打地鼠动作」页 */
+  onActions: () => void
   onStatus: (status: WhackStatus) => void
   onBanner: ShowBanner
 }) {
+  const runner = useFlowRunner(onStatus, onBanner)
   const [holes, setHoles] = useState<WhackHolesState | null>(null)
   const [draft, setDraft] = useState<WhackHoles | null>(null)
   const [selected, setSelected] = useState<number | null>(null)
@@ -122,6 +132,8 @@ export function LiveSection({ whack, stream, onEditing, onStatus, onBanner }: {
   }
 
   const shownHoles = draft ?? holes?.holes ?? null
+  const blocked = (flow: WhackFlow) => runBlocked(flow, whack)
+  const running = whack?.flow?.flowId ?? null
 
   return (
     <section className="mg-panel wk-live" aria-label="点击的结果和实时画面">
@@ -145,6 +157,11 @@ export function LiveSection({ whack, stream, onEditing, onStatus, onBanner }: {
               {draft && !broken && (
                 <HoleEditor holes={draft} selected={selected} onChange={setDraft} onSelect={setSelected} />
               )}
+              {/* 编辑洞位时让开：那时画面上的每一下都是给洞位的 */}
+              {!draft && !broken && (
+                <QuickButtons flows={flows ?? []} mode="run" blocked={blocked} ordering={runner.ordering} running={running}
+                  onRun={runner.run} />
+              )}
             </div>
           ) : (
             <div className="wk-preview-empty">
@@ -153,6 +170,8 @@ export function LiveSection({ whack, stream, onEditing, onStatus, onBanner }: {
             </div>
           )}
         </div>
+        <QuickBar flows={flows} blocked={blocked} ordering={runner.ordering} running={running} onRun={runner.run}
+          onActions={onActions} />
 
         {holes && frame && holes.matchesFrame === false && !draft && (
           <p className="wk-note wk-note-bad">

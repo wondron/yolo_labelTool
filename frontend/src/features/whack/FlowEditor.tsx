@@ -1,141 +1,258 @@
 import { useEffect, useRef, useState } from 'react'
+import { ArrowDown, ArrowUp, Circle, Crosshair, Info, LoaderCircle, Plus, Save, Square, Trash2, Undo2, X } from 'lucide-react'
 import {
-  ArrowDown, ArrowUp, Circle, Crosshair, Info, LoaderCircle, Plus, Save, Square, Trash2, Undo2, X,
-} from 'lucide-react'
-import {
-  CONFIDENCE_RANGE, COOLDOWN_RANGE_MS, HOLD_RANGE_MS, MAX_NAME, MAX_NOTE, MAX_STEPS, STEP_KINDS, STEP_KIND_LABELS,
-  STEP_MS, TRIGGER_KINDS, TRIGGER_KIND_LABELS, blankStep, changeStepKind, flowFits, flowHasPoints, flowProblem,
-  isWhackTapping, operateWhack, parseSeconds, recordedSteps, secondsText, stepSummary, whackPreviewUrl,
-  type WhackClass, type WhackFlow, type WhackFlowStep, type WhackFlowStepKind, type WhackFlowTriggerKind,
-  type WhackPoint, type WhackStatus,
+  MAX_NAME, MAX_NOTE, MAX_STEPS, STEP_KINDS, STEP_KIND_LABELS, STEP_MS, blankStep, buttonHome, changeStepKind,
+  flowFits, flowHasPoints, flowProblem, isWhackTapping, operateWhack, recordedSteps, stepSummary,
+  type WhackClass, type WhackFlow, type WhackFlowStep, type WhackFlowStepKind, type WhackFrameSize, type WhackPoint,
+  type WhackStatus,
 } from '../../entities/whack'
-import { classColor } from '../../entities/label-class'
 import { errorMessage } from '../../shared/api'
+import { ClassPicker, PercentField, SecondsField } from './fields'
 import { FlowCanvas, type CanvasMode } from './FlowCanvas'
-import { fraction, gestureStep, indexAfterRemoval, moveEntry, moveHandle, placeStep, type Handle } from './flowEdit'
-import { StreamImage } from './StreamImage'
+import { gestureStep, indexAfterRemoval, moveEntry, moveHandle, placeStep, type Handle } from './flowEdit'
+import { QuickButtons } from './QuickButtons'
 import type { ShowBanner } from './WhackPanel'
-
-/** A preview that failed to load is asked for again this much later. */
-const PREVIEW_RETRY_MS = 2000
 
 export type FlowUpdate = (change: (flow: WhackFlow) => WhackFlow) => void
 
-/** A number as typed: what is typed stays until the field is left, the value changes only while it is valid. */
-function NumberField({ value, format, parse, onChange, label, min, max, step, className }: {
-  value: number
-  format: (value: number) => string
-  parse: (text: string) => number | null
-  onChange: (value: number) => void
-  label: string
-  min?: number
-  max?: number
-  step?: number
-  className?: string
-}) {
-  const [text, setText] = useState<string | null>(null)
+function recordBlocked(whack: WhackStatus | null): string | undefined {
+  if (whack?.state !== 'connected') return '先连接设备'
+  if (!whack.frame) return '还没有收到画面'
+  if (isWhackTapping(whack)) return '点击进行中不能录制，请先停止'
+  if (whack.flow) return `动作「${whack.flow.name}」正在执行，等它结束`
+  return undefined
+}
+
+/** 正在编辑的一个动作：它的步骤在画面上怎么显示、怎么改，页面左边的画面和右边的表单共用。 */
+export interface FlowEditing {
+  flow: WhackFlow
+  /** 设备的画面；null：没有连接，或还没有画面 */
+  frame: WhackFrameSize | null
+  /** 展开的那一步 */
+  selected: number | null
+  /** edit：拖动圆点；place：给选中的那一步在画面上选位置；record：在画面上操作设备并记成步骤 */
+  mode: CanvasMode
+  /** 正在设备上做一次操作 */
+  operating: boolean
+  /** 现在为什么不能录制 */
+  blocked: string | undefined
+  /** 步骤已经到了上限 */
+  full: boolean
+  /** 现在的画面，如果动作的点是在另一种比例的画面上选的 */
+  misfit: WhackFrameSize | null
+  hint: string
+  select: (index: number | null) => void
+  /** points：它在画面上的位置变了 */
+  changeStep: (index: number, change: (step: WhackFlowStep) => WhackFlowStep, points?: boolean) => void
+  addStep: (kind: WhackFlowStepKind) => void
+  removeStep: (index: number) => void
+  moveStep: (index: number, delta: number) => void
+  /** 给这一步在画面上选位置 */
+  pick: (index: number) => void
+  cancelPlacing: () => void
+  toggleRecording: () => void
+  /** 录制：在设备上按返回键，并记成一步 */
+  recordBack: () => void
+  /** place：按钮按下和抬起的位置 */
+  placed: (from: WhackPoint, to: WhackPoint, movedPx: number) => void
+  /** record：一次点击或拖动，以及按住了多久 */
+  gestured: (from: WhackPoint, to: WhackPoint, heldMs: number, movedPx: number) => void
+  /** 动作的快捷按钮在画面上被拖到了这里 */
+  moveButton: (point: WhackPoint) => void
+}
+
+/**
+ * 编辑一个动作（flow 为 null：没有在编辑）：选中的步骤、在画面上选点、录制。画面和表单不在页面的同一处，
+ * 所以这些放在页面里，两边都拿得到。
+ */
+export function useFlowEditing(flow: WhackFlow | null, update: FlowUpdate, whack: WhackStatus | null,
+  onStatus: (status: WhackStatus) => void, onBanner: ShowBanner): FlowEditing | null {
+  const [selected, setSelected] = useState<number | null>(null)
+  const [mode, setMode] = useState<CanvasMode>('edit')
+  const [operating, setOperating] = useState(false)
+  /** 设备做完上一次录下来的操作的时间：到下一次操作之间的停顿记成等待 */
+  const lastDone = useRef<number | null>(null)
+
+  const connected = whack?.state === 'connected'
+  const frame = connected ? whack?.frame ?? null : null
+  const blocked = recordBlocked(whack)
+
+  // 换了一个动作（或不编辑了）：从头开始
+  const id = flow?.id ?? null
+  useEffect(() => {
+    setSelected(null)
+    setMode('edit')
+    lastDone.current = null
+  }, [id])
+
+  // 开始点击、有动作在执行或设备断开时录制停下；画面没了时选点停下
+  useEffect(() => {
+    if ((mode === 'record' && blocked !== undefined) || (mode === 'place' && !frame)) setMode('edit')
+  }, [mode, blocked, frame])
+
+  if (!flow) return null
+
+  const recording = mode === 'record'
+  const selectedStep = selected !== null ? flow.steps[selected] ?? null : null
+  const placing = mode === 'place' && selectedStep !== null && (selectedStep.kind === 'tap' || selectedStep.kind === 'swipe')
+  const full = flow.steps.length >= MAX_STEPS
+
+  /** 点是在这个画面上定的：从此按它的比例检查这个动作。 */
+  function stamped(next: WhackFlow): WhackFlow {
+    return frame && flowHasPoints(next) ? { ...next, frameWidth: frame.width, frameHeight: frame.height } : next
+  }
+
+  function changeStep(index: number, change: (step: WhackFlowStep) => WhackFlowStep, points = false) {
+    update(current => {
+      const next = { ...current, steps: current.steps.map((step, position) => position === index ? change(step) : step) }
+      return points ? stamped(next) : next
+    })
+  }
+
+  async function record(step: WhackFlowStep, startedAt: number) {
+    const since = lastDone.current === null ? null : startedAt - lastDone.current
+    setOperating(true)
+    try {
+      onStatus(await operateWhack(step))
+      lastDone.current = performance.now()
+      update(current => {
+        const next = { ...current, steps: recordedSteps(current.steps, step, since) }
+        return step.kind === 'back' ? next : stamped(next)
+      })
+    } catch (error) {
+      onBanner({ kind: 'error', text: errorMessage(error) })
+    } finally {
+      setOperating(false)
+    }
+  }
+
+  let hint: string
+  if (!frame) {
+    hint = '现在没有画面：点击和滑动的位置可以在右边按百分比填；连接设备后可以在画面上选点、拖动，或点「录制」直接操作一遍。'
+  } else if (recording) {
+    hint = operating
+      ? '正在设备上执行…'
+      : '在画面上点击或拖动，会真的在设备上点击或滑动，并按顺序记成步骤；两次操作之间的停顿记成「等待」（之后可以改短）。'
+  } else if (placing) {
+    hint = selectedStep?.kind === 'swipe'
+      ? `在画面上从起点拖到终点，设置第 ${(selected ?? 0) + 1} 步的滑动（不会操作设备）。只点一下就把整条滑动移过去。`
+      : `在画面上点一下，设置第 ${(selected ?? 0) + 1} 步要点的位置（不会操作设备）。`
+  } else {
+    hint = '圆点是点击、箭头是滑动，数字是第几步；拖动圆点调整位置。'
+      + (flow.button ? '带名字的小块是这个动作的快捷按钮，拖到顺手的位置。' : '')
+  }
+
+  return {
+    flow, frame, selected, operating, blocked, full, hint,
+    mode: recording ? 'record' : placing ? 'place' : 'edit',
+    misfit: frame !== null && flowHasPoints(flow) && !flowFits(flow, frame) ? frame : null,
+    select(index) {
+      setSelected(index)
+      if (mode === 'place') setMode('edit')
+    },
+    changeStep,
+    addStep(kind) {
+      const at = selected !== null && selected < flow.steps.length ? selected + 1 : flow.steps.length
+      update(current => ({ ...current, steps: [...current.steps.slice(0, at), blankStep(kind), ...current.steps.slice(at)] }))
+      setSelected(at)
+      setMode(frame && (kind === 'tap' || kind === 'swipe') ? 'place' : 'edit')
+    },
+    removeStep(index) {
+      update(current => ({ ...current, steps: current.steps.filter((_, position) => position !== index) }))
+      setSelected(value => indexAfterRemoval(value, index))
+      if (mode === 'place') setMode('edit')
+    },
+    moveStep(index, delta) {
+      update(current => ({ ...current, steps: moveEntry(current.steps, index, delta) }))
+      if (selected === index) setSelected(index + delta)
+      else if (selected === index + delta) setSelected(index)
+    },
+    pick(index) {
+      setSelected(index)
+      setMode('place')
+    },
+    cancelPlacing: () => setMode('edit'),
+    toggleRecording() {
+      if (recording) { setMode('edit'); return }
+      lastDone.current = null  // 录下的第一个操作之前没有什么可等的
+      setSelected(null)
+      setMode('record')
+    },
+    recordBack: () => void record(blankStep('back'), performance.now()),
+    placed(from, to, movedPx) {
+      if (selected !== null) changeStep(selected, step => placeStep(step, from, to, movedPx), true)
+      setMode('edit')
+    },
+    gestured(from, to, heldMs, movedPx) {
+      if (!full) void record(gestureStep(from, to, heldMs, movedPx), performance.now() - heldMs)
+    },
+    moveButton: point => update(current => ({ ...current, button: point })),
+  }
+}
+
+/** 画在实时画面上的：动作的点击和滑动（可以拖、可以选点、可以录制），以及它的快捷按钮（可以拖）。 */
+export function FlowStageOverlay({ editing }: { editing: FlowEditing }) {
+  const { flow, frame, mode } = editing
+  if (!frame) return null
   return (
-    <input
-      type="number"
-      inputMode="decimal"
-      className={className}
-      aria-label={label}
-      title={label}
-      min={min}
-      max={max}
-      step={step}
-      value={text ?? format(value)}
-      aria-invalid={text !== null && parse(text) === null}
-      onChange={event => {
-        setText(event.target.value)
-        const parsed = parse(event.target.value)
-        if (parsed !== null) onChange(parsed)
-      }}
-      onBlur={() => setText(null)}
-    />
-  )
-}
-
-function SecondsField({ ms, range, onChange, label }: {
-  ms: number
-  range: readonly [number, number]
-  onChange: (ms: number) => void
-  label: string
-}) {
-  return (
-    <NumberField value={ms} format={secondsText} parse={text => parseSeconds(text, range)} onChange={onChange}
-      label={`${label}（${secondsText(range[0])}–${secondsText(range[1])} 秒）`} min={range[0] / 1000}
-      max={range[1] / 1000} step={0.1} className="wk-fnum" />
-  )
-}
-
-function percentText(value: number): string {
-  return String(Math.round(value * 1000) / 10)
-}
-
-function parsePercent(text: string): number | null {
-  const number = Number(text.trim())
-  return text.trim() !== '' && Number.isFinite(number) && number >= 0 && number <= 100 ? fraction(number / 100) : null
-}
-
-function PercentField({ value, onChange, label }: { value: number; onChange: (value: number) => void; label: string }) {
-  return (
-    <NumberField value={value} format={percentText} parse={parsePercent} onChange={onChange} label={`${label}（%）`}
-      min={0} max={100} step={0.5} className="wk-fnum wk-fnum-short" />
-  )
-}
-
-function parseConfidence(text: string): number | null {
-  const number = Number(text.trim())
-  return text.trim() !== '' && Number.isFinite(number) && number >= CONFIDENCE_RANGE[0] && number <= CONFIDENCE_RANGE[1]
-    ? Math.round(number * 100) / 100 : null
-}
-
-/** Classes to choose from, as chips; chosen names the model does not have stay until taken off. */
-function ClassPicker({ classes, chosen, onChange, label }: {
-  classes: readonly WhackClass[]
-  chosen: readonly string[]
-  onChange: (names: string[]) => void
-  label: string
-}) {
-  const known = new Set(classes.map(entry => entry.name))
-  const missing = chosen.filter(name => !known.has(name))
-  return (
-    <div className="wk-chips" role="group" aria-label={label}>
-      {classes.map(entry => {
-        const on = chosen.includes(entry.name)
-        return (
-          <button key={entry.id} type="button" className={`wk-chip${on ? ' wk-chip-on' : ''}`} aria-pressed={on}
-            onClick={() => onChange(on ? chosen.filter(name => name !== entry.name) : [...chosen, entry.name])}>
-            <span className="mg-swatch" style={{ background: classColor(entry.id) }} aria-hidden="true" />
-            {entry.name}
-          </button>
-        )
-      })}
-      {missing.map(name => (
-        <button key={name} type="button" className="wk-chip wk-chip-on wk-chip-missing" aria-pressed="true"
-          title="现在的模型里没有这个类别，点一下去掉" onClick={() => onChange(chosen.filter(entry => entry !== name))}>
-          {name}<X size={12} />
-        </button>
-      ))}
-      {classes.length === 0 && missing.length === 0 && (
-        <span className="wk-muted">读不到模型的类别：确认默认模型存在，或先连接设备。</span>
+    <>
+      <FlowCanvas width={frame.width} height={frame.height} steps={flow.steps} selected={editing.selected} mode={mode}
+        busy={editing.operating} onSelect={index => editing.select(index)}
+        onMove={(index, handle, point) => editing.changeStep(index, step => moveHandle(step, handle, point), true)}
+        onPlace={editing.placed} onGesture={editing.gestured} />
+      {/* 选点和录制时让开：那时画面上的每一下都是给步骤的 */}
+      {mode === 'edit' && flow.button && (
+        <QuickButtons flows={[flow]} mode="place" onPlace={(_, point) => editing.moveButton(point)} />
       )}
-    </div>
+    </>
   )
 }
 
-/** One step: a line saying what it does; the selected one opens to edit. */
+/** 画面下面的：录制、选点的按钮，以及现在画面上能做什么。 */
+export function FlowStageTools({ editing }: { editing: FlowEditing }) {
+  const { flow, mode, operating, full, misfit } = editing
+  const recording = mode === 'record'
+  return (
+    <>
+      <div className="wk-flow-tools">
+        <button type="button" className={`mg-btn mg-small ${recording ? 'mg-danger' : 'mg-secondary'}`}
+          disabled={!recording && (editing.blocked !== undefined || full)} title={recording ? undefined : editing.blocked}
+          onClick={editing.toggleRecording}>
+          {recording ? <Square size={13} /> : <Circle size={13} />}{recording ? '停止录制' : '录制'}
+        </button>
+        {recording && (
+          <button type="button" className="mg-btn mg-small mg-secondary" disabled={operating || full}
+            title="在设备上按返回键，并记成一步" onClick={editing.recordBack}>
+            <Undo2 size={13} />按返回键
+          </button>
+        )}
+        {operating && <LoaderCircle size={15} className="wk-spin" />}
+        {mode === 'place' && (
+          <button type="button" className="mg-text-button" onClick={editing.cancelPlacing}>取消选点</button>
+        )}
+      </div>
+      <p className="wk-hint">{editing.hint}</p>
+      {misfit && (
+        <p className="wk-note wk-note-bad">
+          {`这个动作的点是在 ${flow.frameWidth}×${flow.frameHeight} 的画面上选的，`
+            + `和现在的画面（${misfit.width}×${misfit.height}）比例不同；改了位置后按现在的画面保存，请把每一步的位置都检查一遍。`}
+        </p>
+      )}
+    </>
+  )
+}
+
+/** 一步：一行字说它做什么；选中的那一步展开来改。 */
 function StepItem({ step, index, count, open, classes, canPick, onToggle, onChange, onMove, onRemove, onPick }: {
   step: WhackFlowStep
   index: number
   count: number
   open: boolean
   classes: readonly WhackClass[]
-  /** A frame to show where it goes is there. */
+  /** 有画面可以指给它位置 */
   canPick: boolean
   onToggle: () => void
-  /** points: where it is done on the screen changed. */
+  /** points：它在画面上的位置变了 */
   onChange: (change: (step: WhackFlowStep) => WhackFlowStep, points?: boolean) => void
   onMove: (delta: number) => void
   onRemove: () => void
@@ -237,7 +354,7 @@ function StepItem({ step, index, count, open, classes, canPick, onToggle, onChan
                 <select value={step.onTimeout}
                   onChange={event => onChange(current => ({ ...current, onTimeout: event.target.value === 'stop' ? 'stop' : 'next' }))}>
                   <option value="next">接着做下一步</option>
-                  <option value="stop">停止流程（记为失败）</option>
+                  <option value="stop">停止动作（记为失败）</option>
                 </select>
               </div>
             </>
@@ -253,276 +370,51 @@ function StepItem({ step, index, count, open, classes, canPick, onToggle, onChan
   )
 }
 
-function recordBlocked(whack: WhackStatus | null): string | undefined {
-  if (whack?.state !== 'connected') return '先连接设备'
-  if (!whack.frame) return '还没有收到画面'
-  if (isWhackTapping(whack)) return '点击进行中不能录制，请先停止'
-  if (whack.flow) return `流程「${whack.flow.name}」正在执行，等它结束`
-  return undefined
-}
-
-/** Editing one flow: what starts it and its steps, which are shown on (and can be picked or recorded from) the preview. */
-export function FlowEditor({ flow, update, isNew, classes, whack, stream, saving, onSave, onCancel, onStatus, onBanner }: {
-  flow: WhackFlow
+/** 一个动作的表单：名字、它的步骤（在画面上显示，可以在画面上选点或录制）、要不要在画面上放快捷按钮。 */
+export function FlowForm({ editing, update, isNew, classes, taken, saving, onSave, onCancel }: {
+  editing: FlowEditing
   update: FlowUpdate
   isNew: boolean
   classes: readonly WhackClass[]
-  whack: WhackStatus | null
-  /** Changes with each new connection. */
-  stream: number
+  /** 别的动作的快捷按钮在哪里：新放的按钮不叠在它们上面 */
+  taken: readonly WhackPoint[]
   saving: boolean
   onSave: () => void
   onCancel: () => void
-  onStatus: (status: WhackStatus) => void
-  onBanner: ShowBanner
 }) {
-  const [selected, setSelected] = useState<number | null>(null)
-  const [mode, setMode] = useState<CanvasMode>('edit')
-  const [operating, setOperating] = useState(false)
-  const [broken, setBroken] = useState(false)
-  const [attempt, setAttempt] = useState(0)
-  /** When the device had done the last operation recorded: the pause until the next one is a wait. */
-  const lastDone = useRef<number | null>(null)
-
-  const connected = whack?.state === 'connected'
-  const frame = connected ? whack?.frame ?? null : null
-  // A landscape picture gets the whole width, the steps under it; a portrait one has them beside it
-  const wide = frame !== null && frame.width > frame.height * 1.3
-  const blocked = recordBlocked(whack)
-  const recording = mode === 'record'
-  const selectedStep = selected !== null ? flow.steps[selected] ?? null : null
-  const placing = mode === 'place' && selectedStep !== null && (selectedStep.kind === 'tap' || selectedStep.kind === 'swipe')
-
-  // Recording stops when tapping starts, a flow runs or the device goes; placing when the picture goes
-  useEffect(() => {
-    if ((mode === 'record' && blocked !== undefined) || (mode === 'place' && !frame)) setMode('edit')
-  }, [mode, blocked, frame])
-
-  useEffect(() => { setBroken(false) }, [stream])
-  useEffect(() => {
-    if (!broken || !connected) return
-    const timer = window.setTimeout(() => { setBroken(false); setAttempt(value => value + 1) }, PREVIEW_RETRY_MS)
-    return () => window.clearTimeout(timer)
-  }, [broken, connected])
-
-  /** Points set on this frame: the flow is checked against its aspect from now on. */
-  function stamped(next: WhackFlow): WhackFlow {
-    return frame && flowHasPoints(next) ? { ...next, frameWidth: frame.width, frameHeight: frame.height } : next
-  }
-
-  function changeStep(index: number, change: (step: WhackFlowStep) => WhackFlowStep, points = false) {
-    update(current => {
-      const next = { ...current, steps: current.steps.map((step, position) => position === index ? change(step) : step) }
-      return points ? stamped(next) : next
-    })
-  }
-
-  function addStep(kind: WhackFlowStepKind) {
-    const at = selected !== null && selected < flow.steps.length ? selected + 1 : flow.steps.length
-    update(current => ({ ...current, steps: [...current.steps.slice(0, at), blankStep(kind), ...current.steps.slice(at)] }))
-    setSelected(at)
-    setMode(frame && (kind === 'tap' || kind === 'swipe') ? 'place' : 'edit')
-  }
-
-  function removeStep(index: number) {
-    update(current => ({ ...current, steps: current.steps.filter((_, position) => position !== index) }))
-    setSelected(value => indexAfterRemoval(value, index))
-    if (mode === 'place') setMode('edit')
-  }
-
-  function moveStep(index: number, delta: number) {
-    update(current => ({ ...current, steps: moveEntry(current.steps, index, delta) }))
-    if (selected === index) setSelected(index + delta)
-    else if (selected === index + delta) setSelected(index)
-  }
-
-  function select(index: number | null) {
-    setSelected(index)
-    if (mode === 'place') setMode('edit')
-  }
-
-  async function record(step: WhackFlowStep, startedAt: number) {
-    const since = lastDone.current === null ? null : startedAt - lastDone.current
-    setOperating(true)
-    try {
-      onStatus(await operateWhack(step))
-      lastDone.current = performance.now()
-      update(current => {
-        const next = { ...current, steps: recordedSteps(current.steps, step, since) }
-        return step.kind === 'back' ? next : stamped(next)
-      })
-    } catch (error) {
-      onBanner({ kind: 'error', text: errorMessage(error) })
-    } finally {
-      setOperating(false)
-    }
-  }
-
-  function toggleRecording() {
-    if (recording) { setMode('edit'); return }
-    lastDone.current = null  // nothing to wait for before the first operation recorded
-    setSelected(null)
-    setMode('record')
-  }
-
+  const { flow, selected, full } = editing
+  const recording = editing.mode === 'record'
   const problem = flowProblem(flow)
-  /** The frame now, when the flow's points were picked on one of another aspect. */
-  const misfit = frame !== null && flowHasPoints(flow) && !flowFits(flow, frame) ? frame : null
-  const trigger = flow.trigger
-  const setTrigger = (change: Partial<WhackFlow['trigger']>) =>
-    update(current => ({ ...current, trigger: { ...current.trigger, ...change } }))
-  const full = flow.steps.length >= MAX_STEPS
-
-  let hint: string
-  if (recording) {
-    hint = operating ? '正在设备上执行…' : '在画面上点击或拖动，会真的在设备上点击或滑动，并按顺序记成步骤；两次操作之间的停顿记成「等待」（之后可以改短）。'
-  } else if (placing) {
-    hint = selectedStep?.kind === 'swipe'
-      ? `在画面上从起点拖到终点，设置第 ${(selected ?? 0) + 1} 步的滑动（不会操作设备）。只点一下就把整条滑动移过去。`
-      : `在画面上点一下，设置第 ${(selected ?? 0) + 1} 步要点的位置（不会操作设备）。`
-  } else {
-    hint = '圆点是点击、箭头是滑动，数字是第几步；拖动圆点调整位置。'
-  }
-
   return (
-    <div className="wk-flow-editor">
-      <div className="wk-flow-head">
+    <section className="mg-panel wk-flows">
+      <div className="mg-panel-heading">
+        <div>
+          <h2>{isNew ? '新建动作' : `编辑动作「${flow.name.trim() || '未命名'}」`}</h2>
+          <p className="wk-subtitle">一串点击、滑动、等待；什么时候自动执行，保存后在触发条件里设置</p>
+        </div>
+      </div>
+      <div className="wk-panel-body wk-flow-editor">
         <label className="wk-ffield wk-ffield-name">
           <span>名字</span>
-          <input type="text" maxLength={MAX_NAME} value={flow.name} placeholder="如：出现龙换房间"
+          <input type="text" maxLength={MAX_NAME} value={flow.name} placeholder="如：换房间、升一档"
             onChange={event => update(current => ({ ...current, name: event.target.value }))} />
         </label>
-        <label className="wk-fcheck" title="关掉后不会自动执行，还可以手动「运行一次」">
-          <input type="checkbox" checked={flow.enabled}
-            onChange={event => update(current => ({ ...current, enabled: event.target.checked }))} />
-          启用自动执行
-        </label>
-      </div>
-
-      <fieldset className="wk-fset">
-        <legend>什么时候执行</legend>
-        <div className="wk-frow">
-          <select aria-label="触发条件" value={trigger.kind}
-            onChange={event => setTrigger({ kind: event.target.value as WhackFlowTriggerKind })}>
-            {TRIGGER_KINDS.map(kind => <option key={kind} value={kind}>{TRIGGER_KIND_LABELS[kind]}</option>)}
-          </select>
-          {trigger.kind !== 'manual' && (
-            <>
-              <span>置信度至少</span>
-              <NumberField label={`置信度下限（${CONFIDENCE_RANGE[0]}–${CONFIDENCE_RANGE[1]}）`} value={trigger.confidence}
-                format={value => value.toFixed(2)} parse={parseConfidence} onChange={confidence => setTrigger({ confidence })}
-                min={CONFIDENCE_RANGE[0]} max={CONFIDENCE_RANGE[1]} step={0.05} className="wk-fnum wk-fnum-short" />
-              <span>持续</span>
-              <SecondsField label="持续多久才执行" ms={trigger.holdMs} range={HOLD_RANGE_MS}
-                onChange={holdMs => setTrigger({ holdMs })} />
-              <small>秒</small>
-            </>
-          )}
-        </div>
-        {trigger.kind !== 'manual' && (
-          <ClassPicker label="哪些类别" classes={classes} chosen={trigger.classes}
-            onChange={names => setTrigger({ classes: names })} />
-        )}
-        <p className="wk-hint">
-          {trigger.kind === 'seen' && '点击进行中，看到所选类别中的任何一个（置信度够、持续够久）就执行。'}
-          {trigger.kind === 'absent' && '点击进行中，所选类别一个都看不到（不选类别：看不到任何动物）持续够久就执行，比如卡在别的界面时。'}
-          {trigger.kind === 'manual' && '不会自动执行，只在列表里点「运行一次」时执行。'}
-        </p>
-        <div className="wk-frow">
-          <span>执行完后至少隔</span>
-          <SecondsField label="冷却时间" ms={flow.cooldownMs} range={COOLDOWN_RANGE_MS}
-            onChange={cooldownMs => update(current => ({ ...current, cooldownMs }))} />
-          <small>秒才会再自动执行</small>
-        </div>
-        <label className="wk-fcheck">
-          <input type="checkbox" checked={flow.leavesBoard}
-            onChange={event => update(current => ({ ...current, leavesBoard: event.target.checked }))} />
-          会离开当前场景（如换房间）
-        </label>
-        <p className="wk-hint">
-          {flow.leavesBoard
-            ? '开始执行时，场上还在的动物记为「流程离开了场景」（不确定，不计入统计）；回来后重新跟踪，那时已经在场的记为中途开始。'
-            : '执行期间看不到的动物不当作消失：执行完还在就是同一只，不在了按出场时长判断。'}
-        </p>
-      </fieldset>
-
-      <div className={`wk-flow-work${wide ? ' wk-flow-work-wide' : ''}`}>
-        <div className="wk-flow-picture">
-          <div className="wk-preview">
-            {frame ? (
-              <div className="wk-preview-frame">
-                {broken ? (
-                  <div className="wk-preview-placeholder">预览暂时连不上，马上重试…</div>
-                ) : (
-                  <>
-                    <StreamImage
-                      className="wk-preview-img wk-flow-img"
-                      src={whackPreviewUrl(`flow-${stream}-${attempt}`)}
-                      alt="设备实时画面，上面画着流程的点击和滑动位置"
-                      onError={() => setBroken(true)}
-                    />
-                    <FlowCanvas width={frame.width} height={frame.height} steps={flow.steps} selected={selected}
-                      mode={recording ? 'record' : placing ? 'place' : 'edit'} busy={operating}
-                      onSelect={index => select(index)}
-                      onMove={(index, handle, point) => changeStep(index, step => moveHandle(step, handle, point), true)}
-                      onPlace={(from, to, movedPx) => {
-                        if (selected !== null) changeStep(selected, step => placeStep(step, from, to, movedPx), true)
-                        setMode('edit')
-                      }}
-                      onGesture={(from, to, heldMs, movedPx) => {
-                        if (full) return
-                        void record(gestureStep(from, to, heldMs, movedPx), performance.now() - heldMs)
-                      }} />
-                  </>
-                )}
-              </div>
-            ) : (
-              <div className="wk-preview-empty">
-                <p>{connected ? '还没有收到画面…' : '连接设备后，可以在画面上选点和录制；也可以直接在步骤里填位置（百分比）。'}</p>
-              </div>
-            )}
-          </div>
-          <div className="wk-flow-tools">
-            <button type="button" className={`mg-btn mg-small ${recording ? 'mg-danger' : 'mg-secondary'}`}
-              disabled={!recording && (blocked !== undefined || full)} title={recording ? undefined : blocked}
-              onClick={toggleRecording}>
-              {recording ? <Square size={13} /> : <Circle size={13} />}{recording ? '停止录制' : '录制'}
-            </button>
-            {recording && (
-              <button type="button" className="mg-btn mg-small mg-secondary" disabled={operating || full}
-                title="在设备上按返回键，并记成一步" onClick={() => void record(blankStep('back'), performance.now())}>
-                <Undo2 size={13} />按返回键
-              </button>
-            )}
-            {operating && <LoaderCircle size={15} className="wk-spin" />}
-            {placing && (
-              <button type="button" className="mg-text-button" onClick={() => setMode('edit')}>取消选点</button>
-            )}
-          </div>
-          <p className="wk-hint">{hint}</p>
-          {misfit && (
-            <p className="wk-note wk-note-bad">
-              {`这个流程的点是在 ${flow.frameWidth}×${flow.frameHeight} 的画面上选的，`
-                + `和现在的画面（${misfit.width}×${misfit.height}）比例不同；改了位置后按现在的画面保存，请把每一步的位置都检查一遍。`}
-            </p>
-          )}
-        </div>
 
         <div className="wk-flow-steps">
           <div className="wk-flow-steps-head">
             <strong>步骤</strong>
-            <small>{flow.steps.length > 0 ? `共 ${flow.steps.length} 步，从上到下依次执行` : '还没有步骤'}</small>
+            <small>{flow.steps.length > 0 ? `共 ${flow.steps.length} 步，从上到下依次执行` : '还没有步骤：在下面加，或点画面下方的「录制」'}</small>
           </div>
           {flow.steps.length > 0 && (
             <ol className="wk-fsteps">
               {flow.steps.map((step, index) => (
                 <StepItem key={index} step={step} index={index} count={flow.steps.length} open={selected === index}
-                  classes={classes} canPick={frame !== null && !recording}
-                  onToggle={() => select(selected === index ? null : index)}
-                  onChange={(change, points) => changeStep(index, change, points)}
-                  onMove={delta => moveStep(index, delta)}
-                  onRemove={() => removeStep(index)}
-                  onPick={() => { setSelected(index); setMode('place') }} />
+                  classes={classes} canPick={editing.frame !== null && !recording}
+                  onToggle={() => editing.select(selected === index ? null : index)}
+                  onChange={(change, points) => editing.changeStep(index, change, points)}
+                  onMove={delta => editing.moveStep(index, delta)}
+                  onRemove={() => editing.removeStep(index)}
+                  onPick={() => editing.pick(index)} />
               ))}
             </ol>
           )}
@@ -530,33 +422,57 @@ export function FlowEditor({ flow, update, isNew, classes, whack, stream, saving
             <span><Plus size={13} />加一步{selected !== null ? `（在第 ${selected + 1} 步后）` : ''}</span>
             {STEP_KINDS.map(kind => (
               <button key={kind} type="button" className="mg-btn mg-small mg-secondary" disabled={full || recording}
-                onClick={() => addStep(kind)}>
+                onClick={() => editing.addStep(kind)}>
                 {STEP_KIND_LABELS[kind]}
               </button>
             ))}
           </div>
           {full && <p className="wk-hint">最多 {MAX_STEPS} 步。</p>}
         </div>
-      </div>
 
-      <div className="mg-info">
-        <Info size={14} />
-        <p>
-          {'执行期间不点地鼠；每一步做完才做下一步。「等类别」按参数里的置信度下限判断（特效类用特效的下限），'
-            + '要连续看到（或看不到）0.2 秒才算。'}
-        </p>
-      </div>
+        <fieldset className="wk-fset">
+          <legend>执行的时候</legend>
+          <label className="wk-fcheck">
+            <input type="checkbox" checked={flow.leavesBoard}
+              onChange={event => update(current => ({ ...current, leavesBoard: event.target.checked }))} />
+            会离开当前场景（如换房间）
+          </label>
+          <p className="wk-hint">
+            {flow.leavesBoard
+              ? '开始执行时，场上还在的动物记为「动作离开了场景」（不确定，不计入统计）；回来后重新跟踪，那时已经在场的记为中途开始。'
+              : '执行期间看不到的动物不当作消失：执行完还在就是同一只，不在了按出场时长判断。只是点一下游戏里的控件（比如倍率的箭头）时选这个。'}
+          </p>
+          <label className="wk-fcheck">
+            <input type="checkbox" checked={flow.button !== null}
+              onChange={event => update(current => ({ ...current, button: event.target.checked ? buttonHome(current, taken) : null }))} />
+            在实时画面上放一个快捷按钮
+          </label>
+          <p className="wk-hint">
+            {flow.button
+              ? '「打地鼠」页的实时画面上会有一个写着动作名字的按钮，点一下就执行。现在把左边画面上的那个小块拖到顺手的位置，比如游戏里对应的控件旁边。'
+              : '不放的话，「打地鼠」页的画面下面仍有一个执行它的按钮。'}
+          </p>
+        </fieldset>
 
-      <div className="wk-buttons">
-        {problem && <p className="mg-field-error wk-flow-problem">{problem}</p>}
-        <button type="button" className="mg-btn mg-secondary" disabled={saving} onClick={onCancel}>
-          <X size={15} />{isNew ? '不建了' : '放弃修改'}
-        </button>
-        <button type="button" className="mg-btn mg-primary" disabled={saving || problem !== null || recording}
-          title={recording ? '先停止录制' : undefined} onClick={onSave}>
-          {saving ? <LoaderCircle size={15} className="wk-spin" /> : <Save size={15} />}保存流程
-        </button>
+        <div className="mg-info">
+          <Info size={14} />
+          <p>
+            {'执行期间不点地鼠；每一步做完才做下一步。「等类别」按参数里的置信度下限判断（特效类用特效的下限），'
+              + '要连续看到（或看不到）0.2 秒才算。'}
+          </p>
+        </div>
+
+        <div className="wk-buttons">
+          {problem && <p className="mg-field-error wk-flow-problem">{problem}</p>}
+          <button type="button" className="mg-btn mg-secondary" disabled={saving} onClick={onCancel}>
+            <X size={15} />{isNew ? '不建了' : '放弃修改'}
+          </button>
+          <button type="button" className="mg-btn mg-primary" disabled={saving || problem !== null || recording}
+            title={recording ? '先停止录制' : undefined} onClick={onSave}>
+            {saving ? <LoaderCircle size={15} className="wk-spin" /> : <Save size={15} />}保存动作
+          </button>
+        </div>
       </div>
-    </div>
+    </section>
   )
 }

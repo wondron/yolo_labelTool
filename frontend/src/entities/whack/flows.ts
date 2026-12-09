@@ -1,27 +1,57 @@
 import type {
-  WhackFlowLogWire, WhackFlowOnTimeoutWire, WhackFlowRunWire, WhackFlowStepKindWire, WhackFlowStepWire,
-  WhackFlowsBodyWire, WhackFlowsResponseWire, WhackFlowTriggerKindWire, WhackFlowTriggerWire, WhackFlowWire,
-  WhackOperateRequestWire,
+  WhackFlowComparisonWire, WhackFlowConditionKindWire, WhackFlowConditionWire, WhackFlowLogWire,
+  WhackFlowOnTimeoutWire, WhackFlowRunWire, WhackFlowStepKindWire, WhackFlowStepWire, WhackFlowsBodyWire,
+  WhackFlowsResponseWire, WhackFlowTriggerWire, WhackFlowWire, WhackOperateRequestWire, WhackTriggerStateWire,
 } from '../../shared/api'
 import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../shared/lib'
+import { WHACK_STAKES, stakeText } from './stake'
 
-/** 自动操作流程: a trigger, then a fixed series of operations on the device (backend app/services/whack/flows.py). */
-export type WhackFlowTriggerKind = WhackFlowTriggerKindWire
+/**
+ * 动作和触发条件（后端 app/services/whack/flows.py；接口里动作叫 flow）。动作是设备上的一串固定操作，可以
+ * 手动执行（页面上的按钮，或摆在实时画面上的快捷按钮）；触发条件绑定一个动作，它的条件全部满足并持续够久时
+ * 自动执行那个动作。
+ */
+export type WhackConditionKind = WhackFlowConditionKindWire
+export type WhackComparison = WhackFlowComparisonWire
 export type WhackFlowStepKind = WhackFlowStepKindWire
 export type WhackFlowOnTimeout = WhackFlowOnTimeoutWire
 export type WhackFlowRunStatus = WhackFlowLogWire['status']
 
-export const TRIGGER_KINDS: readonly WhackFlowTriggerKind[] = ['seen', 'absent', 'manual']
+export const CONDITION_KINDS: readonly WhackConditionKind[] = [
+  'seen', 'absent', 'players', 'alone', 'player_stake', 'stake', 'balance',
+]
+export const COMPARISONS: readonly WhackComparison[] = ['gte', 'lte', 'eq', 'ne']
 export const STEP_KINDS: readonly WhackFlowStepKind[] = ['tap', 'swipe', 'back', 'wait', 'wait_for']
 const ON_TIMEOUT: readonly WhackFlowOnTimeout[] = ['next', 'stop']
 const RUN_TRIGGERS = ['auto', 'manual'] as const
 const RUN_STATES = ['waiting', 'running'] as const
 const RUN_STATUSES: readonly WhackFlowRunStatus[] = ['done', 'cancelled', 'failed']
 
-export const TRIGGER_KIND_LABELS: Record<WhackFlowTriggerKind, string> = {
-  seen: '看到类别时',
-  absent: '看不到类别时',
-  manual: '只手动执行',
+export const CONDITION_KIND_LABELS: Record<WhackConditionKind, string> = {
+  seen: '看到类别',
+  absent: '看不到类别',
+  players: '桌上有别的玩家',
+  alone: '桌上只有自己',
+  player_stake: '别的玩家的倍率',
+  stake: '自己的倍率',
+  balance: '自己的余额',
+}
+
+export const COMPARISON_LABELS: Record<WhackComparison, string> = { gte: '至少', lte: '至多', eq: '等于', ne: '不等于' }
+
+/** 看模型找到的东西的条件。 */
+export function isClassCondition(kind: WhackConditionKind): kind is 'seen' | 'absent' {
+  return kind === 'seen' || kind === 'absent'
+}
+
+/** 拿一个数和 value 比较的条件。 */
+export function isNumberCondition(kind: WhackConditionKind): kind is 'player_stake' | 'stake' | 'balance' {
+  return kind === 'player_stake' || kind === 'stake' || kind === 'balance'
+}
+
+/** 读游戏自己的控件（倍率、余额、别的玩家）的条件：控件被奖励挡住时看不出来。 */
+export function readsTable(kind: WhackConditionKind): boolean {
+  return !isClassCondition(kind)
 }
 
 export const STEP_KIND_LABELS: Record<WhackFlowStepKind, string> = {
@@ -40,6 +70,9 @@ export const FLOW_STATUS_LABELS: Record<WhackFlowRunStatus, string> = {
 
 // What the backend accepts
 export const MAX_FLOWS = 50
+export const MAX_TRIGGERS = 100
+export const MAX_CONDITIONS = 8
+export const MAX_BALANCE = 1_000_000_000_000
 export const MAX_STEPS = 100
 export const MAX_NAME = 40
 export const MAX_NOTE = 60
@@ -63,11 +96,29 @@ export interface WhackPoint {
   y: number
 }
 
-export interface WhackFlowTrigger {
-  kind: WhackFlowTriggerKind
+/** 触发条件里的一个条件；某一种用不到的字段保持默认值。 */
+export interface WhackCondition {
+  kind: WhackConditionKind
+  /** seen、absent：哪些类别（absent 不选：任何动物） */
   classes: readonly string[]
   confidence: number
+  /** player_stake、stake、balance：怎么比 */
+  op: WhackComparison
+  /** player_stake、stake：游戏里的一档倍率；balance：金币 */
+  value: number
+}
+
+/** 什么时候自动执行一个动作：条件全部满足并持续 holdMs。 */
+export interface WhackTrigger {
+  id: string
+  /** 它执行的动作 */
+  flowId: string
+  /** 关掉：它不再启动动作 */
+  enabled: boolean
+  conditions: readonly WhackCondition[]
   holdMs: number
+  /** 动作执行完之后（手动执行的也算），这么久内它不再启动那个动作 */
+  cooldownMs: number
 }
 
 export interface WhackFlowStep {
@@ -86,19 +137,24 @@ export interface WhackFlowStep {
   note: string
 }
 
+/** 一个动作。 */
 export interface WhackFlow {
   id: string
   name: string
-  /** Off: never by its trigger, still by hand. */
-  enabled: boolean
-  trigger: WhackFlowTrigger
   steps: readonly WhackFlowStep[]
-  cooldownMs: number
   /** It switches rooms or the like: the animals on the board are settled as left when it starts. */
   leavesBoard: boolean
   /** The frame its points were picked on; null: not checked. */
   frameWidth: number | null
   frameHeight: number | null
+  /** 实时画面上它的快捷按钮摆在哪里（画面的比例）；null：不放 */
+  button: WhackPoint | null
+}
+
+/** 全部动作和触发条件（GET / PUT /api/whack/flows）；触发条件的顺序就是同时到期时的先后。 */
+export interface WhackFlowBook {
+  flows: readonly WhackFlow[]
+  triggers: readonly WhackTrigger[]
 }
 
 /** The flow ordered or running. */
@@ -106,6 +162,8 @@ export interface WhackFlowRun {
   flowId: string
   name: string
   trigger: 'auto' | 'manual'
+  /** auto：启动它的触发条件 */
+  triggerId: string | null
   /** waiting: for the tap under way */
   status: 'waiting' | 'running'
   leavesBoard: boolean
@@ -123,12 +181,23 @@ export interface WhackFlowLog {
   flowId: string
   name: string
   trigger: 'auto' | 'manual'
+  /** auto：启动它的触发条件 */
+  triggerId: string | null
   status: WhackFlowRunStatus
   error: string | null
   startedAt: string
   elapsedS: number
   stepsDone: number
   steps: number
+}
+
+/** 一个触发条件现在的情况（状态里的 triggers）。 */
+export interface WhackTriggerState {
+  id: string
+  /** 最新一帧上条件满不满足（不看持续多久、启用没有）；null：看不出来，或没有连接 */
+  holds: boolean | null
+  /** 冷却还剩几秒；0：不在冷却 */
+  restS: number
 }
 
 // --- reading ---
@@ -149,14 +218,39 @@ function asNames(value: unknown): string[] | null {
   return names
 }
 
-function toTrigger(value: unknown): WhackFlowTrigger | null {
-  const body = untrusted<WhackFlowTriggerWire>(value)
-  const kind = asOneOf(body?.kind, TRIGGER_KINDS)
+function toCondition(value: unknown): WhackCondition | null {
+  const body = untrusted<WhackFlowConditionWire>(value)
+  const kind = asOneOf(body?.kind, CONDITION_KINDS)
   const classes = asNames(body?.classes)
   const confidence = asFiniteNumber(body?.confidence)
+  const op = asOneOf(body?.op, COMPARISONS)
+  const amount = asCount(body?.value)
+  if (!kind || !classes || confidence === null || !op || amount === null) return null
+  return { kind, classes, confidence, op, value: amount }
+}
+
+export function toWhackTrigger(value: unknown): WhackTrigger | null {
+  const body = untrusted<WhackFlowTriggerWire>(value)
+  const id = asText(body?.id)
+  const flowId = asText(body?.flow_id)
   const holdMs = asCount(body?.hold_ms)
-  if (!kind || !classes || confidence === null || holdMs === null) return null
-  return { kind, classes, confidence, holdMs }
+  const cooldownMs = asCount(body?.cooldown_ms)
+  if (!body || !id || !flowId || holdMs === null || cooldownMs === null || !Array.isArray(body.conditions)) return null
+  const conditions: WhackCondition[] = []
+  for (const entry of body.conditions) {
+    const condition = toCondition(entry)
+    if (!condition) return null
+    conditions.push(condition)
+  }
+  return { id, flowId, conditions, holdMs, cooldownMs, enabled: body.enabled !== false }
+}
+
+export function toTriggerState(value: unknown): WhackTriggerState | null {
+  const body = untrusted<WhackTriggerStateWire>(value)
+  const id = asText(body?.id)
+  const restS = asFiniteNumber(body?.rest_s)
+  if (!body || !id || restS === null) return null
+  return { id, restS: Math.max(0, restS), holds: typeof body.holds === 'boolean' ? body.holds : null }
 }
 
 function toStep(value: unknown): WhackFlowStep | null {
@@ -183,9 +277,7 @@ export function toWhackFlow(value: unknown): WhackFlow | null {
   const body = untrusted<WhackFlowWire>(value)
   const id = asText(body?.id)
   const name = asText(body?.name)
-  const trigger = toTrigger(body?.trigger)
-  const cooldownMs = asCount(body?.cooldown_ms)
-  if (!body || !id || !name || !trigger || cooldownMs === null || !Array.isArray(body.steps)) return null
+  if (!body || !id || !name || !Array.isArray(body.steps)) return null
   const steps: WhackFlowStep[] = []
   for (const entry of body.steps) {
     const step = toStep(entry)
@@ -195,26 +287,35 @@ export function toWhackFlow(value: unknown): WhackFlow | null {
   const frameWidth = asCount(body.frame_width)
   const frameHeight = asCount(body.frame_height)
   const framed = frameWidth !== null && frameHeight !== null && frameWidth > 0 && frameHeight > 0
+  const place = untrusted<WhackPoint>(body.button)
+  const x = asFraction(place?.x)
+  const y = asFraction(place?.y)
   return {
-    id, name, trigger, steps, cooldownMs,
-    enabled: body.enabled !== false,
+    id, name, steps,
     leavesBoard: body.leaves_board !== false,
     frameWidth: framed ? frameWidth : null,
     frameHeight: framed ? frameHeight : null,
+    button: x !== null && y !== null ? { x, y } : null,
   }
 }
 
 /** GET and PUT /api/whack/flows */
-export function toWhackFlows(value: unknown): WhackFlow[] | null {
+export function toWhackFlows(value: unknown): WhackFlowBook | null {
   const body = untrusted<WhackFlowsResponseWire>(value)
-  if (!body || !Array.isArray(body.flows)) return null
+  if (!body || !Array.isArray(body.flows) || !Array.isArray(body.triggers)) return null
   const flows: WhackFlow[] = []
   for (const entry of body.flows) {
     const flow = toWhackFlow(entry)
     if (!flow) return null
     flows.push(flow)
   }
-  return flows
+  const triggers: WhackTrigger[] = []
+  for (const entry of body.triggers) {
+    const trigger = toWhackTrigger(entry)
+    if (!trigger) return null
+    triggers.push(trigger)
+  }
+  return { flows, triggers }
 }
 
 export function toFlowRun(value: unknown): WhackFlowRun | null {
@@ -232,6 +333,7 @@ export function toFlowRun(value: unknown): WhackFlowRun | null {
   }
   return {
     flowId, name, trigger, status, step, steps, stepKind, elapsedS,
+    triggerId: asText(body.trigger_id),
     leavesBoard: body.leaves_board === true,
     stepNote: asText(body.step_note),
     cancelling: body.cancelling === true,
@@ -252,7 +354,10 @@ export function toFlowLog(value: unknown): WhackFlowLog | null {
     || steps === null) {
     return null
   }
-  return { flowId, name, trigger, status, startedAt, elapsedS, stepsDone, steps, error: asText(body.error) }
+  return {
+    flowId, name, trigger, status, startedAt, elapsedS, stepsDone, steps, error: asText(body.error),
+    triggerId: asText(body.trigger_id),
+  }
 }
 
 // --- writing ---
@@ -268,21 +373,30 @@ function toFlowWire(flow: WhackFlow): WhackFlowWire {
   return {
     id: flow.id,
     name: flow.name.trim(),
-    enabled: flow.enabled,
-    trigger: {
-      kind: flow.trigger.kind, classes: [...flow.trigger.classes], confidence: flow.trigger.confidence,
-      hold_ms: flow.trigger.holdMs,
-    },
     steps: flow.steps.map(toStepWire),
-    cooldown_ms: flow.cooldownMs,
     leaves_board: flow.leavesBoard,
     frame_width: flow.frameWidth,
     frame_height: flow.frameHeight,
+    button: flow.button ? { x: flow.button.x, y: flow.button.y } : null,
   }
 }
 
-export function toFlowsBody(flows: readonly WhackFlow[]): WhackFlowsBodyWire {
-  return { flows: flows.map(toFlowWire) }
+function toTriggerWire(trigger: WhackTrigger): WhackFlowTriggerWire {
+  return {
+    id: trigger.id,
+    flow_id: trigger.flowId,
+    enabled: trigger.enabled,
+    conditions: trigger.conditions.map(condition => ({
+      kind: condition.kind, classes: [...condition.classes], confidence: condition.confidence, op: condition.op,
+      value: condition.value,
+    })),
+    hold_ms: trigger.holdMs,
+    cooldown_ms: trigger.cooldownMs,
+  }
+}
+
+export function toFlowsBody(book: WhackFlowBook): WhackFlowsBodyWire {
+  return { flows: book.flows.map(toFlowWire), triggers: book.triggers.map(toTriggerWire) }
 }
 
 /** One tap, swipe or back key, done on the device at once (recording). */
@@ -295,11 +409,19 @@ export function toOperateBody(step: WhackFlowStep): WhackOperateRequestWire {
 
 // --- building and checking ---
 
-export function newFlowId(): string {
+function randomId(prefix: string): string {
   const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto
     ? crypto.randomUUID().replace(/-/g, '')
     : Math.random().toString(36).slice(2) + Date.now().toString(36)
-  return `f${random.slice(0, 16)}`
+  return `${prefix}${random.slice(0, 16)}`
+}
+
+export function newFlowId(): string {
+  return randomId('f')
+}
+
+export function newTriggerId(): string {
+  return randomId('t')
 }
 
 export function blankStep(kind: WhackFlowStepKind, at: WhackPoint = { x: 0.5, y: 0.5 }): WhackFlowStep {
@@ -315,10 +437,76 @@ export function changeStepKind(step: WhackFlowStep, kind: WhackFlowStepKind): Wh
 
 export function blankFlow(): WhackFlow {
   return {
-    id: newFlowId(), name: '新流程', enabled: true,
-    trigger: { kind: 'seen', classes: [], confidence: 0.5, holdMs: 500 },
-    steps: [], cooldownMs: 10_000, leavesBoard: true, frameWidth: null, frameHeight: null,
+    id: newFlowId(), name: '新动作', steps: [], leavesBoard: true, frameWidth: null, frameHeight: null, button: null,
   }
+}
+
+/** 新加的余额条件先写这个数：0 的话「至少 0」总是成立，忘了改就会一直触发。 */
+const BALANCE_START = 1_000_000
+
+export function blankCondition(kind: WhackConditionKind): WhackCondition {
+  const value = kind === 'balance' ? BALANCE_START : isNumberCondition(kind) ? WHACK_STAKES[0] : 0
+  return { kind, classes: [], confidence: 0.5, op: 'gte', value }
+}
+
+/** 换成另一种条件：两种都用的字段（类别和置信度，或怎么比）留着，其余重新开始。 */
+export function changeConditionKind(condition: WhackCondition, kind: WhackConditionKind): WhackCondition {
+  if (condition.kind === kind) return condition
+  const next = blankCondition(kind)
+  if (isClassCondition(kind) && isClassCondition(condition.kind)) {
+    return { ...next, classes: condition.classes, confidence: condition.confidence }
+  }
+  if (isNumberCondition(kind) && isNumberCondition(condition.kind)) {
+    // 倍率换成倍率：档位也留着；和余额之间换：数不是一回事
+    const same = kind !== 'balance' && condition.kind !== 'balance'
+    return { ...next, op: condition.op, value: same ? condition.value : next.value }
+  }
+  return next
+}
+
+/** 一个新的触发条件，绑定这个动作。 */
+export function blankTrigger(flowId: string): WhackTrigger {
+  return { id: newTriggerId(), flowId, enabled: true, conditions: [blankCondition('seen')], holdMs: 500, cooldownMs: 10_000 }
+}
+
+/** 绑定这个动作的触发条件。 */
+export function triggersOf(triggers: readonly WhackTrigger[], flowId: string): WhackTrigger[] {
+  return triggers.filter(trigger => trigger.flowId === flowId)
+}
+
+/** 去掉一个动作，连同绑定它的触发条件（没有动作的触发条件存不了）。 */
+export function withoutFlow(book: WhackFlowBook, flowId: string): WhackFlowBook {
+  return {
+    flows: book.flows.filter(flow => flow.id !== flowId),
+    triggers: book.triggers.filter(trigger => trigger.flowId !== flowId),
+  }
+}
+
+function clampFraction(value: number, low: number, high: number): number {
+  return Math.round(Math.min(high, Math.max(low, value)) * 10_000) / 10_000
+}
+
+/** 两个快捷按钮的位置离得这么近（画面的比例）就算叠在一起了。 */
+const BUTTON_CLOSE = 0.04
+/** 快捷按钮离它要点的地方这么远（画面高的比例）：挨着，但不盖住。 */
+const BUTTON_AWAY = 0.1
+
+/**
+ * 一个动作的快捷按钮刚放到画面上时的位置：挨着它第一下点的地方（在下面；太靠下就在上面），没有点击的动作放在
+ * 画面下方中间；和已有的按钮（taken）叠在一起时往上挪。
+ */
+export function buttonHome(flow: Pick<WhackFlow, 'steps'>, taken: readonly WhackPoint[] = []): WhackPoint {
+  const first = flow.steps.find(step => step.kind === 'tap' || step.kind === 'swipe')
+  const place = first
+    ? { x: clampFraction(first.x, 0.06, 0.94), y: clampFraction(first.y + (first.y < 0.82 ? BUTTON_AWAY : -BUTTON_AWAY), 0.05, 0.95) }
+    : { x: 0.5, y: 0.9 }
+  const crowded = (point: WhackPoint) => taken.some(other =>
+    Math.abs(other.x - point.x) < BUTTON_CLOSE * 2 && Math.abs(other.y - point.y) < BUTTON_CLOSE)
+  for (let tries = 0; tries < 12 && crowded(place); tries += 1) {
+    const up = place.y - BUTTON_CLOSE * 2
+    place.y = clampFraction(up < 0.05 ? 0.95 : up, 0.05, 0.95)  // 到顶了：从底下接着找
+  }
+  return place
 }
 
 /** Seconds as people type them: 1.5 for 1500 ms. */
@@ -344,11 +532,31 @@ function namesText(names: readonly string[]): string {
   return names.map(name => `「${name}」`).join('')
 }
 
-export function triggerSummary(trigger: WhackFlowTrigger): string {
-  const hold = `持续 ${secondsText(trigger.holdMs)} 秒`
-  if (trigger.kind === 'manual') return '只手动执行'
-  if (trigger.kind === 'seen') return `看到${namesText(trigger.classes) || '（未选类别）'}之一${hold}`
-  return trigger.classes.length > 0 ? `${namesText(trigger.classes)}都看不到${hold}` : `看不到任何动物${hold}`
+export function conditionSummary(condition: WhackCondition): string {
+  const names = namesText(condition.classes)
+  const several = condition.classes.length > 1
+  switch (condition.kind) {
+    case 'seen':
+      return `看到${names || '（未选类别）'}${several ? '之一' : ''}`
+    case 'absent':
+      return condition.classes.length === 0 ? '看不到任何动物' : several ? `${names}都看不到` : `看不到${names}`
+    case 'players':
+      return '桌上有别的玩家'
+    case 'alone':
+      return '桌上只有自己'
+    case 'player_stake':
+      return `有别的玩家的倍率${COMPARISON_LABELS[condition.op]} ${stakeText(condition.value)}`
+    case 'stake':
+      return `自己的倍率${COMPARISON_LABELS[condition.op]} ${stakeText(condition.value)}`
+    case 'balance':
+      return `余额${COMPARISON_LABELS[condition.op]} ${stakeText(condition.value)}`
+  }
+}
+
+/** 什么时候执行，一句话：条件用「且」连起来，加上要持续多久。 */
+export function triggerSummary(trigger: Pick<WhackTrigger, 'conditions' | 'holdMs'>): string {
+  const conditions = trigger.conditions.map(conditionSummary).join(' 且 ') || '（没有条件）'
+  return trigger.holdMs > 0 ? `${conditions}，持续 ${secondsText(trigger.holdMs)} 秒` : conditions
 }
 
 export function stepSummary(step: WhackFlowStep): string {
@@ -364,16 +572,15 @@ export function stepSummary(step: WhackFlowStep): string {
       return `等待 ${seconds} 秒`
     case 'wait_for':
       return `等${namesText(step.classes) || '（未选类别）'}${step.gone ? '都消失' : '之一出现'}，最多 ${seconds} 秒`
-        + (step.onTimeout === 'stop' ? '，等不到就停止流程' : '')
+        + (step.onTimeout === 'stop' ? '，等不到就停止动作' : '')
   }
 }
 
 /** What keeps the flow from being saved, as the backend would say it; null: nothing. */
 export function flowProblem(flow: WhackFlow): string | null {
   const name = flow.name.trim()
-  if (!name) return '流程要有名字'
+  if (!name) return '动作要有名字'
   if (name.length > MAX_NAME) return `名字最多 ${MAX_NAME} 个字`
-  if (flow.trigger.kind === 'seen' && flow.trigger.classes.length === 0) return '「看到类别时」要选至少一个类别'
   if (flow.steps.length === 0) return '至少要有一步'
   if (flow.steps.length > MAX_STEPS) return `最多 ${MAX_STEPS} 步`
   for (const [index, step] of flow.steps.entries()) {
@@ -385,6 +592,39 @@ export function flowProblem(flow: WhackFlow): string | null {
     if (step.note.trim().length > MAX_NOTE) return `第 ${index + 1} 步的备注最多 ${MAX_NOTE} 个字`
   }
   return null
+}
+
+/** 这个触发条件为什么存不了（和后端的说法一致）；null：可以存。flows：有哪些动作可以绑定。 */
+export function triggerProblem(trigger: WhackTrigger, flows: readonly Pick<WhackFlow, 'id'>[]): string | null {
+  if (!flows.some(flow => flow.id === trigger.flowId)) return '要选一个动作'
+  if (trigger.conditions.length === 0) return '至少要有一个条件'
+  if (trigger.conditions.length > MAX_CONDITIONS) return `最多 ${MAX_CONDITIONS} 个条件`
+  for (const [index, condition] of trigger.conditions.entries()) {
+    const which = trigger.conditions.length > 1 ? `第 ${index + 1} 个条件` : '条件'
+    if (condition.kind === 'seen' && condition.classes.length === 0) return `${which}：「看到类别」要选至少一个类别`
+    if (condition.kind === 'balance') {
+      if (!Number.isInteger(condition.value) || condition.value < 0 || condition.value > MAX_BALANCE) {
+        return `${which}的余额要是 0 以上的整数`
+      }
+    } else if (isNumberCondition(condition.kind) && !WHACK_STAKES.includes(condition.value)) {
+      return `${which}要选一档倍率`
+    }
+  }
+  return null
+}
+
+export type TriggerTone = 'holds' | 'not' | 'unsure' | 'rest'
+
+/**
+ * 一个触发条件现在怎么样，给列表里那一行看；null：没什么可说的（没有连接）。条件成不成立是最新一帧上的，
+ * 不看它启用没有：还没打开的也能先看看对不对。
+ */
+export function triggerStateText(state: WhackTriggerState | null | undefined, connected: boolean): { tone: TriggerTone; text: string } | null {
+  if (!connected || !state) return null
+  const rest = state.restS > 0 ? `，冷却还剩 ${Math.ceil(state.restS)} 秒` : ''
+  if (state.holds === null) return { tone: 'unsure', text: `现在看不出来${rest}` }
+  if (!state.holds) return { tone: 'not', text: `现在不满足${rest}` }
+  return { tone: state.restS > 0 ? 'rest' : 'holds', text: `现在满足${rest}` }
 }
 
 export function flowHasPoints(flow: Pick<WhackFlow, 'steps'>): boolean {
@@ -410,9 +650,9 @@ export function recordedSteps(steps: readonly WhackFlowStep[], step: WhackFlowSt
 }
 
 export function flowRunText(run: WhackFlowRun): string {
-  if (run.cancelling) return `正在停止流程「${run.name}」…`
-  if (run.status === 'waiting') return `流程「${run.name}」等正在进行的那次点击做完就开始`
+  if (run.cancelling) return `正在停止动作「${run.name}」…`
+  if (run.status === 'waiting') return `动作「${run.name}」等正在进行的那次点击做完就开始`
   const note = run.stepNote ? `（${run.stepNote}）` : ''
-  return `正在执行流程「${run.name}」：第 ${run.step + 1}/${run.steps} 步 ${STEP_KIND_LABELS[run.stepKind]}${note}，`
+  return `正在执行动作「${run.name}」：第 ${run.step + 1}/${run.steps} 步 ${STEP_KIND_LABELS[run.stepKind]}${note}，`
     + `已用 ${run.elapsedS.toFixed(1)} 秒`
 }

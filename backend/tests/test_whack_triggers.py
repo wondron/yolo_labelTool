@@ -1,0 +1,130 @@
+"""读桌面的触发条件端到端：桌上有没有别的玩家、他们的倍率、自己的倍率和余额。真实引擎在内存中
+玩一个带有游戏自身控件的游戏（tests.whack_support.Table），条件满足时执行绑定的动作，通过页面
+使用的同一套 HTTP。"""
+
+from __future__ import annotations
+
+import time
+
+from tests.test_whack_api import DOOR
+from tests.test_whack_stake import LONG, StakeCase
+from tests.whack_support import BEAR, FRAME, MOUSE, TABLE_HUD, Spawn
+
+ROOM = {  # 动作：点一下门，去另一个房间
+    "id": "room", "name": "换房间", "leaves_board": True, "frame_width": FRAME[0], "frame_height": FRAME[1],
+    "steps": [{"kind": "tap", "x": 0.95, "y": 0.05}, {"kind": "wait", "ms": 300}],
+}
+UP = {  # 动作：点一下倍率右边的箭头，升一档
+    "id": "up", "name": "升一档", "leaves_board": False, "frame_width": FRAME[0], "frame_height": FRAME[1],
+    "steps": [{"kind": "tap", "x": TABLE_HUD.up[0], "y": TABLE_HUD.up[1]}, {"kind": "wait", "ms": 200}],
+}
+
+
+def when(name: str, flow: str, *conditions: dict, hold_ms: int = 200, cooldown_ms: int = 60000) -> dict:
+    return {"id": name, "flow_id": flow, "conditions": list(conditions), "hold_ms": hold_ms, "cooldown_ms": cooldown_ms}
+
+
+class TableTriggerCase(StakeCase):
+    def done(self, runs: int = 1, timeout: float = 15.0) -> dict:
+        """执行过这么多次动作，现在没有在执行的。"""
+        return self.wait_for(lambda status: len(status["flow_runs"]) >= runs and status["flow"] is None,
+                             timeout=timeout)
+
+    def state(self, name: str) -> dict:
+        return next(state for state in self.status()["triggers"] if state["id"] == name)
+
+    def test_somebody_sitting_down_sends_us_to_another_room(self) -> None:
+        game = self.game([Spawn(0.3, 0, MOUSE, 999, lifetime=LONG)])
+        game.door, game.next_room = DOOR, [Spawn(0.0, 3, MOUSE, 999, lifetime=LONG)]
+        self.fast()  # 自动倍率关着：桌上有谁照样读
+        self.put_flows([ROOM], [when("crowd", "room", {"kind": "players"}, hold_ms=300)])
+        self.connect(game)
+        self.begin()
+        self.wait_for(lambda status: status["stake"]["others"] == 0)  # 座位要过一会儿才说明没人
+        time.sleep(0.5)
+        self.assertEqual((game.rooms, self.status()["flow_runs"], self.state("crowd")["holds"]), (0, [], False))
+        game.table.seats[1] = 1000
+        [run] = self.done()["flow_runs"]
+        self.assertEqual((run["flow_id"], run["trigger"], run["trigger_id"], run["status"]),
+                         ("room", "auto", "crowd", "done"))
+        self.assertEqual(game.rooms, 1)
+        # 那个人还坐着（条件还成立），但触发条件在休息：只做一次
+        self.wait_for(lambda status: status["triggers"][0]["holds"] is True)
+        time.sleep(0.8)
+        status = self.status()
+        self.assertEqual((game.rooms, len(status["flow_runs"])), (1, 1))
+        self.assertGreater(status["triggers"][0]["rest_s"], 50.0)
+
+    def test_a_reward_over_the_controls_neither_counts_nor_breaks(self) -> None:
+        """大怪的奖励让游戏的控件变暗，那时看不出桌上有谁：计时接着走，但动作等奖励过去、
+        控件又看得见、那个人还在的时候才开始。"""
+        hold = 3.0
+        game = self.game([Spawn(0.3, -3, BEAR, 2, lifetime=LONG)], seats=[1000, None])
+        game.door, game.next_room, game.reward_length = DOOR, [], 3.5
+        self.fast()
+        self.put_flows([ROOM], [when("crowd", "room", {"kind": "players"}, hold_ms=int(hold * 1000))])
+        self.connect(game)
+        self.begin()
+        began = time.perf_counter() - game._t0
+        self.done()
+        shown_from = game.tapped_at[1] + game.hit_length + game.reward_delay  # 第二下打倒了白熊
+        shown_until = shown_from + game.reward_length
+        # 条件持续够久的那一刻，奖励正挡着控件
+        self.assertLess(shown_from, began + hold - 0.2)
+        self.assertGreater(shown_until, began + hold + 0.5)
+        self.assertEqual((game.rooms, len(game.taps)), (1, 3))
+        self.assertGreaterEqual(game.tapped_at[2], shown_until - 0.05)  # 不在奖励挡着的时候
+        self.assertLess(game.tapped_at[2], shown_until + 1.0)  # 也不用从头再等 3 秒
+
+    def test_the_stake_of_another_player(self) -> None:
+        game = self.game([Spawn(0.3, 0, MOUSE, 999, lifetime=LONG)], seats=[1000, None])
+        game.door, game.next_room = DOOR, []
+        self.fast()
+        self.put_flows([ROOM], [when("whale", "room", {"kind": "player_stake", "op": "gte", "value": 50_000})])
+        self.connect(game)
+        self.begin()
+        self.wait_for(lambda status: status["stake"]["seats"] == [1000, None] and status["stake"]["others"] == 1)
+        time.sleep(0.6)
+        self.assertEqual((game.rooms, self.state("whale")["holds"]), (0, False))  # 有人，但倍率不够高
+        game.table.seats[1] = 50_000
+        [run] = self.done()["flow_runs"]
+        self.assertEqual((run["trigger_id"], run["status"], game.rooms), ("whale", "done", 1))
+
+    def test_our_stake_raised_once_when_the_balance_allows(self) -> None:
+        """「余额够、倍率还在最低档、桌上只有自己 → 点一下升档的箭头」：升完条件就不成立了，
+        冷却是 0 也只升一次。"""
+        game = self.game([Spawn(0.3, 0, MOUSE, 999, lifetime=LONG)])  # 余额 843,000
+        conditions = [{"kind": "stake", "op": "lte", "value": 100}, {"kind": "alone"}]
+        self.fast()
+        self.put_flows([UP], [when("rich", "up", {"kind": "balance", "op": "gte", "value": 900_000}, *conditions,
+                                   cooldown_ms=0)])
+        self.connect(game)
+        self.begin()
+        self.wait_for(lambda status: status["stake"]["others"] == 0 and status["stake"]["balance"] == 843_000)
+        time.sleep(0.6)
+        self.assertEqual((game.table.taps, self.status()["flow_runs"], self.state("rich")["holds"]), ([], [], False))
+        # 点击中改条件：马上生效
+        self.put_flows([UP], [when("rich", "up", {"kind": "balance", "op": "gte", "value": 800_000}, *conditions,
+                                   cooldown_ms=0)])
+        [run] = self.done()["flow_runs"]
+        self.assertEqual((run["flow_id"], run["trigger_id"], run["status"]), ("up", "rich", "done"))
+        self.wait_for(lambda status: status["stake"]["current"] == 1000 and status["stake"]["sure"])
+        time.sleep(1.0)
+        status = self.status()
+        self.assertEqual((game.table.taps, game.table.stake, len(status["flow_runs"])), (["up"], 1000, 1))
+        self.assertEqual((status["triggers"][0]["holds"], status["triggers"][0]["rest_s"]), (False, 0.0))
+
+    def test_somebody_sitting_down_while_the_stake_is_up(self) -> None:
+        """自动倍率 升着倍率打大怪时来了人，触发条件把我们带去另一个房间：那里的小怪只按最低档点。"""
+        game = self.game([Spawn(2.6, -3, BEAR, 999, lifetime=LONG)])
+        game.door, game.next_room = DOOR, [Spawn(0.0, 0, MOUSE, 999, lifetime=LONG)]
+        self.auto()
+        self.put_flows([ROOM], [when("crowd", "room", {"kind": "players"})])
+        self.connect(game)
+        self.begin()
+        self.wait_for(lambda status: (BEAR, 1000) in game.costs, timeout=15)
+        game.table.seats[0] = 50_000
+        self.done()
+        self.wait_for(lambda status: (MOUSE, 100) in game.costs, timeout=15)
+        self.assertEqual({stake for class_id, stake in game.costs if class_id == MOUSE}, {100})
+        self.assertEqual((game.rooms, game.table.stake), (1, 100))

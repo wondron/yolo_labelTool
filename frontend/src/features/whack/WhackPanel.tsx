@@ -6,18 +6,19 @@ import {
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { useWorkbench } from '../workbench'
+import { BannerLine, useBanner } from './banner'
 import { ControlBar } from './ControlBar'
 import { DeviceSection } from './DeviceSection'
-import { FlowRunStrip, FlowsSection } from './FlowsSection'
+import { useFlowBook } from './flowBook'
+import { FlowRunStrip } from './FlowRuns'
 import { LiveSection } from './LiveSection'
 import { SettingsSection } from './SettingsSection'
 import { SlotsSection, type Forecasts } from './SlotsSection'
+import { TriggersSection } from './TriggersSection'
 import './whack.css'
 
 /** While tapping, what each type takes is read again this often: the records grow. */
 const FORECAST_REFRESH_MS = 60_000
-/** A success that offers nothing to do goes away by itself after this long. */
-const BANNER_MS = 6000
 
 export type WhackCommand = 'connect' | 'disconnect' | 'start' | 'stop'
 
@@ -34,14 +35,19 @@ export type ShowBanner = (banner: Banner | null) => void
  * The whack-a-mole loop on a device. The main column: what it is doing with start / stop / emergency stop (kept
  * in view while the page scrolls), the picture, every hole, the automatic flows. Beside it, kept in view as
  * well: the device and the parameters.
+ * 画面上和画面下面有动作的快捷按钮（点一下就执行）；动作和触发条件本身在「打地鼠动作」页设置。
  */
-export function WhackPanel({ onStats, onAnnotate }: {
+export function WhackPanel({ onStats, onAnnotate, onActions }: {
   onStats: () => void
   /** Opens a video in the annotation workbench. */
   onAnnotate: (videoKey: string) => void
+  /** 去「打地鼠动作」页 */
+  onActions: () => void
 }) {
   const { whack, workspace, refreshWhack, refreshVideos, setWhack } = useWorkbench()
-  const [banner, setBanner] = useState<Banner | null>(null)
+  const [banner, setBanner] = useBanner()
+  // 动作和触发条件：画面上的快捷按钮和下面的自动执行都用
+  const actions = useFlowBook(setBanner)
   const [busy, setBusy] = useState<WhackCommand | null>(null)
   const [estopping, setEstopping] = useState(false)
   const [keeping, setKeeping] = useState(false)
@@ -59,13 +65,6 @@ export function WhackPanel({ onStats, onAnnotate }: {
   useEffect(() => { if (lowconfVideo) void refreshVideos() }, [lowconfVideo, refreshVideos])
   const lowconfError = whack ? lowconfOfSession(whack)?.error ?? null : null
 
-  // It sits over the page while it scrolls: what only reports that something worked does not stay there
-  useEffect(() => {
-    if (!banner || banner.kind !== 'success' || banner.action) return
-    const timer = window.setTimeout(() => setBanner(null), BANNER_MS)
-    return () => window.clearTimeout(timer)
-  }, [banner])
-
   const command = useCallback(async (name: WhackCommand, call: () => Promise<WhackStatus>) => {
     setBusy(name)
     setBanner(null)
@@ -77,7 +76,7 @@ export function WhackPanel({ onStats, onAnnotate }: {
     } finally {
       setBusy(null)
     }
-  }, [refreshWhack, setWhack])
+  }, [refreshWhack, setBanner, setWhack])
 
   // Never waits for another command: it is the way out of all of them
   const estop = useCallback(async () => {
@@ -90,7 +89,7 @@ export function WhackPanel({ onStats, onAnnotate }: {
     } finally {
       setEstopping(false)
     }
-  }, [refreshWhack, setWhack])
+  }, [refreshWhack, setBanner, setWhack])
 
   // 保留数据: also while tapping, and after disconnecting (what was on the screen before)
   const keep = useCallback(async () => {
@@ -110,7 +109,7 @@ export function WhackPanel({ onStats, onAnnotate }: {
       setKeeping(false)
       void refreshWhack() // what is left in memory
     }
-  }, [onAnnotate, refreshVideos, refreshWhack])
+  }, [onAnnotate, refreshVideos, refreshWhack, setBanner])
 
   const tapping = isWhackTapping(whack)
 
@@ -163,24 +162,16 @@ export function WhackPanel({ onStats, onAnnotate }: {
               onKeep={() => void keep()}
             />
             {whack?.flow && <FlowRunStrip run={whack.flow} onStatus={setWhack} onBanner={setBanner} />}
-            {banner && (
-              <MessageBanner kind={banner.kind} onClose={() => setBanner(null)}>
-                {banner.text}
-                {banner.action && (
-                  <button type="button" className="mg-text-button wk-banner-action" onClick={banner.action.run}>
-                    {banner.action.label}
-                  </button>
-                )}
-              </MessageBanner>
-            )}
+            {banner && <BannerLine banner={banner} onClose={() => setBanner(null)} />}
             {whack?.state === 'error' && whack.error && <MessageBanner kind="error">{whack.error}</MessageBanner>}
             {whack?.notice && whack.state !== 'error' && <MessageBanner kind="success">{whack.notice}</MessageBanner>}
             {whack?.storeError && <MessageBanner kind="error">点击记录写入失败：{whack.storeError}</MessageBanner>}
             {lowconfError && <MessageBanner kind="error">低置信度截图没存成：{lowconfError}</MessageBanner>}
           </div>
-          <LiveSection whack={whack} stream={stream} onEditing={setEditingHoles} onStatus={setWhack} onBanner={setBanner} />
+          <LiveSection whack={whack} stream={stream} flows={actions.book?.flows ?? null} onEditing={setEditingHoles}
+            onActions={onActions} onStatus={setWhack} onBanner={setBanner} />
           <SlotsSection whack={whack} forecasts={forecasts} onStats={onStats} />
-          <FlowsSection whack={whack} stream={stream} onStatus={setWhack} onBanner={setBanner} />
+          <TriggersSection whack={whack} {...actions} onActions={onActions} />
         </div>
         <aside className="wk-side" aria-label="设备和参数">
           <DeviceSection

@@ -10,13 +10,14 @@ import json
 import logging
 import math
 import os
+import shutil
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Literal
 
 from app.core.enums import ClassRole
-from app.services.whack.flows import Flow, flows_from_json, flows_to_json
+from app.services.whack.flows import Flow, Trigger, flows_from_json, flows_to_json, is_legacy
 from app.services.whack.hud import DEFAULT_HUD, STAKES, Hud, hud_from_json
 
 logger = logging.getLogger("whack")
@@ -368,8 +369,8 @@ DEFAULT_HOLES = Holes(frame_width=1280, frame_height=592, radius=0.09, points=DE
 
 
 class ConfigFiles:
-    """数据目录中的 config.json、holes.json 和 flows.json；整体写入，然后重命名（绝不会
-    写一半）。hud.json，如果有人放了一个在那里，说明在另一种形状的屏幕上游戏的控件在哪里
+    """数据目录中的 config.json、holes.json 和 flows.json（动作和触发条件）；整体写入，然后重命名
+    （绝不会写一半）。hud.json，如果有人放了一个在那里，说明在另一种形状的屏幕上游戏的控件在哪里
     （见 app.services.whack.hud）；它只被读取。"""
 
     def __init__(self, directory: Path) -> None:
@@ -409,8 +410,14 @@ class ConfigFiles:
         data = self._read("hud.json")
         return DEFAULT_HUD if data is None else (hud_from_json(data) or DEFAULT_HUD)
 
-    def load_flows(self) -> list[Flow]:
+    def load_flows(self) -> tuple[list[Flow], list[Trigger]]:
+        """动作和绑定它们的触发条件。"""
         return flows_from_json(self._read("flows.json"))
 
-    def save_flows(self, flows: Sequence[Flow]) -> None:
-        self._write("flows.json", flows_to_json(flows))
+    def save_flows(self, flows: Sequence[Flow], triggers: Sequence[Trigger]) -> None:
+        """第一版的 flows.json（触发条件写在流程里）第一次被盖掉之前，原样另存为
+        flows.v1.json：旧版本的程序读不了新的格式。"""
+        backup = self.directory / "flows.v1.json"
+        if not backup.exists() and is_legacy(self._read("flows.json")):
+            shutil.copyfile(self.directory / "flows.json", backup)
+        self._write("flows.json", flows_to_json(flows, triggers))

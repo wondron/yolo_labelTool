@@ -364,7 +364,7 @@ def whack_flow_not_found(detail: str) -> AppError:
 
 
 def whack_flow_misfit(detail: str) -> AppError:
-    """流程是在另一种宽高比的帧上设置的：它的点会落在别处。"""
+    """动作是在另一种宽高比的帧上设置的：它的点会落在别处。"""
     return AppError("WHACK_FLOW_MISFIT", detail)
 
 

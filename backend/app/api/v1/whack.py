@@ -1,7 +1,7 @@
 """打地鼠：/api/whack。循环在后端运行；页面只显示它并操控它。
 
-REST 用于命令、配置、洞校准、自动操作流程（以及手动操作设备来
-录制它们）、记录、数据管理（把记录从数据库移入回收站，以及移回）和保留数据（把
+REST 用于命令、配置、洞校准、动作和触发条件（以及手动操作设备来
+录制动作）、记录、数据管理（把记录从数据库移入回收站，以及移回）和保留数据（把
 屏幕最近几秒写入保存位置，以便标注）；一个 WebSocket 每秒推送几次
 状态；一个 MJPEG 流，传输画上了洞和检测结果的帧。
 """
@@ -44,6 +44,7 @@ from app.schemas.whack import (
     WhackEventResponse,
     WhackEventsResponse,
     WhackFlowItem,
+    WhackFlowTriggerItem,
     WhackFlowsBody,
     WhackFlowsResponse,
     WhackHolesItem,
@@ -69,7 +70,15 @@ from app.services.whack.config import (
     with_default_lifetimes,
     with_default_roles,
 )
-from app.services.whack.flows import FlowError, check_flows, flow_from_json, flow_to_json, step_from_json
+from app.services.whack.flows import (
+    FlowError,
+    check_flows,
+    flow_from_json,
+    flow_to_json,
+    step_from_json,
+    trigger_from_json,
+    trigger_to_json,
+)
 
 logger = logging.getLogger("whack.api")
 router = APIRouter(tags=["whack"])
@@ -261,42 +270,49 @@ def post_holes_auto(state: StateDep, body: WhackCalibrateRequest) -> WhackStatus
     return _status(state)
 
 
-# -- 流程 ----------------------------------------------------------------------------------------
+# -- 动作和触发条件（接口里动作叫 flow）----------------------------------------------------------
 
 
 def _flows_response(state: ApplicationState) -> WhackFlowsResponse:
-    return WhackFlowsResponse(flows=[WhackFlowItem.model_validate(flow_to_json(flow)) for flow in state.whack.flows])
+    engine = state.whack
+    return WhackFlowsResponse(
+        flows=[WhackFlowItem.model_validate(flow_to_json(flow)) for flow in engine.flows],
+        triggers=[WhackFlowTriggerItem.model_validate(trigger_to_json(trigger)) for trigger in engine.triggers])
 
 
-@router.get("/api/whack/flows", response_model=WhackFlowsResponse, summary="Read the automatic flows")
+@router.get("/api/whack/flows", response_model=WhackFlowsResponse, summary="Read the actions and their triggers")
 def get_flows(state: StateDep) -> WhackFlowsResponse:
     return _flows_response(state)
 
 
-@router.put("/api/whack/flows", response_model=WhackFlowsResponse, summary="Replace the automatic flows",
-            description="整个替换，顺序就是优先级：几个流程同时该触发时先执行前面的。立即生效（点击中也可以改），"
-                        "存到数据目录的 flows.json；正在执行的流程按改之前的做完。",
+@router.put("/api/whack/flows", response_model=WhackFlowsResponse, summary="Replace the actions and their triggers",
+            description="动作（flows）和触发条件（triggers）整份替换。每个触发条件绑定一个动作（flow_id），它的条件全部"
+                        "满足并持续 hold_ms 时执行那个动作；触发条件的顺序就是优先级：几个同时到期时先执行前面的。"
+                        "立即生效（点击中也可以改），存到数据目录的 flows.json；正在执行的动作按改之前的做完。",
             responses=error_statuses(422, 507))
 def put_flows(state: StateDep, body: WhackFlowsBody) -> WhackFlowsResponse:
     try:
         flows = [flow_from_json(item.model_dump(exclude_none=True)) for item in body.flows]
-        check_flows(flows)
+        triggers = [trigger_from_json(item.model_dump(), f"第 {number} 个触发条件")
+                    for number, item in enumerate(body.triggers, 1)]
+        check_flows(flows, triggers)
     except FlowError as exc:
         raise errors.validation_error(str(exc)) from exc
-    state.whack.set_flows(flows)
+    state.whack.set_flows(flows, triggers)
     return _flows_response(state)
 
 
-@router.post("/api/whack/flows/cancel", response_model=WhackStatusResponse, summary="Stop the flow that runs",
-             description="正在执行的流程停下（按住的手指立即抬起），没有在执行的流程时什么也不做。")
+@router.post("/api/whack/flows/cancel", response_model=WhackStatusResponse, summary="Stop the action that runs",
+             description="正在执行的动作停下（按住的手指立即抬起），没有在执行的动作时什么也不做。")
 def post_cancel_flow(state: StateDep) -> WhackStatusResponse:
     state.whack.cancel_flow()
     return _status(state)
 
 
-@router.post("/api/whack/flows/{flow_id}/run", response_model=WhackStatusResponse, summary="Run a flow now",
-             description="手动执行一次，不看触发条件，也不管启用没有。正在进行的那次点击做完后开始，执行期间不点地鼠；"
-                         "进度在状态的 flow 里，结果在 flow_runs 里。选点时的画面比例和现在不同时返回 WHACK_FLOW_MISFIT。",
+@router.post("/api/whack/flows/{flow_id}/run", response_model=WhackStatusResponse, summary="Run an action now",
+             description="手动执行一次动作，不看触发条件，点击进行中也可以（页面上的快捷按钮就是它）。正在进行的那次点击"
+                         "做完后开始，执行期间不点地鼠；进度在状态的 flow 里，结果在 flow_runs 里。选点时的画面比例和现在"
+                         "不同时返回 WHACK_FLOW_MISFIT。",
              responses=error_statuses(404, 409))
 def post_run_flow(state: StateDep, flow_id: str) -> WhackStatusResponse:
     state.whack.run_flow(flow_id)
@@ -304,8 +320,8 @@ def post_run_flow(state: StateDep, flow_id: str) -> WhackStatusResponse:
 
 
 @router.post("/api/whack/operate", response_model=WhackStatusResponse, summary="Tap, swipe or press back by hand",
-             description="立即在设备上点一下、滑一下或按返回键（坐标是画面的比例），做完才返回。给页面录制流程用："
-                         "点击进行中或流程执行中不能用。", responses=error_statuses(409, 422))
+             description="立即在设备上点一下、滑一下或按返回键（坐标是画面的比例），做完才返回。给页面录制动作用："
+                         "点击进行中或动作执行中不能用。", responses=error_statuses(409, 422))
 def post_operate(state: StateDep, body: WhackOperateRequest) -> WhackStatusResponse:
     try:
         step = step_from_json(body.model_dump(exclude_none=True), "操作")
@@ -319,7 +335,7 @@ def post_operate(state: StateDep, body: WhackOperateRequest) -> WhackStatusRespo
              summary="Set the game's stake by hand",
              description="把游戏里的倍率调到 stake：点游戏自己的控件（箭头一次一档，或面板直接选），每点一下都按画面上"
                          "读到的倍率核对。马上返回；进度在状态的 stake.changing 里，结果是 stake.log 的第一条。用来确认控件"
-                         "的位置对、点得动。点击进行中、流程执行中或另一次切换还没结束时返回 WHACK_BUSY；画面比例和控件"
+                         "的位置对、点得动。点击进行中、动作执行中或另一次切换还没结束时返回 WHACK_BUSY；画面比例和控件"
                          "布局对不上（读不了倍率）时返回 WHACK_STAKE_UNREADABLE。",
              responses=error_statuses(409, 422))
 def post_stake(state: StateDep, body: WhackStakeRequest) -> WhackStatusResponse:

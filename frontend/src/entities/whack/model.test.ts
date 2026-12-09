@@ -56,6 +56,7 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
       video_name: '打地鼠低置信度 第3次 2026-12-06 10:00:02', dropped: 1, error: null },
     flow: null,
     flow_runs: [],
+    triggers: [{ id: 'dragon', holds: null, rest_s: 4.5 }],
     stake: STAKE,
     store_error: null,
     ...patch,
@@ -99,6 +100,10 @@ describe('whack status', () => {
       layoutWidth: 1280, layoutHeight: 800, changes: 3,
     })
     expect(mapped.stake?.log[0]).toMatchObject({ target: 1000, origin: 'auto', fellBack: false, before: 100, after: 1000 })
+    expect(mapped.triggers).toEqual([{ id: 'dragon', holds: null, restS: 4.5 }])
+    // 旧后端不报触发条件的情况：当作没有
+    const { triggers: _, ...old } = status()
+    expect(toWhackStatus(old)?.triggers).toEqual([])
     expect(isWhackTapping(mapped)).toBe(true)
     expect(statusTitle(mapped)).toBe('正在点击')
   })
@@ -117,6 +122,7 @@ describe('whack status', () => {
   it('rejects a body that is not the contract', () => {
     expect(toWhackStatus({ ...status(), flow: { flow_id: 'x' } })).toBeNull()
     expect(toWhackStatus({ ...status(), flow_runs: [{ flow_id: 'x' }] })).toBeNull()
+    expect(toWhackStatus({ ...status(), triggers: [{ id: 'dragon', holds: true }] })).toBeNull()
     expect(toWhackStatus({ ...status(), state: 'running' })).toBeNull()
     expect(toWhackStatus({ ...status(), slots: [{ slot: 0, state: 'gone', clicks: 0 }] })).toBeNull()
     expect(toWhackStatus({ ...status(), session: { id: 1 } })).toBeNull()

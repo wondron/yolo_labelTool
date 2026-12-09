@@ -12,7 +12,9 @@ import type {
   WhackTrendCellWire, WhackTrendResponseWire, WhackTrendSeriesWire,
 } from '../../shared/api'
 import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../shared/lib'
-import { toFlowLog, toFlowRun, type WhackFlowLog, type WhackFlowRun } from './flows'
+import {
+  toFlowLog, toFlowRun, toTriggerState, type WhackFlowLog, type WhackFlowRun, type WhackTriggerState,
+} from './flows'
 import { STAKE_METHODS, asGameStake, toStake, type WhackStake, type WhackStakeMethod } from './stake'
 
 export type WhackClassRole = WhackClassRoleWire
@@ -125,14 +127,14 @@ export const REASON_LABELS: Record<string, string> = {
   tap_failed: '有点击没发出去',
   tap_blocked: '有一下点在奖励画面上，可能没点到',
   max_clicks: '点满上限、停手之后才被打掉，要几下说不准',
-  started_midway: '开始时（或流程换了场景回来时）已经在场',
+  started_midway: '开始时（或动作换了场景回来时）已经在场',
   stopped: '停止时还在场',
   vanished_early: '没到出场时长就不见了，也没看到击杀特效',
   hidden: '奖励挡住画面时不见了，分不清打掉还是超时',
   reward_block: '大怪奖励出现时还在场（旧记录）',
   boss_unresolved: '大怪打倒后没等到奖励，也没有被抢的迹象',
   stood_up: '大怪判为打倒后又站了起来（误读，或同类大怪紧接着出现）',
-  left: '流程离开了场景（如换房间）时还在场或在等结果',
+  left: '动作离开了场景（如换房间）时还在场或在等结果',
 }
 
 export function reasonLabel(reason: string | null): string {
@@ -306,6 +308,8 @@ export interface WhackStatus {
   flow: WhackFlowRun | null
   /** The flows run lately, newest first. */
   flowRuns: readonly WhackFlowLog[]
+  /** 每个触发条件现在的情况（条件满不满足、冷却还剩多久），顺序和触发条件的列表相同 */
+  triggers: readonly WhackTriggerState[]
   /** 倍率: the game's stake and what 自动倍率 makes of it; null from a backend that does not read it. */
   stake: WhackStake | null
   storeError: string | null
@@ -531,17 +535,19 @@ export function toWhackStatus(value: unknown): WhackStatus | null {
   const lowconf = optional(body.lowconf, toLowconf)
   const flow = optional(body.flow, toFlowRun)
   const flowRuns = body.flow_runs === undefined ? [] : listOf(body.flow_runs, toFlowLog)  // [] from an older backend
+  const triggers = body.triggers === undefined ? [] : listOf(body.triggers, toTriggerState)
   const stake = optional(body.stake, toStake)
   if (
     device === undefined || model === undefined || loop === undefined || frame === undefined
     || session === undefined || lastSession === undefined || calibration === undefined || layout === undefined
-    || clip === undefined || lowconf === undefined || flow === undefined || !flowRuns || stake === undefined
+    || clip === undefined || lowconf === undefined || flow === undefined || !flowRuns || !triggers
+    || stake === undefined
   ) {
     return null
   }
   return {
     state, device, model, loop, frame, session, lastSession, slots, recent, calibration, layout, clip, lowconf, flow,
-    flowRuns, stake,
+    flowRuns, triggers, stake,
     rewardShowing: body.reward_showing === true,
     error: asText(body.error),
     notice: asText(body.notice),

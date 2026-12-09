@@ -211,7 +211,7 @@ describe('changing the stake by hand', () => {
     expect(stakeChangeBlocked(stake({ fits: null }), free)).toBe('还没有收到画面')
     expect(stakeChangeBlocked(stake({ fits: false }), free)).toContain('比例不同')
     expect(stakeChangeBlocked(stake(), { ...free, tapping: true })).toBe('点击进行中不能手动切换，先停止')
-    expect(stakeChangeBlocked(stake(), { ...free, flowName: '换房间' })).toBe('流程「换房间」正在执行，等它结束')
+    expect(stakeChangeBlocked(stake(), { ...free, flowName: '换房间' })).toBe('动作「换房间」正在执行，等它结束')
     const changing = { target: 1000, origin: 'manual', method: 'arrows', status: 'running', taps: 0, elapsed_s: 0, cancelling: false } as const
     expect(stakeChangeBlocked(stake({ changing }), free)).toBe('正在切换倍率，等它结束')
   })

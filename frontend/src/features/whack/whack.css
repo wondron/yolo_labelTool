@@ -331,7 +331,6 @@
 .wk-flow-error { color: #9a3412; }
 
 .wk-flow-editor { display: flex; flex-direction: column; gap: 14px; }
-.wk-flow-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 18px; }
 .wk-ffield { display: flex; flex-direction: column; gap: 5px; color: #5f6d80; font-size: 13px; }
 .wk-ffield-name { flex: 1; min-width: 220px; max-width: 420px; }
 .wk-flow-editor input[type='text'], .wk-flow-editor select, .wk-fnum {
@@ -340,6 +339,7 @@
 }
 .wk-fnum { width: 80px; font-variant-numeric: tabular-nums; }
 .wk-fnum-short { width: 66px; }
+.wk-fnum-long { width: 132px; }
 .wk-flow-editor input[aria-invalid='true'] { border-color: #e2b4b4; background: #fff8f7; }
 .wk-fnote { flex: 1; min-width: 160px; }
 .wk-fcheck { display: inline-flex; align-items: center; gap: 7px; color: #334155; font-size: 13px; cursor: pointer; }
@@ -361,18 +361,12 @@
 .wk-chip-on { border-color: #9db8ec; background: #eaf2ff; color: #1d4ed8; font-weight: 600; }
 .wk-chip-missing { border-style: dashed; border-color: #e2b4b4; background: #fff8f7; color: #9a3412; }
 
-.wk-flow-work { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-.wk-flow-picture { min-width: 0; }
-.wk-flow-img { max-height: min(48vh, 460px); }
-.wk-flow-work-wide { grid-template-columns: 1fr; }
-.wk-flow-work-wide .wk-flow-img { max-height: min(56vh, 520px); }
-.wk-flow-work-wide .wk-fsteps { max-height: none; }
-.wk-flow-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.wk-flow-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .wk-flow-steps { min-width: 0; }
 .wk-flow-steps-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
 .wk-flow-steps-head strong { color: #223046; font-size: 13px; }
 .wk-flow-steps-head small { color: var(--muted); font-size: 12px; }
-.wk-fsteps { display: flex; flex-direction: column; gap: 6px; max-height: 520px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.wk-fsteps { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .wk-fstep { border: 1px solid var(--border); border-radius: 9px; background: #fff; }
 .wk-fstep-open { border-color: #f3a6b4; box-shadow: 0 0 0 2px rgba(244, 63, 94, .08); }
 .wk-fstep-head { display: flex; align-items: center; gap: 6px; padding: 5px 6px 5px 8px; }
@@ -414,6 +408,73 @@
 .wk-fmark-drawn line { stroke: #fff; stroke-dasharray: 8 5; }
 .wk-fmark-drawn polygon { fill: #fff; stroke: none; }
 
+/* 触发条件：一行一个；编辑时一个条件一块 */
+.wk-trigger-item { flex-wrap: wrap; }
+.wk-trigger-item .wk-flow-body { flex: 1 1 220px; }
+.wk-flow-body .wk-trigger-line {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; overflow: visible; line-height: 1.5;
+  text-overflow: clip; white-space: normal; overflow-wrap: anywhere;
+}
+.wk-trigger-line svg { color: #94a3b8; }
+.wk-trigger-flow { padding: 0 7px; border-radius: 6px; background: #eef2ff; color: #3730a3; }
+.wk-flow-off .wk-trigger-flow { background: #f1f5f9; color: #7b8794; }
+/* 现在满足、不满足、看不出来、满足但在冷却：前面一个同色的点，后面的字说的是同一件事 */
+.wk-trigger-state { font-weight: 600; }
+.wk-trigger-state::before {
+  content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%;
+  background: currentColor; vertical-align: 1px;
+}
+.wk-trigger-holds { color: #2f7d4a; }
+.wk-trigger-not { color: #64748b; }
+.wk-trigger-unsure { color: #b45309; }
+.wk-trigger-rest { color: #7c4a03; }
+.wk-conditions { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.wk-condition {
+  display: flex; flex-direction: column; gap: 8px; padding: 9px 10px 10px; border: 1px solid var(--border);
+  border-radius: 9px; background: #fbfcfe;
+}
+.wk-condition .wk-hint { margin-top: 0; }
+.wk-condition-and { min-width: 2em; color: #223046; font-weight: 700; }
+.wk-fset .wk-add-steps { margin-top: 0; }
+.wk-run-why { display: block; color: var(--muted); font-size: 12px; line-height: 1.5; }
+
+/* 画面上的快捷按钮，摆在动作存的那个位置：点在画面的哪个比例上，按钮自己的同一个比例就对在那里（正中间时是
+   中心，贴边时边对着边），所以整个按钮总在画面里。这一层本身不接指针，画面上别的东西照常能点、能拖 */
+.wk-quick-layer { position: absolute; inset: 0; line-height: 1.2; pointer-events: none; }
+.wk-quick {
+  position: absolute; top: calc(var(--wk-y) * 100%); left: calc(var(--wk-x) * 100%);
+  display: inline-flex; align-items: center; gap: 4px; max-width: 44%; padding: 5px 10px 5px 8px;
+  border: 1px solid rgba(255, 255, 255, .8); border-radius: 999px; background: rgba(15, 23, 42, .8); color: #fff;
+  font-size: 12px; font-weight: 700; white-space: nowrap; pointer-events: auto;
+  transform: translate(calc(var(--wk-x) * -100%), calc(var(--wk-y) * -100%));
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .4);
+}
+.wk-quick > span { overflow: hidden; text-overflow: ellipsis; }
+.wk-quick:hover:not(:disabled) { border-color: #fff; background: #1d4ed8; }
+.wk-quick-running, .wk-quick-running:disabled { border-color: #fcd34d; background: #b45309; opacity: 1; }
+/* 摆位置的时候：虚线边，拖得动，不会执行 */
+.wk-quick-movable { border-style: dashed; cursor: grab; touch-action: none; user-select: none; }
+.wk-quick-movable:hover:not(:disabled) { background: rgba(15, 23, 42, .94); }
+.wk-quick-movable:active { cursor: grabbing; }
+.wk-quick-on, .wk-quick-on:hover:not(:disabled) { border-style: solid; border-color: #fff; background: #f43f5e; }
+/* 画面下面的一排：没摆到画面上的动作 */
+.wk-quickbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 10px; }
+.wk-quickbar-label { color: #334155; font-size: 13px; font-weight: 600; }
+.wk-quickbar .wk-muted { font-size: 12.5px; line-height: 1.5; }
+.wk-quickbar-running, .wk-quickbar-running:disabled { border-color: #f5c97a; background: #fffaf0; color: #7c4a03; }
+
+/* 「打地鼠动作」页：左边的实时画面滚动时留在原处，右边是列表，或正在改的那一个 */
+.wk-actions-split { grid-template-columns: minmax(0, 1.15fr) minmax(380px, 1fr); }
+.wk-stage-column { position: sticky; top: 0; min-width: 0; }
+/* 画面连同它下面的工具和提示要在一屏里放得下 */
+.wk-stage-img { max-height: max(240px, calc(100dvh - var(--app-topbar-h) - 310px)); }
+.wk-stage .wk-preview-empty .mg-btn { margin-top: 4px; }
+/* 这一页的列表窄：动作的按钮另起一行 */
+.wk-action-item { flex-wrap: wrap; }
+.wk-action-item .wk-flow-body { flex: 1 1 100%; }
+.wk-action-item .wk-flow-actions { justify-content: flex-start; width: 100%; }
+.wk-action-pin { margin-left: 4px; font-size: 12.5px; white-space: nowrap; }
+
 @keyframes wk-spin { to { transform: rotate(360deg); } }
 .wk-spin { animation: wk-spin .9s linear infinite; }
 
@@ -443,11 +504,15 @@
   .wk-board .wk-state-label { display: none; }
   .wk-cell { padding: 6px 7px; }
 }
-@media (max-width: 1280px) {
-  .wk-flow-work { grid-template-columns: 1fr; }
-  .wk-fsteps { max-height: none; }
-}
 @media (max-width: 640px) {
   .wk-flow-item { flex-wrap: wrap; }
   .wk-flow-actions { justify-content: flex-start; width: 100%; }
+}
+/* 「打地鼠动作」页放不下两栏，或者屏幕太矮：画面跟着页面滚 */
+@media (max-width: 1100px) {
+  .wk-actions-split { grid-template-columns: 1fr; }
+}
+@media (max-width: 1100px), (max-height: 620px) {
+  .wk-stage-column { position: static; }
+  .wk-stage-img { max-height: 50vh; }
 }

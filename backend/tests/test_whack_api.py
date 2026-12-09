@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import time
 from datetime import datetime, timedelta
 from unittest import mock
@@ -31,11 +32,14 @@ from tests.whack_support import (
 )
 
 DOOR = (0.9, 0.0, 1.0, 0.1)  # 游戏去另一个房间的方式
-ROOM_SWITCH = {
-    "id": "room", "name": "出现龙换房间",
-    "trigger": {"kind": "seen", "classes": ["龙"], "confidence": 0.5, "hold_ms": 100},
+ROOM_SWITCH = {  # 一个动作
+    "id": "room", "name": "换房间",
     "steps": [{"kind": "tap", "x": 0.95, "y": 0.05, "note": "换房间"}, {"kind": "wait", "ms": 400}],
-    "cooldown_ms": 10000, "leaves_board": True, "frame_width": 1280, "frame_height": 592,
+    "leaves_board": True, "frame_width": 1280, "frame_height": 592,
+}
+ON_DRAGON = {  # 绑定它的触发条件：出现龙就换房间
+    "id": "dragon", "flow_id": "room", "conditions": [{"kind": "seen", "classes": ["龙"], "confidence": 0.5}],
+    "hold_ms": 100, "cooldown_ms": 10000,
 }
 
 
@@ -80,10 +84,11 @@ class WhackCase(AppCase):
         response = self.client.put("/api/whack/config", json=FAST_CONFIG)
         self.assertEqual(response.status_code, 200, response.text)
 
-    def put_flows(self, flows: list[dict]) -> list[dict]:
-        response = self.client.put("/api/whack/flows", json={"flows": flows})
+    def put_flows(self, flows: list[dict], triggers: list[dict] | None = None) -> dict:
+        """动作和绑定它们的触发条件，整份。"""
+        response = self.client.put("/api/whack/flows", json={"flows": flows, "triggers": triggers or []})
         self.assertEqual(response.status_code, 200, response.text)
-        return response.json()["flows"]
+        return response.json()
 
     def events(self, session: int) -> list[dict]:
         self.assertTrue(self.engine.store.flush())
@@ -387,64 +392,188 @@ class SettingsCase(WhackCase):
 
 
 class FlowCase(WhackCase):
-    """自动操作流程：看到某个类别就向设备发送一串固定的操作。"""
+    """动作和触发条件：条件满足时（或手动）向设备发送一串固定的操作。"""
 
-    def test_flows_kept_and_checked(self) -> None:
-        self.assertEqual(self.client.get("/api/whack/flows").json()["flows"], [])
-        idle = {"id": "idle", "name": "没有动物就返回", "enabled": False, "trigger": {"kind": "absent", "hold_ms": 60000},
-                "steps": [{"kind": "back"}]}
-        flows = self.put_flows([ROOM_SWITCH, idle])
-        self.assertEqual([flow["id"] for flow in flows], ["room", "idle"])
-        self.assertEqual((flows[1]["enabled"], flows[1]["leaves_board"], flows[1]["cooldown_ms"], flows[1]["frame_width"]),
-                         (False, True, 10000, None))
+    def test_actions_and_triggers_kept_and_checked(self) -> None:
+        empty = self.client.get("/api/whack/flows").json()
+        self.assertEqual((empty["flows"], empty["triggers"]), ([], []))
+        back = {"id": "back", "name": "返回", "steps": [{"kind": "back"}], "button": {"x": 0.25, "y": 0.9}}
+        idle = {"id": "idle", "flow_id": "back", "enabled": False, "conditions": [{"kind": "absent"}], "hold_ms": 60000}
+        crowd = {"id": "crowd", "flow_id": "room", "conditions": [
+            {"kind": "players"}, {"kind": "player_stake", "op": "gte", "value": 10000},
+            {"kind": "stake", "op": "lte", "value": 100}, {"kind": "balance", "op": "ne", "value": 5000000},
+            {"kind": "alone"}]}
+        kept = self.put_flows([ROOM_SWITCH, back], [ON_DRAGON, idle, crowd])
+        flows, triggers = kept["flows"], kept["triggers"]
+        self.assertEqual([flow["id"] for flow in flows], ["room", "back"])
+        self.assertEqual((flows[0]["button"], flows[1]["button"], flows[1]["leaves_board"], flows[1]["frame_width"]),
+                         (None, {"x": 0.25, "y": 0.9}, True, None))
         self.assertEqual(flows[0]["steps"][1], {"kind": "wait", "x": 0.5, "y": 0.5, "x2": 0.5, "y2": 0.5, "ms": 400,
                                                 "classes": [], "gone": False, "on_timeout": "next", "note": ""})
-        for bad in ([ROOM_SWITCH, {**idle, "id": "room"}],  # 同一个 id 两次
-                    [{**idle, "trigger": {"kind": "seen", "classes": []}}],  # 看到了什么？
-                    [{**idle, "steps": [{"kind": "tap", "x": 2, "y": 0}]}],
-                    [{**idle, "steps": []}], [{**idle, "speed": 2}]):
-            self.assertFails(self.client.put("/api/whack/flows", json={"flows": bad}), 422, "VALIDATION_ERROR")
-        body = self.assertFails(self.client.put("/api/whack/flows", json={"flows": [{**idle, "steps": [
+        self.assertEqual([(one["id"], one["flow_id"], one["enabled"]) for one in triggers],
+                         [("dragon", "room", True), ("idle", "back", False), ("crowd", "room", True)])
+        self.assertEqual((triggers[1]["hold_ms"], triggers[1]["cooldown_ms"], triggers[1]["conditions"]), (
+            60000, 10000, [{"kind": "absent", "classes": [], "confidence": 0.5, "op": "gte", "value": 0}]))
+        self.assertEqual([(one["kind"], one["op"], one["value"]) for one in triggers[2]["conditions"]], [
+            ("players", "gte", 0), ("player_stake", "gte", 10000), ("stake", "lte", 100), ("balance", "ne", 5000000),
+            ("alone", "gte", 0)])
+        # 没有连接：每个触发条件都列着，条件看不出来
+        self.assertEqual(self.status()["triggers"], [{"id": name, "holds": None, "rest_s": 0.0}
+                                                     for name in ("dragon", "idle", "crowd")])
+        for bad_flows, bad_triggers in (
+            ([ROOM_SWITCH, {**back, "id": "room"}], []),  # 同一个 id 的两个动作
+            ([ROOM_SWITCH, back], [ON_DRAGON, {**idle, "id": "dragon"}]),  # 同一个 id 的两个触发条件
+            ([back], [ON_DRAGON]),  # 它的动作不在
+            ([ROOM_SWITCH], [{**ON_DRAGON, "conditions": []}]),
+            ([ROOM_SWITCH], [{**ON_DRAGON, "conditions": [{"kind": "seen", "classes": []}]}]),  # 看到了什么？
+            ([ROOM_SWITCH], [{**ON_DRAGON, "conditions": [{"kind": "stake", "op": "eq", "value": 500}]}]),  # 没有这一档
+            ([ROOM_SWITCH], [{**ON_DRAGON, "conditions": [{"kind": "balance", "op": "gte", "value": -1}]}]),
+            ([ROOM_SWITCH], [{**ON_DRAGON, "name": "出现龙"}]),
+            ([{**back, "steps": [{"kind": "tap", "x": 2, "y": 0}]}], []),
+            ([{**back, "steps": []}], []), ([{**back, "speed": 2}], []), ([{**back, "button": {"x": 0.5}}], []),
+            # 第一版的写法：触发条件写在流程里
+            ([{**back, "enabled": True, "cooldown_ms": 10000, "trigger": {"kind": "manual"}}], []),
+        ):
+            with self.subTest(flows=bad_flows, triggers=bad_triggers):
+                self.assertFails(self.client.put("/api/whack/flows", json={"flows": bad_flows, "triggers": bad_triggers}),
+                                 422, "VALIDATION_ERROR")
+        self.assertFails(self.client.put("/api/whack/flows", json={"flows": [back]}), 422, "VALIDATION_ERROR")
+        body = self.assertFails(self.client.put("/api/whack/flows", json={"triggers": [], "flows": [{**back, "steps": [
             {"kind": "wait_for", "classes": []}]}]}), 422, "VALIDATION_ERROR")
         self.assertIn("第 1 步", body["detail"])
-        # 后端重启之间保留
+        body = self.assertFails(self.client.put("/api/whack/flows", json={"flows": [ROOM_SWITCH], "triggers": [
+            ON_DRAGON, {**crowd, "conditions": [{"kind": "players"}, {"kind": "stake", "value": 500}]}]}),
+            422, "VALIDATION_ERROR")
+        self.assertIn("第 2 个触发条件的第 2 个条件", body["detail"])
+        # 后端重启之间保留（没存成的那些什么都没改）
         self.client.__exit__(None, None, None)
         self.client = self.start()
-        self.assertEqual([flow["id"] for flow in self.client.get("/api/whack/flows").json()["flows"]], ["room", "idle"])
+        kept = self.client.get("/api/whack/flows").json()
+        self.assertEqual(([flow["id"] for flow in kept["flows"]], [one["id"] for one in kept["triggers"]]),
+                         (["room", "back"], ["dragon", "idle", "crowd"]))
+        self.assertEqual(kept["flows"][1]["button"], {"x": 0.25, "y": 0.9})
+
+    def test_a_file_of_the_first_version(self) -> None:
+        """那时触发条件写在流程里：读的时候拆成动作和触发条件，第一次保存之前旧文件另存一份。"""
+        old = {"flows": [
+            {"id": "f9", "name": "换房间", "enabled": False, "cooldown_ms": 10000, "leaves_board": True,
+             "trigger": {"kind": "seen", "classes": ["龙"], "confidence": 0.4, "hold_ms": 500},
+             "steps": [{"kind": "tap", "x": 0.9677, "y": 0.0566, "x2": 0.9677, "y2": 0.0566, "ms": 100,
+                        "classes": [], "gone": False, "on_timeout": "next", "note": ""},
+                       {"kind": "wait", "x": 0.5, "y": 0.5, "x2": 0.5, "y2": 0.5, "ms": 2000, "classes": [],
+                        "gone": False, "on_timeout": "next", "note": ""}],
+             "frame_width": 1280, "frame_height": 800},
+            {"id": "hand", "name": "只手动", "enabled": True, "trigger": {"kind": "manual", "classes": [],
+                                                                       "confidence": 0.5, "hold_ms": 500},
+             "steps": [{"kind": "back"}], "cooldown_ms": 0, "leaves_board": False},
+        ]}
+        self.client.__exit__(None, None, None)
+        directory = self.temp / "whack"
+        directory.mkdir(parents=True, exist_ok=True)
+        written = json.dumps(old, ensure_ascii=False, indent=2)
+        (directory / "flows.json").write_text(written, encoding="utf-8")
+        self.client = self.start()
+        kept = self.client.get("/api/whack/flows").json()
+        self.assertEqual([(flow["id"], flow["name"], flow["leaves_board"], flow["frame_width"], flow["button"])
+                          for flow in kept["flows"]],
+                         [("f9", "换房间", True, 1280, None), ("hand", "只手动", False, None, None)])
+        self.assertEqual(kept["flows"][0]["steps"], old["flows"][0]["steps"])
+        self.assertEqual(kept["triggers"], [{
+            "id": "f9", "flow_id": "f9", "enabled": False, "hold_ms": 500, "cooldown_ms": 10000,
+            "conditions": [{"kind": "seen", "classes": ["龙"], "confidence": 0.4, "op": "gte", "value": 0}]}])
+        # 只是读：文件还是原样，也没有另存的那一份
+        self.assertEqual((directory / "flows.json").read_text(encoding="utf-8"), written)
+        self.assertFalse((directory / "flows.v1.json").exists())
+        kept["triggers"][0]["enabled"] = True
+        self.put_flows(kept["flows"], kept["triggers"])
+        self.assertEqual((directory / "flows.v1.json").read_text(encoding="utf-8"), written)
+        saved = json.loads((directory / "flows.json").read_text(encoding="utf-8"))
+        self.assertEqual((sorted(saved), saved["triggers"][0]["enabled"], "trigger" in saved["flows"][0]),
+                         (["flows", "triggers"], True, False))
+        # 再存一次：另存的那一份还是第一版的
+        self.put_flows(kept["flows"], [])
+        self.assertEqual((directory / "flows.v1.json").read_text(encoding="utf-8"), written)
+        self.assertEqual(self.client.get("/api/whack/flows").json()["triggers"], [])
 
     def test_a_dragon_sends_us_to_another_room(self) -> None:
         game = FakeGame(script=[Spawn(0.6, 0, MOUSE, 999, lifetime=30), Spawn(1.4, -3, DRAGON, 999, lifetime=30)],
                         door=DOOR, next_room=[Spawn(0.0, 3, MOUSE, 2), Spawn(1.0, 6, MOLE, 2)])
         self.fast()
-        self.put_flows([ROOM_SWITCH])
+        self.put_flows([ROOM_SWITCH], [ON_DRAGON])
         self.connect(game)
         session = self.client.post("/api/whack/start").json()["session"]["id"]
         status = self.wait_for(lambda status: status["flow_runs"])
         [run] = status["flow_runs"]
-        self.assertEqual((run["flow_id"], run["trigger"], run["status"], run["steps_done"], run["steps"], run["error"]),
-                         ("room", "auto", "done", 2, 2, None))
+        self.assertEqual((run["flow_id"], run["trigger"], run["trigger_id"], run["status"], run["steps_done"],
+                          run["steps"], run["error"]), ("room", "auto", "dragon", "done", 2, 2, None))
         self.assertEqual(game.rooms, 1)
+        [state] = status["triggers"]  # 它的动作刚做完：在休息
+        self.assertEqual(state["id"], "dragon")
+        self.assertGreater(state["rest_s"], 8.0)
         self.wait_for(lambda status: game.over and status["loop"]["pending"] == 0
                       and all(slot["state"] in ("empty", "cooldown") for slot in status["slots"]), timeout=15)
-        self.assertEqual(len(self.client.post("/api/whack/stop").json()["flow_runs"]), 1)  # 一次：龙已经消失
+        stopped = self.client.post("/api/whack/stop").json()
+        self.assertEqual(len(stopped["flow_runs"]), 1)  # 一次：龙已经消失
+        self.assertIs(stopped["triggers"][0]["holds"], False)
         # 第一个房间的老鼠：被留下了；下一个房间的第一只在之前就在；然后是一只被看到正在出现的
         self.assertEqual([(event["slot"], event["outcome"], event["reason"]) for event in self.events(session)],
                          [(0, "uncertain", "left"), (3, "uncertain", "started_midway"), (6, "killed", None)])
         self.assertEqual(sorted((kill.class_id, kill.taps) for kill in game.kills), [(MOUSE, 2), (MOLE, 2)])
 
-    def test_no_mole_is_tapped_while_a_flow_runs(self) -> None:
-        pause = {"id": "pause", "name": "关窗口", "trigger": {"kind": "seen", "classes": ["小狗"], "hold_ms": 0},
-                 "steps": [{"kind": "wait", "ms": 700}], "leaves_board": False, "cooldown_ms": 60000}
+    def test_a_trigger_only_starts_its_action_while_tapping_and_when_it_is_on(self) -> None:
+        game = FakeGame(script=[Spawn(0.0, -3, DRAGON, 999, lifetime=60)], door=DOOR, next_room=[])
+        self.fast()
+        self.put_flows([ROOM_SWITCH], [{**ON_DRAGON, "enabled": False}])
+        self.connect(game)
+        # 没有场次也看得出条件成立，但什么都不做
+        self.wait_for(lambda status: status["triggers"][0]["holds"] is True)
+        time.sleep(0.4)
+        self.assertEqual((game.rooms, self.status()["flow_runs"]), (0, []))
+        self.client.post("/api/whack/start")
+        time.sleep(0.5)  # 关着的触发条件：点击中也不做
+        self.assertEqual((game.rooms, self.status()["flow_runs"]), (0, []))
+        self.put_flows([ROOM_SWITCH], [ON_DRAGON])  # 点击中打开：立即生效
+        status = self.wait_for(lambda status: status["flow_runs"])
+        self.assertEqual((status["flow_runs"][0]["trigger_id"], status["flow_runs"][0]["status"], game.rooms),
+                         ("dragon", "done", 1))
+
+    def test_an_action_run_by_hand_lets_its_triggers_rest(self) -> None:
+        other = {"id": "other", "name": "别的动作", "steps": [{"kind": "wait", "ms": 50}], "leaves_board": False}
+        watch = {"id": "watch", "flow_id": "other", "conditions": [{"kind": "seen", "classes": ["龙"]}], "hold_ms": 0,
+                 "cooldown_ms": 0}
+        game = FakeGame(script=[Spawn(0.0, -3, DRAGON, 999, lifetime=60)], door=DOOR,
+                        next_room=[Spawn(0.0, -3, DRAGON, 999, lifetime=60)])
+        self.fast()
+        self.put_flows([ROOM_SWITCH, other], [ON_DRAGON, watch])
+        self.connect(game)
+        self.client.post("/api/whack/flows/room/run")  # 画面上的快捷按钮就是这个
+        self.wait_for(lambda status: status["flow_runs"] and status["flow"] is None)
+        self.assertEqual(game.rooms, 1)
+        self.client.post("/api/whack/start")
+        # 龙还在，但换房间刚做过：它的触发条件在休息，轮到列表里后面那个（不休息的）
+        status = self.wait_for(lambda status: len(status["flow_runs"]) >= 3)
+        self.assertEqual({run["flow_id"] for run in status["flow_runs"][:-1]}, {"other"})
+        self.assertEqual({run["trigger_id"] for run in status["flow_runs"][:-1]}, {"watch"})
+        self.assertEqual((status["flow_runs"][-1]["flow_id"], status["flow_runs"][-1]["trigger"],
+                          status["flow_runs"][-1]["trigger_id"]), ("room", "manual", None))
+        states = {state["id"]: state for state in status["triggers"]}
+        self.assertGreater(states["dragon"]["rest_s"], 5.0)
+        self.assertEqual((states["watch"]["rest_s"], game.rooms), (0.0, 1))
+
+    def test_no_mole_is_tapped_while_an_action_runs(self) -> None:
+        pause = {"id": "pause", "name": "关窗口", "steps": [{"kind": "wait", "ms": 700}], "leaves_board": False}
+        on_dog = {"id": "dog", "flow_id": "pause", "conditions": [{"kind": "seen", "classes": ["小狗"]}], "hold_ms": 0,
+                  "cooldown_ms": 60000}
         game = FakeGame(script=[Spawn(0.5, 0, MOUSE, 999, lifetime=30), Spawn(1.2, 9, DOG, 999, lifetime=30)])
         self.fast()
-        self.put_flows([pause])
+        self.put_flows([pause], [on_dog])
         self.connect(game)
         session = self.client.post("/api/whack/start").json()["session"]["id"]
         running = self.wait_for(lambda status: status["flow"] is not None and status["flow"]["status"] == "running")
         seen_at = time.perf_counter() - game._t0
-        self.assertEqual((running["flow"]["flow_id"], running["flow"]["trigger"], running["flow"]["leaves_board"]),
-                         ("pause", "auto", False))
-        time.sleep(0.45)  # 仍在流程的 0.7 s 之内
+        self.assertEqual((running["flow"]["flow_id"], running["flow"]["trigger"], running["flow"]["trigger_id"],
+                          running["flow"]["leaves_board"]), ("pause", "auto", "dog", False))
+        time.sleep(0.45)  # 仍在动作的 0.7 s 之内
         self.assertEqual([at for at in game.tapped_at if at >= seen_at], [])
         done = self.wait_for(lambda status: status["flow"] is None)
         self.assertEqual(done["flow_runs"][0]["status"], "done")
@@ -454,13 +583,13 @@ class FlowCase(WhackCase):
         events = self.events(session)
         self.assertEqual([(event["slot"], event["reason"]) for event in events], [(0, "stopped"), (9, "stopped")])
         self.assertEqual(sum(event["clicks"] for event in events), len(game.taps))
-        for event in events:  # 流程期间没有下令任何点击，以便在它之后发送
+        for event in events:  # 动作期间没有下令任何点击，以便在它之后发送
             taps = self.client.get(f"/api/whack/events/{event['id']}").json()["event"]["taps"]
             sent = [tap["t_down"] - tap["t_frame"] for tap in taps if tap["t_down"] is not None]  # 不是：停止时丢弃
             self.assertLess(max(sent, default=0.0), 0.35)
 
     def test_run_by_hand_and_stopped(self) -> None:
-        slow = {"id": "slow", "name": "慢流程", "trigger": {"kind": "manual"}, "leaves_board": False,
+        slow = {"id": "slow", "name": "慢动作", "leaves_board": False,
                 "steps": [{"kind": "tap", "x": 0.5, "y": 0.75}, {"kind": "wait", "ms": 5000}, {"kind": "back"}]}
         self.put_flows([slow])
         self.assertFails(self.client.post("/api/whack/flows/slow/run"), 409, "WHACK_NOT_CONNECTED")
@@ -469,7 +598,7 @@ class FlowCase(WhackCase):
         self.assertFails(self.client.post("/api/whack/flows/nope/run"), 404, "WHACK_FLOW_NOT_FOUND")
         ordered = self.client.post("/api/whack/flows/slow/run")
         self.assertEqual(ordered.status_code, 200, ordered.text)
-        self.assertEqual(ordered.json()["flow"]["flow_id"], "slow")
+        self.assertEqual((ordered.json()["flow"]["flow_id"], ordered.json()["flow"]["trigger_id"]), ("slow", None))
         self.assertFails(self.client.post("/api/whack/flows/slow/run"), 409, "WHACK_BUSY")
         self.assertFails(self.client.post("/api/whack/operate", json={"kind": "back"}), 409, "WHACK_BUSY")
         self.wait_for(lambda status: status["flow"] is not None and status["flow"]["step"] == 1)
@@ -479,9 +608,10 @@ class FlowCase(WhackCase):
         status = self.wait_for(lambda status: status["flow"] is None)
         self.assertLess(time.monotonic() - asked, 2.0)
         [run] = status["flow_runs"]
-        self.assertEqual((run["status"], run["trigger"], run["steps_done"], run["error"]), ("cancelled", "manual", 1, "手动停止"))
+        self.assertEqual((run["status"], run["trigger"], run["trigger_id"], run["steps_done"], run["error"]),
+                         ("cancelled", "manual", None, 1, "手动停止"))
         self.assertEqual(game.backs, 0)
-        # 停止场次也会停止流程
+        # 点击中也可以手动执行；停止场次也会停止动作
         self.client.post("/api/whack/start")
         self.client.post("/api/whack/flows/slow/run")
         self.wait_for(lambda status: status["flow"] is not None and status["flow"]["step"] == 1)
@@ -491,9 +621,9 @@ class FlowCase(WhackCase):
 
     def test_waiting_for_a_class(self) -> None:
         flows = [
-            {"id": "wait", "name": "等老鼠", "trigger": {"kind": "manual"}, "leaves_board": False, "steps": [
+            {"id": "wait", "name": "等老鼠", "leaves_board": False, "steps": [
                 {"kind": "wait_for", "classes": ["老鼠"], "ms": 5000}, {"kind": "tap", "x": 0.5, "y": 0.75}]},
-            {"id": "never", "name": "等龙", "trigger": {"kind": "manual"}, "leaves_board": False, "steps": [
+            {"id": "never", "name": "等龙", "leaves_board": False, "steps": [
                 {"kind": "wait_for", "classes": ["龙"], "ms": 300, "on_timeout": "stop"}, {"kind": "back"}]},
         ]
         game = FakeGame(script=[Spawn(1.0, 0, MOUSE, 999, lifetime=30)])
@@ -510,16 +640,15 @@ class FlowCase(WhackCase):
         self.assertIn("龙还没有出现", run["error"])
         self.assertEqual(game.backs, 0)
 
-    def test_a_flow_set_up_on_another_screen_is_not_run(self) -> None:
-        square = {**ROOM_SWITCH, "frame_width": 1000, "frame_height": 1000,
-                  "trigger": {"kind": "seen", "classes": ["龙"], "hold_ms": 0}}
+    def test_an_action_set_up_on_another_screen_is_not_run(self) -> None:
+        square = {**ROOM_SWITCH, "frame_width": 1000, "frame_height": 1000}
         game = FakeGame(script=[Spawn(0.0, -3, DRAGON, 999, lifetime=30)], door=DOOR)
-        self.put_flows([square])
+        self.put_flows([square], [{**ON_DRAGON, "hold_ms": 0}])
         self.connect(game)
         self.assertFails(self.client.post("/api/whack/flows/room/run"), 409, "WHACK_FLOW_MISFIT")
         self.client.post("/api/whack/start")
         status = self.wait_for(lambda status: status["flow_runs"])
-        self.assertEqual(status["flow_runs"][0]["status"], "failed")
+        self.assertEqual((status["flow_runs"][0]["status"], status["flow_runs"][0]["trigger_id"]), ("failed", "dragon"))
         self.assertIn("比例不同", status["flow_runs"][0]["error"])
         time.sleep(0.3)
         self.assertEqual((game.rooms, len(self.status()["flow_runs"])), (0, 1))  # 在休息，不是每帧都尝试

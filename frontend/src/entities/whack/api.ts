@@ -3,7 +3,7 @@ import {
   toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, type WhackData, type WhackDataChange,
   type WhackDataPreview, type WhackDataSelection,
 } from './data'
-import { toFlowsBody, toOperateBody, toWhackFlows, type WhackFlow, type WhackFlowStep } from './flows'
+import { toFlowsBody, toOperateBody, toWhackFlows, type WhackFlowBook, type WhackFlowStep } from './flows'
 import { toStakeBody, type WhackStakeMethod } from './stake'
 import type { WhackConnectRequestWire } from '../../shared/api'
 import {
@@ -208,26 +208,27 @@ export async function discardWhackTrash(name: string | null): Promise<WhackDataC
   return checked(toWhackDataChange(await requestJson(path, { method: 'DELETE', action })), action)
 }
 
-export async function getWhackFlows(signal?: AbortSignal): Promise<WhackFlow[]> {
-  const action = '读取自动流程'
+/** 全部动作和触发条件。 */
+export async function getWhackFlows(signal?: AbortSignal): Promise<WhackFlowBook> {
+  const action = '读取动作和触发条件'
   return checked(toWhackFlows(await requestJson('/api/whack/flows', { signal, action })), action)
 }
 
-/** The whole list, in the order of priority; it applies at once, also while tapping. */
-export async function putWhackFlows(flows: readonly WhackFlow[]): Promise<WhackFlow[]> {
-  const action = '保存自动流程'
+/** 整份替换；立即生效，点击进行中也可以。 */
+export async function putWhackFlows(book: WhackFlowBook): Promise<WhackFlowBook> {
+  const action = '保存动作和触发条件'
   return checked(toWhackFlows(await requestJson('/api/whack/flows', {
-    method: 'PUT', json: toFlowsBody(flows), action,
+    method: 'PUT', json: toFlowsBody(book), action,
   })), action)
 }
 
-/** Runs a flow once now, whatever its trigger; it starts after the tap under way. */
+/** 现在执行一次动作，不看触发条件，点击进行中也可以；它在正在进行的那次点击做完后开始。 */
 export function runWhackFlow(id: string): Promise<WhackStatus> {
-  return status(`/api/whack/flows/${encodeURIComponent(id)}/run`, '执行流程')
+  return status(`/api/whack/flows/${encodeURIComponent(id)}/run`, '执行动作')
 }
 
 export function cancelWhackFlow(): Promise<WhackStatus> {
-  return status('/api/whack/flows/cancel', '停止流程')
+  return status('/api/whack/flows/cancel', '停止动作')
 }
 
 /** One tap, swipe or back key on the device now (recording a flow); returns once it is done. */

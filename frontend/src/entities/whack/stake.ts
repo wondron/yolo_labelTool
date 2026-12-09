@@ -324,7 +324,7 @@ export function stakeChangeBlocked(
   if (stake.fits === null) return '还没有收到画面'
   if (stake.fits === false) return '画面和倍率控件的布局比例不同，读不了倍率'
   if (tapping) return '点击进行中不能手动切换，先停止'
-  if (flowName !== null) return `流程「${flowName}」正在执行，等它结束`
+  if (flowName !== null) return `动作「${flowName}」正在执行，等它结束`
   if (stake.changing) return '正在切换倍率，等它结束'
   return undefined
 }

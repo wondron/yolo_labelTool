@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
   ChartColumn, CircleHelp, Clapperboard, Database, Film, FolderCog, FolderOpen, Hammer, Menu, PackageCheck, PanelLeftClose, PanelLeftOpen, RefreshCw, SquareDashedMousePointer, Tags, UploadCloud,
-  WandSparkles,
+  WandSparkles, Workflow,
 } from 'lucide-react'
 import { Dialog } from './components/Dialog'
 import { MessageBanner } from './components/MessageBanner'
@@ -18,12 +18,12 @@ import { VideoDetectPanel } from './features/video-detect'
 import { SaveLocationDialog } from './features/save-location'
 import { VideoImportPanel, useUploadQueue } from './features/video-import'
 import { VideoLibraryPanel } from './features/video-library'
-import { WhackPanel, showSettingsTab } from './features/whack'
+import { WhackActionsPanel, WhackPanel, showSettingsTab } from './features/whack'
 import { WhackDataPanel, type WhackDataRequest } from './features/whack-data'
 import { WhackStatsPanel } from './features/whack-stats'
 import { useWorkbench } from './features/workbench'
 
-type View = 'annotate' | 'import' | 'videos' | 'classes' | 'auto' | 'dataset' | 'detect' | 'whack' | 'whack-stats' | 'whack-data'
+type View = 'annotate' | 'import' | 'videos' | 'classes' | 'auto' | 'dataset' | 'detect' | 'whack' | 'whack-actions' | 'whack-stats' | 'whack-data'
 
 const NAVIGATION = [
   { key: 'annotate' as const, name: '标注工作台', icon: SquareDashedMousePointer, description: '逐帧画框，自动保存' },
@@ -34,6 +34,7 @@ const NAVIGATION = [
   { key: 'dataset' as const, name: '生成数据集', icon: PackageCheck, description: '划分训练集与验证集，用于 YOLO26' },
   { key: 'detect' as const, name: '检测展示', icon: Film, description: '上传测试视频，逐帧检测并生成带框成片' },
   { key: 'whack' as const, name: '打地鼠', icon: Hammer, description: '连接安卓设备，实时检测并按洞点击地鼠，记下每只打了几下' },
+  { key: 'whack-actions' as const, name: '打地鼠动作', icon: Workflow, description: '把一串点击、滑动存成动作：摆到实时画面上点一下就执行，或绑定触发条件（类别、玩家、倍率、余额）自动执行' },
   { key: 'whack-stats' as const, name: '打地鼠统计', icon: ChartColumn, description: '出现与结果、每类地鼠打掉要几下（众数、占比与样本数）、随时间的变化和每一只的记录' },
   { key: 'whack-data' as const, name: '打地鼠数据', icon: Database, description: '记录按场次或时间段清理，先进回收站；自动截图；模型拿不准的低置信度截图，拿去标注和训练' },
 ]
@@ -192,7 +193,9 @@ export default function App() {
         {usable && view === 'dataset' && <DatasetPanel key={workspace.path} onAnnotate={() => annotate()} onAutoLabel={() => navigate('auto')}
           onUseModel={autoLabelWith} />}
         {connection === 'online' && view === 'detect' && <VideoDetectPanel />}
-        {connection === 'online' && view === 'whack' && <WhackPanel onStats={() => navigate('whack-stats')} onAnnotate={annotate} />}
+        {connection === 'online' && view === 'whack' && <WhackPanel onStats={() => navigate('whack-stats')} onAnnotate={annotate}
+          onActions={() => navigate('whack-actions')} />}
+        {connection === 'online' && view === 'whack-actions' && <WhackActionsPanel onLive={() => navigate('whack')} />}
         {connection === 'online' && view === 'whack-stats' && <WhackStatsPanel onLive={() => navigate('whack')}
           onPurge={request => { setDataRequest(request); navigate('whack-data') }} />}
         {connection === 'online' && view === 'whack-data' && <WhackDataPanel onLive={() => navigate('whack')}

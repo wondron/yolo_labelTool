@@ -10,13 +10,16 @@ from app.services.whack.config import LIMITS, MAX_LIFETIME_MS
 from app.services.whack.flows import (
     FLOW_LIMITS,
     ID_PATTERN,
+    MAX_BALANCE,
     MAX_CLASS_NAME,
     MAX_CLASSES,
+    MAX_CONDITIONS,
     MAX_FLOWS,
     MAX_NAME,
     MAX_NOTE,
     MAX_STEP_MS,
     MAX_STEPS,
+    MAX_TRIGGERS,
 )
 
 ClassRoleWire = Literal["mole", "boss", "skip", "kill_self", "kill_other", "boss_hit", "boss_reward", "boss_stolen",
@@ -183,25 +186,54 @@ class FrameSize(BaseModel):
     height: int
 
 
-# -- 流程 ----------------------------------------------------------------------------------------
+# -- 动作和触发条件（接口里动作叫 flow）----------------------------------------------------------
 
-FlowTriggerKindWire = Literal["seen", "absent", "manual"]
+FlowConditionKindWire = Literal["seen", "absent", "players", "alone", "player_stake", "stake", "balance"]
+FlowComparisonWire = Literal["gte", "lte", "eq", "ne"]
 FlowStepKindWire = Literal["tap", "swipe", "back", "wait", "wait_for"]
 FlowClassName = Annotated[str, Field(min_length=1, max_length=MAX_CLASS_NAME)]
 _Fraction = Annotated[float, Field(ge=0, le=1)]
 
 
-class WhackFlowTriggerItem(BaseModel):
+class WhackFlowConditionItem(BaseModel):
+    """触发条件里的一个条件；某一种用不到的字段保持默认值。"""
+
     model_config = ConfigDict(extra="forbid")
 
-    kind: FlowTriggerKindWire = Field(
-        "seen", description="seen：看到 classes 之一持续 hold_ms；absent：classes 都看不到（没列类别：看不到任何动物）"
-                            "持续 hold_ms；manual：不自动触发，只手动执行。只在点击进行中自动触发")
-    classes: list[FlowClassName] = Field(default_factory=list, max_length=MAX_CLASSES, description="类别名")
+    kind: FlowConditionKindWire = Field(
+        description="seen：看到 classes 之一；absent：classes 都看不到（没列类别：看不到任何动物）；players：桌上有别的"
+                    "玩家；alone：桌上只有自己；player_stake：有别的玩家的倍率和 value 相比满足 op；stake：自己的倍率"
+                    "和 value 相比满足 op；balance：自己的余额和 value 相比满足 op。后五种读的是游戏自己的控件，控件"
+                    "被奖励挡住的时候看不出来，那时既不算满足也不算中断")
+    classes: list[FlowClassName] = Field(default_factory=list, max_length=MAX_CLASSES, description="seen、absent：类别名")
     confidence: float = Field(0.5, ge=FLOW_LIMITS["confidence"][0], le=FLOW_LIMITS["confidence"][1],
-                              description="置信度下限；低于检测用的下限（两个置信度参数里小的那个）不起作用")
+                              description="seen、absent：置信度下限；低于检测用的下限（两个置信度参数里小的那个）不起作用")
+    op: FlowComparisonWire = Field("gte", description="player_stake、stake、balance：gte 至少、lte 至多、eq 等于、ne 不等于")
+    value: int = Field(0, ge=0, le=MAX_BALANCE,
+                       description="player_stake、stake：倍率，要是游戏里有的一档；balance：金币")
+
+
+class WhackFlowTriggerItem(BaseModel):
+    """什么时候自动执行一个动作。只在点击进行中起作用。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(pattern=ID_PATTERN, description="页面生成，触发条件之间不能重复")
+    flow_id: str = Field(pattern=ID_PATTERN, description="条件满足时执行的动作")
+    enabled: bool = Field(True, description="关掉后它不再启动动作；动作仍可以手动执行")
+    conditions: list[WhackFlowConditionItem] = Field(min_length=1, max_length=MAX_CONDITIONS,
+                                                     description="要全部满足")
     hold_ms: int = Field(500, ge=FLOW_LIMITS["hold_ms"][0], le=FLOW_LIMITS["hold_ms"][1],
                          description="条件要持续多久（中间偶尔漏一两帧不算断）")
+    cooldown_ms: int = Field(10000, ge=FLOW_LIMITS["cooldown_ms"][0], le=FLOW_LIMITS["cooldown_ms"][1],
+                             description="它的动作执行完（不论成败，手动执行的也算）后这么久内，它不再启动这个动作")
+
+
+class WhackFlowButtonItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    x: _Fraction = Field(description="快捷按钮的中心，画面宽的比例")
+    y: _Fraction = Field(description="画面高的比例")
 
 
 class WhackFlowStepItem(BaseModel):
@@ -217,40 +249,41 @@ class WhackFlowStepItem(BaseModel):
                                        "wait_for：最多等多久（100 起）。省略：tap 0、swipe 300、wait 1000、wait_for 5000")
     classes: list[FlowClassName] = Field(default_factory=list, max_length=MAX_CLASSES, description="wait_for：等哪些类别")
     gone: bool = Field(False, description="wait_for：等它们都消失；否则等其中一个出现")
-    on_timeout: Literal["next", "stop"] = Field("next", description="wait_for 等满了：next 接着做下一步，stop 流程失败")
+    on_timeout: Literal["next", "stop"] = Field("next", description="wait_for 等满了：next 接着做下一步，stop 动作失败")
     note: str = Field("", max_length=MAX_NOTE, description="备注，比如「点退出」")
 
 
 class WhackFlowItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    id: str = Field(pattern=ID_PATTERN, description="页面生成，流程之间不能重复")
+    id: str = Field(pattern=ID_PATTERN, description="页面生成，动作之间不能重复")
     name: str = Field(min_length=1, max_length=MAX_NAME)
-    enabled: bool = Field(True, description="关掉后不自动触发，仍可以手动执行")
-    trigger: WhackFlowTriggerItem = Field(default_factory=WhackFlowTriggerItem)
     steps: list[WhackFlowStepItem] = Field(min_length=1, max_length=MAX_STEPS)
-    cooldown_ms: int = Field(10000, ge=FLOW_LIMITS["cooldown_ms"][0], le=FLOW_LIMITS["cooldown_ms"][1],
-                             description="执行完（不论成败）后这么久内不再自动触发")
     leaves_board: bool = Field(True, description="会离开当前场景（比如换房间）：开始时场上的动物按「离开了」结算，"
                                                  "执行期间不跟踪；回来后已经在场的记为中途加入。false：只当作画面被挡住一会儿")
     frame_width: int | None = Field(None, ge=FLOW_LIMITS["frame"][0], le=FLOW_LIMITS["frame"][1],
                                     description="选点时的画面尺寸；比例不同的画面上不执行。省略：不检查")
     frame_height: int | None = Field(None, ge=FLOW_LIMITS["frame"][0], le=FLOW_LIMITS["frame"][1])
+    button: WhackFlowButtonItem | None = Field(
+        None, description="页面的实时画面上，这个动作的快捷按钮放在哪里（点一下就执行）；省略或 null：不放")
 
 
 class WhackFlowsBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    flows: list[WhackFlowItem] = Field(max_length=MAX_FLOWS, description="按顺序：同时该触发时先执行前面的")
+    flows: list[WhackFlowItem] = Field(max_length=MAX_FLOWS, description="动作")
+    triggers: list[WhackFlowTriggerItem] = Field(
+        max_length=MAX_TRIGGERS, description="触发条件，各绑定 flows 里的一个动作；按顺序：同时到期时先执行前面的")
 
 
 class WhackFlowsResponse(BaseModel):
     ok: bool = True
     flows: list[WhackFlowItem]
+    triggers: list[WhackFlowTriggerItem]
 
 
 class WhackOperateRequest(BaseModel):
-    """现在手动对设备执行的一次操作（在页面上录制流程）。"""
+    """现在手动对设备执行的一次操作（在页面上录制动作）。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -433,11 +466,12 @@ class WhackLowconfItem(BaseModel):
 
 
 class WhackFlowRunItem(BaseModel):
-    """已下达或正在运行的流程。"""
+    """已下达或正在运行的动作。"""
 
     flow_id: str
     name: str
     trigger: Literal["auto", "manual"]
+    trigger_id: str | None = Field(None, description="auto：启动它的触发条件")
     status: Literal["waiting", "running"] = Field(description="waiting：等正在进行的那次点击做完")
     leaves_board: bool
     step: int = Field(description="正在做第几步，从 0 起")
@@ -452,12 +486,22 @@ class WhackFlowLogItem(BaseModel):
     flow_id: str
     name: str
     trigger: Literal["auto", "manual"]
+    trigger_id: str | None = Field(None, description="auto：启动它的触发条件")
     status: Literal["done", "cancelled", "failed"]
     error: str | None = Field(description="失败或取消的原因")
     started_at: str
     elapsed_s: float
     steps_done: int
     steps: int
+
+
+class WhackTriggerStateItem(BaseModel):
+    """一个触发条件现在的情况。"""
+
+    id: str
+    holds: bool | None = Field(description="最新一帧上它的条件满不满足（不看已持续多久，也不看启用没有）；null：看不出来"
+                                           "（游戏的控件被挡住或读不了），或没有连接")
+    rest_s: float = Field(description="冷却还剩几秒；0：不在冷却")
 
 
 class WhackStakeChange(BaseModel):
@@ -537,8 +581,10 @@ class WhackStatusResponse(BaseModel):
     calibration: WhackCalibrationItem | None
     clip: WhackClipItem
     lowconf: WhackLowconfItem
-    flow: WhackFlowRunItem | None = Field(None, description="正在执行（或等着执行）的流程；执行期间不点地鼠")
-    flow_runs: list[WhackFlowLogItem] = Field(default_factory=list, description="最近执行过的流程，新的在前")
+    flow: WhackFlowRunItem | None = Field(None, description="正在执行（或等着执行）的动作；执行期间不点地鼠")
+    flow_runs: list[WhackFlowLogItem] = Field(default_factory=list, description="最近执行过的动作，新的在前")
+    triggers: list[WhackTriggerStateItem] = Field(
+        default_factory=list, description="每个触发条件现在的情况，顺序和 GET /api/whack/flows 的 triggers 相同")
     stake: WhackStakeItem
     store_error: str | None
 

@@ -13,12 +13,16 @@ export {
   type WhackDataPreview,
 } from './data'
 export {
-  TRIGGER_KINDS, STEP_KINDS, TRIGGER_KIND_LABELS, STEP_KIND_LABELS, FLOW_STATUS_LABELS, MAX_FLOWS, MAX_STEPS, MAX_NAME,
-  MAX_NOTE, CONFIDENCE_RANGE, HOLD_RANGE_MS, COOLDOWN_RANGE_MS, STEP_MS, toWhackFlow, toWhackFlows, toFlowRun,
-  toFlowLog, toFlowsBody, toOperateBody, newFlowId, blankStep, changeStepKind, blankFlow, secondsText, parseSeconds,
-  triggerSummary, stepSummary, flowProblem, flowHasPoints, flowFits, recordedSteps, flowRunText,
-  type WhackFlowTriggerKind, type WhackFlowStepKind, type WhackFlowOnTimeout, type WhackFlowRunStatus, type WhackPoint,
-  type WhackFlowTrigger, type WhackFlowStep, type WhackFlow, type WhackFlowRun, type WhackFlowLog,
+  CONDITION_KINDS, COMPARISONS, STEP_KINDS, CONDITION_KIND_LABELS, COMPARISON_LABELS, STEP_KIND_LABELS,
+  FLOW_STATUS_LABELS, MAX_FLOWS, MAX_TRIGGERS, MAX_CONDITIONS, MAX_BALANCE, MAX_STEPS, MAX_NAME,
+  MAX_NOTE, CONFIDENCE_RANGE, HOLD_RANGE_MS, COOLDOWN_RANGE_MS, STEP_MS, toWhackFlow, toWhackTrigger, toWhackFlows,
+  toFlowRun, toFlowLog, toTriggerState, toFlowsBody, toOperateBody, newFlowId, newTriggerId, blankStep, changeStepKind,
+  blankFlow, blankCondition, changeConditionKind, blankTrigger, triggersOf, withoutFlow, buttonHome, secondsText,
+  parseSeconds, isClassCondition, isNumberCondition, readsTable, conditionSummary, triggerSummary, stepSummary,
+  flowProblem, triggerProblem, triggerStateText, flowHasPoints, flowFits, recordedSteps, flowRunText,
+  type WhackConditionKind, type WhackComparison, type WhackFlowStepKind, type WhackFlowOnTimeout,
+  type WhackFlowRunStatus, type WhackPoint, type WhackCondition, type WhackTrigger, type WhackFlowStep, type WhackFlow,
+  type WhackFlowBook, type WhackFlowRun, type WhackFlowLog, type WhackTriggerState, type TriggerTone,
 } from './flows'
 export {
   tapsText, tapsRange, signed, forecastText, forecastSpread, forecastComparison, forecastTitle, trendChange,

@@ -693,18 +693,37 @@ export type WhackClipResponseWire = {
   seconds: number
 }
 
-// Automatic flows: a trigger, then a fixed series of operations on the device (/api/whack/flows)
+// 动作和触发条件（/api/whack/flows；接口里动作叫 flow）：动作是设备上的一串固定操作，触发条件说明什么时候自动执行它
 
-/** seen: one of the classes seen for hold_ms; absent: none of them (none listed: no animal) for hold_ms. */
-export type WhackFlowTriggerKindWire = 'seen' | 'absent' | 'manual'
+/**
+ * seen：看到 classes 之一；absent：classes 都看不到（没列：看不到任何动物）；players：桌上有别的玩家；
+ * alone：桌上只有自己；player_stake / stake / balance：别的玩家的倍率 / 自己的倍率 / 自己的余额和 value 相比满足 op。
+ */
+export type WhackFlowConditionKindWire = 'seen' | 'absent' | 'players' | 'alone' | 'player_stake' | 'stake' | 'balance'
+/** 至少、至多、等于、不等于 */
+export type WhackFlowComparisonWire = 'gte' | 'lte' | 'eq' | 'ne'
 export type WhackFlowStepKindWire = 'tap' | 'swipe' | 'back' | 'wait' | 'wait_for'
 export type WhackFlowOnTimeoutWire = 'next' | 'stop'
 
-export type WhackFlowTriggerWire = {
-  kind: WhackFlowTriggerKindWire
+/** 每个字段都会发回来；某一种用不到的保持默认值。 */
+export type WhackFlowConditionWire = {
+  kind: WhackFlowConditionKindWire
+  /** seen、absent */
   classes: string[]
   confidence: number
+  /** player_stake、stake、balance */
+  op: WhackFlowComparisonWire
+  value: number
+}
+
+/** 它的条件全部满足并持续 hold_ms 时执行 flow_id 这个动作；动作执行完后它休息 cooldown_ms。 */
+export type WhackFlowTriggerWire = {
+  id: string
+  flow_id: string
+  enabled: boolean
+  conditions: WhackFlowConditionWire[]
   hold_ms: number
+  cooldown_ms: number
 }
 
 /** Every field is always sent back; those a kind does not use are at their defaults. */
@@ -728,25 +747,26 @@ export type WhackFlowStepWire = {
 export type WhackFlowWire = {
   id: string
   name: string
-  enabled: boolean
-  trigger: WhackFlowTriggerWire
   steps: WhackFlowStepWire[]
-  cooldown_ms: number
   leaves_board: boolean
   /** The frame the points were picked on; null: not checked. */
   frame_width: number | null
   frame_height: number | null
+  /** 实时画面上它的快捷按钮摆在哪里（画面的比例）；null：不放 */
+  button: { x: number; y: number } | null
 }
 
 /** GET and PUT /api/whack/flows */
 export type WhackFlowsResponseWire = {
   ok: true
   flows: WhackFlowWire[]
+  triggers: WhackFlowTriggerWire[]
 }
 
-/** PUT /api/whack/flows: the whole list, in the order of priority. */
+/** PUT /api/whack/flows：整份；触发条件的顺序就是同时到期时的先后。 */
 export type WhackFlowsBodyWire = {
   flows: WhackFlowWire[]
+  triggers: WhackFlowTriggerWire[]
 }
 
 /** POST /api/whack/operate */
@@ -763,6 +783,8 @@ export type WhackFlowRunWire = {
   flow_id: string
   name: string
   trigger: 'auto' | 'manual'
+  /** auto：启动它的触发条件 */
+  trigger_id?: string | null
   /** waiting: for the tap under way */
   status: 'waiting' | 'running'
   leaves_board: boolean
@@ -779,12 +801,23 @@ export type WhackFlowLogWire = {
   flow_id: string
   name: string
   trigger: 'auto' | 'manual'
+  /** auto：启动它的触发条件 */
+  trigger_id?: string | null
   status: 'done' | 'cancelled' | 'failed'
   error: string | null
   started_at: string
   elapsed_s: number
   steps_done: number
   steps: number
+}
+
+/** 一个触发条件现在的情况。 */
+export type WhackTriggerStateWire = {
+  id: string
+  /** 最新一帧上它的条件满不满足（不看持续多久、启用没有）；null：看不出来，或没有连接 */
+  holds: boolean | null
+  /** 冷却还剩几秒；0：不在冷却 */
+  rest_s: number
 }
 
 /** A change of the stake ordered or under way: no mole is tapped meanwhile. */
@@ -888,6 +921,8 @@ export type WhackStatusWire = {
   flow: WhackFlowRunWire | null
   /** The flows run lately, newest first. */
   flow_runs: WhackFlowLogWire[]
+  /** 每个触发条件现在的情况，顺序和 GET /api/whack/flows 的 triggers 相同 */
+  triggers?: WhackTriggerStateWire[]
   stake: WhackStakeWire
   store_error: string | null
 }

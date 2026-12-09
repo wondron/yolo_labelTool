@@ -20,7 +20,7 @@ interface Gesture {
 }
 
 const LABELS: Record<CanvasMode, string> = {
-  edit: '流程的点击和滑动位置：拖动圆点调整',
+  edit: '动作的点击和滑动位置：拖动圆点调整',
   place: '在画面上点一下（滑动：从起点拖到终点）设置选中步骤的位置，不会操作设备',
   record: '录制：在画面上点击或拖动，会真的在设备上点击或滑动并记成步骤',
 }
