@@ -11,6 +11,11 @@
                    their triggers. No mole is tapped while one runs; cancel_flow() stops it
     operate()      one tap, swipe or back key by hand, outside sessions (recording a flow on the page)
 
+    purge_records(), restore_records(), discard_records()
+                   数据管理 (app.services.whack.cleanup): records out of the database into the trash, back
+                   again, or gone for good. The first two only between sessions, and no session starts
+                   while one of them runs
+
 Threads: the loop (newest frame → detect → track → pick a mole, or a flow that is due → order it), the
 tapper (one tap or one flow at a time, so a press never holds up detection), the preview (draws and encodes
 JPEG only while somebody watches), the recorder (keeps the last seconds of the screen for 保留数据, see
@@ -25,7 +30,8 @@ import queue
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +47,7 @@ from app.core import errors
 from app.core.config.settings import AutoLabelSettings, WhackSettings
 from app.core.enums import ClassRole, MoleOutcome, WhackState
 from app.services.whack.calibrate import cluster_holes
+from app.services.whack.cleanup import Cleanup, Selection
 from app.services.whack.clip import ClipBuffer, ClipFrame
 from app.services.whack.config import DEFAULT_HOLES, ConfigFiles, Holes, WhackConfig
 from app.services.whack.flows import SURE_S, Flow, FlowStep, FlowWatcher, Sighting
@@ -225,6 +232,7 @@ class WhackEngine:
         self.holes: Holes = self._files.load_holes()
         self.flows: list[Flow] = self._files.load_flows()
         self.store = WhackStore(settings.data_dir)
+        self.cleanup = Cleanup(self.store)
         self.preview = PreviewBuffer()
         # 保留数据: the last seconds of the screen, as JPEG of the quality the extracted frames have
         self.clip = ClipBuffer()
@@ -249,6 +257,8 @@ class WhackEngine:
         self._names_cache: dict[int, str] | None = None
         self._watcher = FlowWatcher()
         self._flow_log: deque[dict[str, Any]] = deque(maxlen=20)
+        # 数据管理 at work: "records" (taken out or brought back: no session may start) or "trash"
+        self._tidying: str | None = None
 
     # -- opening ------------------------------------------------------------------------------
 
@@ -406,6 +416,8 @@ class WhackEngine:
                 raise errors.whack_not_connected("请先连接设备")
             if self._session is not None:
                 raise errors.whack_busy("已经在点击了")
+            if self._tidying == "records":
+                raise errors.whack_busy("正在整理记录（清理或恢复），请等它做完再开始")
             calibration = self._calibration
             if calibration is not None and calibration.status in ("running", "computing"):
                 raise errors.whack_busy("正在标定洞位，请等标定结束再开始")
@@ -943,6 +955,67 @@ class WhackEngine:
                 self._files.save_config(config)
             except OSError as exc:
                 raise errors.storage_error(exc) from exc
+
+    # -- 数据管理: records out, back, and gone ---------------------------------------------------
+
+    @contextmanager
+    def _quiet(self, *, records: bool = True) -> Iterator[None]:
+        """Nothing else tidies the records meanwhile. With `records` they also hold still: no session is
+        under way, none starts until this is over, and what the loop handed over is written."""
+        with self._lock:
+            if self._tidying is not None:
+                raise errors.whack_busy("正在整理记录，请等它做完")
+            if records and self._session is not None:
+                raise errors.whack_busy("点击进行中不能清理或恢复记录，请先停止")
+            self._tidying = "records" if records else "trash"
+        try:
+            if records and not self.store.flush():
+                raise errors.whack_busy("还有记录没写完，请稍后再试")
+            yield
+        finally:
+            with self._lock:
+                self._tidying = None
+
+    def purge_records(self, picked: Selection) -> dict[str, Any]:
+        """Takes records out of the database, into the trash: the new entry of it."""
+        with self._quiet():
+            entry = self.cleanup.purge(picked)
+            whole = set(entry["whole_session_ids"])
+            self.store.forget_sessions(whole)
+            with self._lock:
+                if self._ended is not None and self._ended.id in whole:
+                    self._ended = None
+                shown = [item["id"] for item in self._recent if item["id"] is not None]
+            known = self.store.known(shown)
+            with self._lock:  # the page no longer lists outcomes it could not open
+                self._recent = deque((item for item in self._recent if item["id"] is None or item["id"] in known),
+                                     maxlen=self._recent.maxlen)
+        return entry
+
+    def restore_records(self, name: str) -> dict[str, Any]:
+        """Brings an entry of the trash back into the database: the entry as it was."""
+        with self._quiet():
+            entry, (session_id, mole_id) = self.cleanup.restore(name)
+            self.store.raise_ids(session_id, mole_id)
+            self.store.recall_sessions(entry["session_ids"])
+        return entry
+
+    def discard_records(self, name: str | None = None) -> int:
+        """Throws an entry of the trash (None: all of it) away for good; how many went. Also during a
+        session: the records in the database are not touched."""
+        with self._quiet(records=False):
+            return self.cleanup.discard(name)
+
+    def records_overview(self) -> dict[str, Any]:
+        """The records and the trash for the page, and whether they can be changed now."""
+        overview = self.cleanup.overview()
+        with self._lock:
+            running = self._session.id if self._session is not None else None
+            tidying = self._tidying is not None
+        for row in overview["sessions"]:
+            row["running"] = row["id"] == running
+        overview["busy"] = "tapping" if running is not None else "tidying" if tidying else None
+        return overview
 
     # -- what the page reads ------------------------------------------------------------------
 

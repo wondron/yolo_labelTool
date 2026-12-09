@@ -90,6 +90,9 @@ ERROR_CODES: dict[str, ErrorSpec] = {
     "WHACK_FLOW_NOT_FOUND": ErrorSpec(404),
     "WHACK_FLOW_MISFIT": ErrorSpec(409),
     "KEYFRAME_NOT_FOUND": ErrorSpec(404),
+    # -- its records taken out and brought back (数据管理)
+    "WHACK_TRASH_NOT_FOUND": ErrorSpec(404),
+    "WHACK_DATA_CONFLICT": ErrorSpec(409),
 }
 
 
@@ -366,6 +369,15 @@ def whack_flow_misfit(detail: str) -> AppError:
 
 def keyframe_not_found(detail: str) -> AppError:
     return AppError("KEYFRAME_NOT_FOUND", detail)
+
+
+def whack_trash_not_found(detail: str) -> AppError:
+    return AppError("WHACK_TRASH_NOT_FOUND", detail)
+
+
+def whack_data_conflict(detail: str) -> AppError:
+    """What is in the trash does not fit the records there are now: it cannot be brought back."""
+    return AppError("WHACK_DATA_CONFLICT", detail)
 
 # Codes for HTTPExceptions raised by the framework itself (404 route, 405 method, ...)
 _STATUS_CODES = {

@@ -299,7 +299,7 @@ function optional<T>(value: unknown, read: (value: unknown) => T | null): T | nu
 }
 
 /** A list where every entry must map. */
-function listOf<T>(value: unknown, read: (value: unknown) => T | null): T[] | null {
+export function listOf<T>(value: unknown, read: (value: unknown) => T | null): T[] | null {
   if (!Array.isArray(value)) return null
   const list: T[] = []
   for (const entry of value) {
@@ -1062,7 +1062,9 @@ export interface WhackTrendBucket {
   offsetS: number | null
   /** hour: 0–23. */
   hour: number | null
-  /** How long tapping went on in it: the base of every per-minute rate. */
+  /** timeline: how long the piece is; null for an hour of the day, and from a backend that does not say. */
+  spanS: number | null
+  /** How long tapping went on in it: the base of every per-minute rate. Records taken out (数据管理) make it shorter than the piece. */
   seconds: number
 }
 
@@ -1118,7 +1120,8 @@ function toTrendBucket(value: unknown, axis: WhackTrendAxis): WhackTrendBucket |
   const hour = asCount(body.hour)
   if (axis === 'timeline' && (sessionId === null || offsetS === null || offsetS < 0)) return null
   if (axis === 'hour' && (hour === null || hour > 23)) return null
-  return { sessionId, start: asText(body.start), offsetS, hour, seconds }
+  const spanS = asFiniteNumber(body.span_s)
+  return { sessionId, start: asText(body.start), offsetS, hour, spanS: spanS !== null && spanS >= 0 ? spanS : null, seconds }
 }
 
 function toTrendCell(value: unknown): WhackTrendCell | null {
@@ -1171,7 +1174,12 @@ export interface WhackSessionRow {
   id: number
   startedAt: string
   endedAt: string | null
+  /** Start to end; null when it never ended (still going on, or the backend stopped under it). */
   durationS: number | null
+  /** How long it went on: till it ended, or its last record. */
+  lastedS: number
+  /** How much of lastedS was taken out since (数据管理): it no longer counts as time spent tapping. */
+  purgedS: number
   device: string | null
   model: string | null
   frameWidth: number | null
@@ -1187,7 +1195,7 @@ export interface WhackSessionRow {
   clicks: number
 }
 
-function toSessionRow(value: unknown): WhackSessionRow | null {
+export function toWhackSessionRow(value: unknown): WhackSessionRow | null {
   const body = untrusted<WhackSessionRowWire>(value)
   const id = asCount(body?.id)
   const startedAt = asText(body?.started_at)
@@ -1203,10 +1211,13 @@ function toSessionRow(value: unknown): WhackSessionRow | null {
   ) {
     return null
   }
+  const durationS = asFiniteNumber(body.duration_s)
   return {
-    id, startedAt, moles, killed, stolen, escaped, uncertain, clicks,
+    id, startedAt, moles, killed, stolen, escaped, uncertain, clicks, durationS,
     endedAt: asText(body.ended_at),
-    durationS: asFiniteNumber(body.duration_s),
+    // An older backend says neither: as long as it was, nothing taken out
+    lastedS: Math.max(0, asFiniteNumber(body.lasted_s) ?? durationS ?? 0),
+    purgedS: Math.max(0, asFiniteNumber(body.purged_s) ?? 0),
     device: asText(body.device),
     model: asText(body.model),
     frameWidth: asCount(body.frame_width),
@@ -1216,7 +1227,7 @@ function toSessionRow(value: unknown): WhackSessionRow | null {
 
 export function toWhackSessions(value: unknown): WhackSessionRow[] | null {
   const body = untrusted<WhackSessionsResponseWire>(value)
-  return listOf(body?.sessions, toSessionRow)
+  return listOf(body?.sessions, toWhackSessionRow)
 }
 
 export interface WhackKeyframes {

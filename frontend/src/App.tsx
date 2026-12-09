@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  ChartColumn, CircleHelp, Clapperboard, Film, FolderCog, FolderOpen, Hammer, Menu, PackageCheck, PanelLeftClose, PanelLeftOpen, RefreshCw, SquareDashedMousePointer, Tags, UploadCloud,
+  ChartColumn, CircleHelp, Clapperboard, Database, Film, FolderCog, FolderOpen, Hammer, Menu, PackageCheck, PanelLeftClose, PanelLeftOpen, RefreshCw, SquareDashedMousePointer, Tags, UploadCloud,
   WandSparkles,
 } from 'lucide-react'
 import { Dialog } from './components/Dialog'
@@ -19,10 +19,11 @@ import { SaveLocationDialog } from './features/save-location'
 import { VideoImportPanel, useUploadQueue } from './features/video-import'
 import { VideoLibraryPanel } from './features/video-library'
 import { WhackPanel } from './features/whack'
+import { WhackDataPanel, type WhackDataRequest } from './features/whack-data'
 import { WhackStatsPanel } from './features/whack-stats'
 import { useWorkbench } from './features/workbench'
 
-type View = 'annotate' | 'import' | 'videos' | 'classes' | 'auto' | 'dataset' | 'detect' | 'whack' | 'whack-stats'
+type View = 'annotate' | 'import' | 'videos' | 'classes' | 'auto' | 'dataset' | 'detect' | 'whack' | 'whack-stats' | 'whack-data'
 
 const NAVIGATION = [
   { key: 'annotate' as const, name: '标注工作台', icon: SquareDashedMousePointer, description: '逐帧画框，自动保存' },
@@ -34,6 +35,7 @@ const NAVIGATION = [
   { key: 'detect' as const, name: '检测展示', icon: Film, description: '上传测试视频，逐帧检测并生成带框成片' },
   { key: 'whack' as const, name: '打地鼠', icon: Hammer, description: '连接安卓设备，实时检测并按洞点击地鼠，记下每只打了几下' },
   { key: 'whack-stats' as const, name: '打地鼠统计', icon: ChartColumn, description: '出现与结果、每类地鼠打掉要几下（众数、占比与样本数）、随时间的变化和每一只的记录' },
+  { key: 'whack-data' as const, name: '打地鼠数据', icon: Database, description: '按场次或时间段清理不可靠的记录；清理的先进回收站，可以恢复，彻底删除才腾出空间' },
 ]
 
 /** Where a group of the navigation starts, and its name. */
@@ -79,6 +81,9 @@ export default function App() {
   const [filter, setFilter] = useState<FrameFilter>('all')
   // The model auto labelling shows next: the one picked there last, or one just exported on the dataset page
   const [autoModelPath, setAutoModelPath] = useState<string | null>(null)
+  // A piece of time picked on the statistics, on its way to the records page to be taken out
+  const [dataRequest, setDataRequest] = useState<WhackDataRequest | null>(null)
+  const takeDataRequest = useCallback(() => setDataRequest(null), [])
   const queue = useUploadQueue(() => void refreshVideos())
 
   // A reload comes back to the same page and frame
@@ -177,7 +182,10 @@ export default function App() {
           onUseModel={autoLabelWith} />}
         {connection === 'online' && view === 'detect' && <VideoDetectPanel />}
         {connection === 'online' && view === 'whack' && <WhackPanel onStats={() => navigate('whack-stats')} onAnnotate={annotate} />}
-        {connection === 'online' && view === 'whack-stats' && <WhackStatsPanel onLive={() => navigate('whack')} />}
+        {connection === 'online' && view === 'whack-stats' && <WhackStatsPanel onLive={() => navigate('whack')}
+          onPurge={request => { setDataRequest(request); navigate('whack-data') }} />}
+        {connection === 'online' && view === 'whack-data' && <WhackDataPanel onLive={() => navigate('whack')}
+          request={dataRequest} onRequestTaken={takeDataRequest} />}
       </main>
     </div>
 

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ChartLine as ChartIcon, List, LoaderCircle, Sheet, X } from 'lucide-react'
+import { ChartLine as ChartIcon, Eraser, List, LoaderCircle, Sheet, X } from 'lucide-react'
 import {
   KIND_LABELS, KINDS, TREND_AXES, getWhackTrend, type WhackEffectFilter, type WhackTrend, type WhackTrendSeries,
 } from '../../entities/whack'
@@ -254,7 +254,7 @@ function Choice<T extends string>({ id, label, options, labels, value, onChange 
  * chart, or one small chart per type; along the sessions one after the other, or by the hour of the day.
  * A piece of the timeline can be picked, and its moles listed on the 每一只 tab.
  */
-export function TrendPanel({ sessionId, effect, tick, view, onView, selected, onSelect, picked, onPick, onShowEvents, onError }: {
+export function TrendPanel({ sessionId, effect, tick, view, onView, selected, onSelect, picked, onPick, onShowEvents, onPurge, onError }: {
   sessionId: number | null
   effect: WhackEffectFilter
   /** Changes whenever the page reads everything anew. */
@@ -270,6 +270,8 @@ export function TrendPanel({ sessionId, effect, tick, view, onView, selected, on
   onPick: (window: TrendWindow | null, className?: string) => void
   /** Lists the moles of the piece picked. */
   onShowEvents: () => void
+  /** Takes the piece picked to the records page, to be taken out there; absent while that cannot be done. */
+  onPurge?: (window: TrendWindow) => void
   onError: (message: string) => void
 }) {
   const [trend, setTrend] = useState<WhackTrend | null>(null)
@@ -366,6 +368,12 @@ export function TrendPanel({ sessionId, effect, tick, view, onView, selected, on
             <button type="button" className="mg-btn mg-small mg-secondary" onClick={onShowEvents}>
               <List size={14} />看这一段的每一只
             </button>
+            {onPurge && (
+              <button type="button" className="mg-btn mg-small mg-secondary"
+                title="到「打地鼠数据」页清理这一段的记录：先看会清掉多少，再确认" onClick={() => onPurge(picked)}>
+                <Eraser size={14} />清理这一段…
+              </button>
+            )}
             <button type="button" className="mg-text-button" onClick={() => onPick(null)}><X size={13} />不选这一段</button>
           </div>
         ) : (

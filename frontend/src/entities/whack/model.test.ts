@@ -288,15 +288,16 @@ describe('whack records', () => {
     const body = {
       ok: true, session_id: null, effect: 'all', axis: 'timeline', bucket_s: 60,
       buckets: [
-        { session_id: 1, start: '2026-12-07T06:27:45-07:00', offset_s: 0, hour: null, seconds: 60 },
-        { session_id: 1, start: '2026-12-07T06:28:45-07:00', offset_s: 60, hour: null, seconds: 70 },
+        { session_id: 1, start: '2026-12-07T06:27:45-07:00', offset_s: 0, hour: null, span_s: 60, seconds: 60 },
+        { session_id: 1, start: '2026-12-07T06:28:45-07:00', offset_s: 60, hour: null, span_s: 70, seconds: 40 },
       ],
       kinds: [{ key: 'small', kind: 'small', class_name: null, cells: [cell, empty] }],
       classes: [{ key: '白熊', kind: 'boss', class_name: '白熊', cells: [empty, { ...empty, moles: 1, escaped: 1, taps: 30 }] }],
     }
     const trend = toWhackTrend(body)!
     expect([trend.axis, trend.bucketS, trend.buckets.length]).toEqual(['timeline', 60, 2])
-    expect(trend.buckets[1]).toEqual({ sessionId: 1, start: '2026-12-07T06:28:45-07:00', offsetS: 60, hour: null, seconds: 70 })
+    // 30 of its 70 seconds were taken out (数据管理): the piece is as long as it was, tapping counts for 40
+    expect(trend.buckets[1]).toEqual({ sessionId: 1, start: '2026-12-07T06:28:45-07:00', offsetS: 60, hour: null, spanS: 70, seconds: 40 })
     expect(trend.kinds[0].cells[0]).toEqual(cell)
     expect(trend.kinds[0].cells[1].median).toBeNull()
     expect([trend.classes[0].kind, trend.classes[0].className, trend.classes[0].cells[1].taps]).toEqual(['boss', '白熊', 30])
@@ -305,20 +306,27 @@ describe('whack records', () => {
     expect(toWhackTrend({ ...body, axis: 'week' })).toBeNull()
     expect(toWhackTrend({ ...body, buckets: [{ ...body.buckets[0], session_id: null }, body.buckets[1]] })).toBeNull()
     const hours = toWhackTrend({ ...body, axis: 'hour', bucket_s: null, kinds: [], classes: [],
-      buckets: [{ session_id: null, start: null, offset_s: null, hour: 6, seconds: 600 }] })!
-    expect(hours.buckets[0].hour).toBe(6)
+      buckets: [{ session_id: null, start: null, offset_s: null, hour: 6, span_s: null, seconds: 600 }] })!
+    expect([hours.buckets[0].hour, hours.buckets[0].spanS]).toEqual([6, null])
+    // An older backend does not say how long a piece is
+    const { span_s: _, ...old } = body.buckets[0]
+    expect(toWhackTrend({ ...body, buckets: [old, body.buckets[1]] })!.buckets[0].spanS).toBeNull()
     expect(toWhackTrend({ ...body, axis: 'hour', buckets: [{ ...body.buckets[0], hour: 24 }] })).toBeNull()
   })
 
   it('maps the sessions with 打掉 and 被抢 apart', () => {
-    const [row] = toWhackSessions({
-      ok: true,
-      sessions: [{ id: 2, started_at: '2026-12-06T10:00:00+08:00', ended_at: null, duration_s: null, device: null,
-        model: null, frame_width: null, frame_height: null, moles: 9, killed: 6, stolen: 1, escaped: 1, uncertain: 1,
-        clicks: 38 }],
-    })!
+    const wire = { id: 2, started_at: '2026-12-06T10:00:00+08:00', ended_at: null, duration_s: null, lasted_s: 412.5,
+      purged_s: 120, device: null, model: null, frame_width: null, frame_height: null, moles: 9, killed: 6, stolen: 1,
+      escaped: 1, uncertain: 1, clicks: 38 }
+    const [row] = toWhackSessions({ ok: true, sessions: [wire] })!
     expect([row.killed, row.stolen, row.escaped]).toEqual([6, 1, 1])
-    expect(toWhackSessions({ ok: true, sessions: [{ ...row, stolen: undefined }] })).toBeNull()
+    // It never ended: it lasted till its last record, and two minutes of that were taken out since
+    expect([row.durationS, row.lastedS, row.purgedS]).toEqual([null, 412.5, 120])
+    expect(toWhackSessions({ ok: true, sessions: [{ ...wire, stolen: undefined }] })).toBeNull()
+    // An older backend says neither: as long as it was, nothing taken out
+    const { lasted_s: _, purged_s: __, ...old } = wire
+    const [before] = toWhackSessions({ ok: true, sessions: [{ ...old, duration_s: 300 }] })!
+    expect([before.lastedS, before.purgedS]).toEqual([300, 0])
   })
 
   it('keeps keyframe links on our own API only', () => {

@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import dataclasses
 import time
+from datetime import datetime, timedelta
 from unittest import mock
 
 from app.core.config.settings import AutoLabelSettings, Settings
 from app.core import errors
 from app.services.whack.config import DEFAULT_HOLES
 from tests.support import AppCase, box
+from tests.test_whack_store import INFO, settled
 from tests.whack_support import (
     BEAR,
     DOG,
@@ -595,3 +597,168 @@ class ClipCase(WhackCase):
         second = self.keep()["video"]
         self.assertNotEqual(first["key"], second["key"])
         self.assertEqual(len(self.client.get("/api/videos").json()["videos"]), 2)
+
+
+class DataCase(WhackCase):
+    """数据管理: records out of the database into the trash and back, by the requests the page makes."""
+
+    def play(self) -> int:
+        """A short game played to its end and stopped: the session."""
+        game = FakeGame(script=[Spawn(0.2, 0, MOUSE, 3), Spawn(0.4, 4, MOLE, 2)])
+        self.fast()
+        self.connect(game)
+        session = self.client.post("/api/whack/start").json()["session"]["id"]
+        self.wait_for(lambda status: game.over and status["loop"]["pending"] == 0
+                      and all(slot["state"] in ("empty", "cooldown") for slot in status["slots"]), timeout=15)
+        self.assertEqual(self.client.post("/api/whack/stop").status_code, 200)
+        self.assertTrue(self.engine.store.flush())
+        return session
+
+    def data(self) -> dict:
+        response = self.client.get("/api/whack/data")
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_nothing_yet(self) -> None:
+        data = self.data()
+        self.assertEqual((data["busy"], data["sessions"], data["trash"], data["trash_bytes"]), (None, [], [], 0))
+        self.assertEqual(data["totals"], {"sessions": 0, "moles": 0, "clicks": 0, "keyframes": 0, "keyframe_bytes": 0,
+                                          "db_bytes": 0, "first_at": None, "last_at": None})
+        self.assertEqual(self.client.post("/api/whack/data/preview", json={"scope": "all"}).json()["moles"], 0)
+        self.assertFails(self.client.post("/api/whack/data/purge", json={"scope": "all"}), 422, "VALIDATION_ERROR")
+        self.assertEqual(self.client.delete("/api/whack/data/trash").json()["discarded"], 0)
+
+    def test_out_and_back(self) -> None:
+        session = self.play()
+        data = self.data()
+        [row] = data["sessions"]
+        self.assertEqual((data["busy"], row["id"], row["moles"], row["running"]), (None, session, 2, False))
+        self.assertEqual((data["totals"]["sessions"], data["totals"]["moles"]), (1, 2))
+        self.assertGreater(row["keyframes"], 0)
+        self.assertEqual(data["totals"]["keyframe_bytes"], row["keyframe_bytes"])
+        events = self.events(session)
+        taps = sum(event["clicks"] for event in events)
+        picture = events[0]["keyframes"]["appear"]
+        status = self.status()
+        self.assertEqual((len(status["recent"]), status["last_session"]["id"]), (2, session))
+
+        picked = {"scope": "sessions", "session_ids": [session]}
+        preview = self.client.post("/api/whack/data/preview", json=picked).json()
+        self.assertEqual((preview["sessions"], preview["whole_sessions"], preview["moles"], preview["clicks"]),
+                         (1, 1, 2, taps))
+        self.assertEqual(self.data()["sessions"], data["sessions"])  # looking changed nothing
+        purged = self.client.post("/api/whack/data/purge", json=picked)
+        self.assertEqual(purged.status_code, 200, purged.text)
+        body = purged.json()
+        entry = body["entry"]
+        self.assertEqual((entry["scope"], entry["session_ids"], entry["whole_session_ids"], entry["moles"],
+                          entry["clicks"], entry["keyframes"]), ("sessions", [session], [session], 2, taps, row["keyframes"]))
+        self.assertEqual((body["sessions"], body["trash"], body["trash_bytes"], body["discarded"]),
+                         ([], [entry], entry["bytes"], 0))
+        # nothing of it is left on the other pages
+        status = self.status()
+        self.assertEqual((status["recent"], status["last_session"], status["store_error"]), ([], None, None))
+        self.assertEqual(self.client.get("/api/whack/sessions").json()["sessions"], [])
+        self.assertEqual(self.client.get("/api/whack/stats").json()["total_moles"], 0)
+        self.assertFails(self.client.get(picture), 404, "KEYFRAME_NOT_FOUND")
+
+        restored = self.client.post(f"/api/whack/data/trash/{entry['name']}/restore")
+        self.assertEqual(restored.status_code, 200, restored.text)
+        body = restored.json()
+        self.assertEqual((body["entry"], body["trash"], body["sessions"]), (entry, [], data["sessions"]))
+        self.assertEqual(self.events(session), events)
+        self.assertEqual(self.client.get(picture).status_code, 200)
+
+        # and for good
+        entry = self.client.post("/api/whack/data/purge", json={"scope": "all"}).json()["entry"]
+        gone = self.client.delete(f"/api/whack/data/trash/{entry['name']}")
+        self.assertEqual(gone.status_code, 200, gone.text)
+        self.assertEqual((gone.json()["discarded"], gone.json()["entry"], gone.json()["trash"]), (1, None, []))
+        self.assertFails(self.client.post(f"/api/whack/data/trash/{entry['name']}/restore"), 404,
+                         "WHACK_TRASH_NOT_FOUND")
+        self.assertFalse((self.temp / "whack" / "trash").exists())
+        self.assertFalse(any((self.temp / "whack" / "keyframes").rglob("*.jpg")))
+
+    def test_a_stretch_of_time(self) -> None:
+        store = self.engine.store
+        session = store.begin_session(INFO, 100.0)
+        for at, taps in ((10, 3), (130, 2), (200, 5), (400, 1)):
+            store.record(settled(session, "老鼠", taps, at=100.0 + at), keyframes=True)
+        store.end_session(session, 700.0)
+        self.assertTrue(store.flush())
+        [row] = self.data()["sessions"]
+        self.assertEqual((row["lasted_s"], row["purged_s"], row["keyframes"]), (600.0, 0.0, 12))
+        # as the page's time picker gives them: local time, no zone
+        began = datetime.fromisoformat(row["started_at"]).replace(tzinfo=None)
+        self.assertEqual(datetime.fromisoformat(row["until"]).replace(tzinfo=None), began + timedelta(seconds=600))
+        picked = {"scope": "range", "start": (began + timedelta(seconds=120)).isoformat(),
+                  "end": (began + timedelta(seconds=300)).isoformat()}
+        preview = self.client.post("/api/whack/data/preview", json=picked).json()
+        self.assertEqual((preview["whole_sessions"], preview["moles"], preview["clicks"], preview["keyframes"],
+                          preview["seconds"]), (0, 2, 7, 6, 180.0))
+
+        purged = self.client.post("/api/whack/data/purge", json=picked)
+        self.assertEqual(purged.status_code, 200, purged.text)
+        body = purged.json()
+        entry = body["entry"]
+        self.assertEqual((entry["scope"], entry["session_ids"], entry["whole_session_ids"], entry["moles"]),
+                         ("range", [session], [], 2))
+        self.assertEqual(datetime.fromisoformat(entry["start"]).replace(tzinfo=None), began + timedelta(seconds=120))
+        [row] = body["sessions"]
+        self.assertEqual((row["moles"], row["clicks"], row["lasted_s"], row["purged_s"], row["keyframes"]),
+                         (2, 4, 600.0, 180.0, 6))
+        self.assertEqual(self.client.get("/api/whack/sessions").json()["sessions"][0]["purged_s"], 180.0)
+        self.assertEqual(self.client.get("/api/whack/stats").json()["summary"]["seconds"], 420.0)
+        trend = self.client.get("/api/whack/trend", params={"bucket_s": 300}).json()
+        self.assertEqual([bucket["seconds"] for bucket in trend["buckets"]], [120.0, 300.0])
+
+        body = self.client.post(f"/api/whack/data/trash/{entry['name']}/restore").json()
+        self.assertEqual([(row["moles"], row["purged_s"]) for row in body["sessions"]], [(4, 0.0)])
+        self.assertEqual(self.client.get("/api/whack/stats").json()["summary"]["seconds"], 600.0)
+
+    def test_not_while_tapping(self) -> None:
+        self.fast()
+        self.connect(FakeGame(script=[Spawn(0.2, 0, MOUSE, 3)]))
+        session = self.client.post("/api/whack/start").json()["session"]["id"]
+        self.wait_for(lambda status: status["session"]["killed"] == 1)
+        self.assertTrue(self.engine.store.flush())
+        data = self.data()
+        self.assertEqual((data["busy"], [(row["id"], row["running"]) for row in data["sessions"]]),
+                         ("tapping", [(session, True)]))
+        self.assertFails(self.client.post("/api/whack/data/purge", json={"scope": "all"}), 409, "WHACK_BUSY")
+        self.assertFails(self.client.post("/api/whack/data/trash/20260101-000000/restore"), 409, "WHACK_BUSY")
+        self.assertEqual(self.client.delete("/api/whack/data/trash").status_code, 200)  # the trash is another matter
+        self.assertEqual(self.client.post("/api/whack/data/preview", json={"scope": "all"}).json()["moles"], 1)
+
+        self.assertEqual(self.client.post("/api/whack/stop").status_code, 200)
+        purged = self.client.post("/api/whack/data/purge", json={"scope": "all"})
+        self.assertEqual(purged.status_code, 200, purged.text)
+        self.assertEqual((purged.json()["busy"], purged.json()["entry"]["whole_session_ids"]), (None, [session]))
+        # the next session does not take the number of the one in the trash
+        again = self.client.post("/api/whack/start").json()["session"]["id"]
+        self.assertEqual(again, session + 1)
+        self.client.post("/api/whack/stop")
+
+    def test_no_session_starts_while_records_are_tidied(self) -> None:
+        self.connect(FakeGame(script=[]))
+        with self.engine._quiet():
+            self.assertEqual(self.data()["busy"], "tidying")
+            self.assertFails(self.client.post("/api/whack/start"), 409, "WHACK_BUSY")
+            self.assertFails(self.client.post("/api/whack/data/purge", json={"scope": "all"}), 409, "WHACK_BUSY")
+            self.assertFails(self.client.delete("/api/whack/data/trash"), 409, "WHACK_BUSY")
+        self.assertIsNone(self.data()["busy"])
+        with self.engine._quiet(records=False):  # emptying the trash holds no session up
+            self.assertEqual(self.client.post("/api/whack/start").status_code, 200)
+        self.client.post("/api/whack/stop")
+
+    def test_requests_that_make_no_sense(self) -> None:
+        for body in ({"scope": "sessions"}, {"scope": "range"}, {"scope": "week"}, {"scope": "all", "session_ids": [1]},
+                     {"scope": "all", "more": 1}, {"scope": "sessions", "session_ids": [0]}, {"scope": "range", "start": "noon"},
+                     {"scope": "range", "start": "2026-12-08T12:00:00", "end": "2026-12-08T11:00:00"}, {}):
+            for what in ("preview", "purge"):
+                with self.subTest(body=body, what=what):
+                    self.assertFails(self.client.post(f"/api/whack/data/{what}", json=body), 422, "VALIDATION_ERROR")
+        for name in ("20260101-000000", "a.b", "数据"):
+            with self.subTest(name=name):
+                self.assertFails(self.client.post(f"/api/whack/data/trash/{name}/restore"), 404, "WHACK_TRASH_NOT_FOUND")
+                self.assertFails(self.client.delete(f"/api/whack/data/trash/{name}"), 404, "WHACK_TRASH_NOT_FOUND")

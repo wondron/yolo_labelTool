@@ -13,6 +13,11 @@ Ids are handed out here, before the rows are written, so a keyframe can carry it
 
 A small mole (小怪) is recorded in a hole (slot 0, 1 …), a boss (大怪) in a boss place (slot -1, -2 …): the
 kind of a record is what the tracker made of it then, whatever the roles of the classes are now.
+
+Records can be taken out again (数据管理, cleanup.py). A span of time taken out of a session that stays is
+written down in purges, and the reads here leave it out of the time spent tapping, so rates per minute stay
+right. Ids are never handed out twice (meta keeps the highest ones): what was taken out can come back under
+the ids it had, and its keyframes never meet those of later records.
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ import re
 import sqlite3
 import statistics
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -64,8 +69,7 @@ MAX_PIECES = 1000
 # would make a per-minute rate out of one or two moles
 TAIL_SHARE = 1 / 3
 
-SCHEMA = """
-PRAGMA journal_mode = WAL;
+TABLES = """
 CREATE TABLE IF NOT EXISTS sessions (
     id INTEGER PRIMARY KEY,
     started_at TEXT NOT NULL,            -- local time, ISO 8601
@@ -131,7 +135,24 @@ CREATE TABLE IF NOT EXISTS clicks (
     UNIQUE (mole_id, n)
 );
 CREATE INDEX IF NOT EXISTS clicks_by_session ON clicks (session_id);
+CREATE TABLE IF NOT EXISTS purges (
+    id INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    t_from REAL NOT NULL,                -- the session's clock: the moles first seen in [t_from, t_to) were
+    t_to REAL NOT NULL,                  -- taken out, and that stretch no longer counts as time spent tapping
+    trash TEXT,                          -- the trash entry that holds them; NULL once that is gone for good
+    created_at TEXT NOT NULL,
+    CHECK (t_to > t_from)
+);
+CREATE INDEX IF NOT EXISTS purges_by_session ON purges (session_id);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,                -- last_session, last_mole: the highest ids ever handed out
+    value INTEGER NOT NULL
+);
 """
+SCHEMA = "PRAGMA journal_mode = WAL;" + TABLES
+# meta key → the table whose ids it remembers
+ID_KEYS = (("last_session", "sessions"), ("last_mole", "mole_events"))
 
 
 def _now() -> str:
@@ -294,7 +315,61 @@ def hours_covered(start: datetime, duration: float) -> dict[int, float]:
     return covered
 
 
-def _local_time(text: str) -> datetime | None:
+def kept(duration: float, cuts: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
+    """What is left of a session of `duration` seconds once the stretches taken out of it are gone: the
+    stretches that still count, in order. All in seconds from the session's start."""
+    left: list[tuple[float, float]] = []
+    at = 0.0
+    for low, high in sorted((max(0.0, low), min(duration, high)) for low, high in cuts):
+        if high <= low:
+            continue
+        if low > at:
+            left.append((at, low))
+        at = max(at, high)
+    if at < duration:
+        left.append((at, duration))
+    return left
+
+
+def overlap(spans: Iterable[tuple[float, float]], low: float, high: float) -> float:
+    """Seconds of [low, high) that lie in the spans."""
+    return sum(max(0.0, min(high, end) - max(low, start)) for start, end in spans)
+
+
+def duration_of(row: sqlite3.Row) -> float:
+    """How long a session went on: till it ended, or (never ended: the backend stopped) its last outcome.
+    The row has t_start, t_end and last (its latest t_decided)."""
+    return max([0.0, *(end - row["t_start"] for end in (row["t_end"], row["last"]) if end is not None)])
+
+
+def cuts_of(connection: sqlite3.Connection, session_id: int | None = None) -> dict[int, list[tuple[float, float]]]:
+    """The stretches taken out of each session (purges), in seconds from its start."""
+    where, params = ("WHERE p.session_id = ?", [session_id]) if session_id is not None else ("", [])
+    cuts: dict[int, list[tuple[float, float]]] = {}
+    for sid, low, high in connection.execute(
+            "SELECT p.session_id, p.t_from - s.t_start, p.t_to - s.t_start FROM purges p"
+            f" JOIN sessions s ON s.id = p.session_id {where}", params):
+        cuts.setdefault(sid, []).append((low, high))
+    return cuts
+
+
+def last_id(connection: sqlite3.Connection, table: str, key: str) -> int:
+    """The highest id ever handed out in `table`, also when the row that had it was taken out since."""
+    highest = connection.execute(f"SELECT COALESCE(MAX(id), 0) FROM {table}").fetchone()[0]
+    noted = connection.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return max(highest, noted[0] if noted else 0)
+
+
+def keep_ids(connection: sqlite3.Connection) -> None:
+    """Writes down the highest ids there are, before rows leave the tables: see last_id."""
+    for key, table in ID_KEYS:
+        connection.execute(
+            f"INSERT INTO meta (key, value) VALUES (?, (SELECT COALESCE(MAX(id), 0) FROM {table}))"
+            " ON CONFLICT (key) DO UPDATE SET value = MAX(value, excluded.value)", (key,))
+
+
+def local_time(text: str) -> datetime | None:
+    """A started_at as a moment with its zone (one without a zone is taken as local time)."""
     try:
         moment = datetime.fromisoformat(text)
     except (TypeError, ValueError):
@@ -350,28 +425,75 @@ class WhackStore:
         self._next_mole = 0
         self.error: str | None = None  # the last write that failed, for the page
         self.written = 0
+        self._schema_lock = threading.Lock()
+        self._schema_ready = False
+        # Sessions taken out whole (数据管理): a late outcome of one has no session to go to, and is dropped
+        self._gone: frozenset[int] = frozenset()
+        # The highest session and mole ids kept outside the database (the trash): new ones go past them too
+        self.id_floor: Callable[[], tuple[int, int]] | None = None
 
     # -- writing ------------------------------------------------------------------------------
+
+    def ensure_schema(self, *, create: bool = False) -> bool:
+        """The database has every table: a new one is made (create), one written by an older version gains
+        the tables it lacks. False: there is no database, and none was to be made. Once per process."""
+        with self._schema_lock:
+            if not self.path.is_file():
+                self._schema_ready = False
+                if not create:
+                    return False
+            if self._schema_ready:
+                return True
+            try:
+                self.directory.mkdir(parents=True, exist_ok=True)
+                connection = sqlite3.connect(self.path, timeout=10.0)
+                try:
+                    connection.executescript(SCHEMA)
+                finally:
+                    connection.close()
+            except OSError as exc:
+                raise errors.storage_error(exc) from exc
+            except sqlite3.Error as exc:
+                logger.exception("cannot open %s", self.path)
+                raise errors.internal_error(f"cannot open {self.path}: {exc}") from exc
+            self._schema_ready = True
+            return True
 
     def _open_locked(self) -> None:
         if self._thread is not None:
             return
+        self.ensure_schema(create=True)
         try:
-            self.directory.mkdir(parents=True, exist_ok=True)
-            connection = sqlite3.connect(self.path)
+            connection = sqlite3.connect(self.path, timeout=10.0)
             try:
-                connection.executescript(SCHEMA)
-                self._next_session = connection.execute("SELECT COALESCE(MAX(id), 0) FROM sessions").fetchone()[0]
-                self._next_mole = connection.execute("SELECT COALESCE(MAX(id), 0) FROM mole_events").fetchone()[0]
+                # Never an id twice: past the highest there is, and past those taken out since
+                self._next_session = max(self._next_session, last_id(connection, "sessions", "last_session"))
+                self._next_mole = max(self._next_mole, last_id(connection, "mole_events", "last_mole"))
             finally:
                 connection.close()
-        except OSError as exc:
-            raise errors.storage_error(exc) from exc
         except sqlite3.Error as exc:
             logger.exception("cannot open %s", self.path)
             raise errors.internal_error(f"cannot open {self.path}: {exc}") from exc
+        if self.id_floor is not None:
+            session_floor, mole_floor = self.id_floor()
+            self._next_session = max(self._next_session, session_floor)
+            self._next_mole = max(self._next_mole, mole_floor)
         self._thread = threading.Thread(target=self._run, name="whack-store", daemon=True)
         self._thread.start()
+
+    def raise_ids(self, session_id: int, mole_id: int) -> None:
+        """Records came back (数据管理) with ids up to these: the next ones go past them."""
+        with self._lock:
+            self._next_session = max(self._next_session, session_id)
+            self._next_mole = max(self._next_mole, mole_id)
+
+    def forget_sessions(self, session_ids: Iterable[int]) -> None:
+        """These sessions were taken out whole: what the loop still hands over for them is dropped."""
+        self._gone = self._gone | frozenset(session_ids)
+
+    def recall_sessions(self, session_ids: Iterable[int]) -> None:
+        """These sessions are back."""
+        self._gone = self._gone - frozenset(session_ids)
 
     def begin_session(self, info: SessionInfo, t_start: float) -> int:
         with self._lock:
@@ -458,7 +580,11 @@ class WhackStore:
                 connection.execute("UPDATE sessions SET ended_at = ?, t_end = ? WHERE id = ?",
                                    (item.ended_at, item.t_end, item.session_id))
             elif isinstance(item, _Mole):
-                self._write_mole(connection, item)
+                if item.settled.session_id in self._gone:
+                    logger.info("a late record of session %d is dropped: the session was taken out",
+                                item.settled.session_id)
+                else:
+                    self._write_mole(connection, item)
         except (sqlite3.Error, OSError) as exc:
             self._failed(f"写入打地鼠记录失败：{exc}")
 
@@ -526,7 +652,7 @@ class WhackStore:
     # -- reading ------------------------------------------------------------------------------
 
     def _reader(self) -> sqlite3.Connection | None:
-        if not self.path.is_file():
+        if not self.ensure_schema():
             return None
         connection = sqlite3.connect(self.path, timeout=5.0)
         connection.row_factory = sqlite3.Row
@@ -538,8 +664,9 @@ class WhackStore:
         how many escaped or stayed uncertain, all the taps it got (and on which results they went) and
         whether it is a boss. Uncertain moles are never in a sample.
 
-        summary: the sessions with records in the range, how long tapping went on in them, and how long
-        after an animal was first seen our first tap fell on it (the median; uncertain ones left out)."""
+        summary: the sessions with records in the range, how long tapping went on in them (the stretches
+        taken out of them left out), and how long after an animal was first seen our first tap fell on it
+        (the median; uncertain ones left out)."""
         connection = self._reader()
         if connection is None:
             return {"classes": [], "total_samples": 0, "total_moles": 0, "reasons": {},
@@ -562,10 +689,11 @@ class WhackStore:
                 f" GROUP BY reason", params,
             ).fetchall()
             spans = connection.execute(
-                "SELECT s.t_start, s.t_end, MAX(m.t_decided) AS last FROM sessions s"
+                "SELECT s.id, s.t_start, s.t_end, MAX(m.t_decided) AS last FROM sessions s"
                 " JOIN mole_events m ON m.session_id = s.id"
                 f" {'WHERE s.id = ?' if session_id is not None else ''} GROUP BY s.id", params,
             ).fetchall()
+            cuts = cuts_of(connection, session_id)
             delays = connection.execute(
                 f"SELECT t_first_click - t_appear FROM mole_events WHERE {where} AND outcome != 'uncertain'"
                 f" AND t_first_click IS NOT NULL", params,
@@ -626,9 +754,8 @@ class WhackStore:
                 "escaped": item["escaped"], "uncertain": item["uncertain"],
             })
         out.sort(key=lambda item: (-item["samples"], item["class_name"]))
-        # How long each session went on: till it ended, or (never ended: the backend stopped) its last outcome
-        seconds = sum(max([0.0, *(end - row["t_start"] for end in (row["t_end"], row["last"]) if end is not None)])
-                      for row in spans)
+        # How long tapping went on: each session as long as it lasted, less the stretches taken out of it
+        seconds = sum(high - low for row in spans for low, high in kept(duration_of(row), cuts.get(row["id"], ())))
         waits = [row[0] for row in delays if row[0] is not None]
         return {
             "classes": out,
@@ -649,8 +776,10 @@ class WhackStore:
         whole session is one piece; None: auto_width), sessions one after the other. axis hour: the hours
         of the day (local time), all sessions together. A mole is in the piece it was first seen in.
 
-        Per piece: how long tapping went on in it (for rates), and per series the moles by result, all
-        the taps on them, and how many taps the killed ones took (the effect_role ones when given)."""
+        Per piece: how long it is (span_s, timeline only: its width, or what was left of the session), how
+        long tapping went on in it (seconds, for rates: a stretch taken out of the session does not count),
+        and per series the moles by result, all the taps on them, and how many taps the killed ones took
+        (the effect_role ones when given)."""
         if axis not in TREND_AXES:
             raise errors.validation_error(f"axis 只能是 {' / '.join(TREND_AXES)}")
         empty: dict[str, Any] = {"axis": axis, "width": None, "buckets": [], "kinds": [], "classes": []}
@@ -668,15 +797,14 @@ class WhackStore:
                 f" m.effect_role, m.clicks FROM mole_events m JOIN sessions s ON s.id = m.session_id {where}",
                 params,
             ).fetchall()
+            cuts = cuts_of(connection, session_id)
         finally:
             connection.close()
         if not sessions:
             return empty
-        # How long each one went on: till it ended, or (never ended: the backend stopped) its last outcome
-        durations = {
-            row["id"]: max([0.0, *(end - row["t_start"] for end in (row["t_end"], row["last"]) if end is not None)])
-            for row in sessions
-        }
+        durations = {row["id"]: duration_of(row) for row in sessions}
+        # What still counts of each one: all of it, less the stretches taken out
+        spans = {sid: kept(duration, cuts.get(sid, ())) for sid, duration in durations.items()}
         buckets: list[dict[str, Any]] = []
         if axis == "timeline":
             width = auto_width(durations.values()) if width is None else width
@@ -687,15 +815,16 @@ class WhackStore:
                     f"按每段 {width} 秒会分成 {total} 段，最多 {MAX_PIECES} 段：请选大一点的时间粒度")
             first: dict[int, int] = {}
             for row in sessions:
-                sid, start = row["id"], _local_time(row["started_at"])
+                sid, start = row["id"], local_time(row["started_at"])
                 first[sid] = len(buckets)
                 for k in range(counts[sid]):
                     offset = k * width
+                    end = durations[sid] if k == counts[sid] - 1 else offset + width  # the last one takes the rest
                     buckets.append({
                         "session_id": sid,
                         "start": start and (start + timedelta(seconds=offset)).isoformat(timespec="seconds"),
-                        "offset_s": float(offset), "hour": None,
-                        "seconds": round(durations[sid] - offset if k == counts[sid] - 1 else float(width), 1),
+                        "offset_s": float(offset), "hour": None, "span_s": round(end - offset, 1),
+                        "seconds": round(overlap(spans[sid], offset, end), 1),
                     })
 
             def place(sid: int, rel: float) -> int | None:
@@ -703,11 +832,12 @@ class WhackStore:
                     return first[sid]
                 return first[sid] + min(counts[sid] - 1, max(0, int(rel // width)))
         else:
-            starts = {row["id"]: start for row in sessions if (start := _local_time(row["started_at"])) is not None}
+            starts = {row["id"]: start for row in sessions if (start := local_time(row["started_at"])) is not None}
             covered: dict[int, float] = {}
             for sid, start in starts.items():
-                for hour, seconds in hours_covered(start, durations[sid]).items():
-                    covered[hour] = covered.get(hour, 0.0) + seconds
+                for low, high in spans[sid]:
+                    for hour, seconds in hours_covered(start + timedelta(seconds=low), high - low).items():
+                        covered[hour] = covered.get(hour, 0.0) + seconds
 
             def hour_of(sid: int, rel: float) -> int | None:
                 start = starts.get(sid)
@@ -717,7 +847,7 @@ class WhackStore:
 
             hours = sorted(set(covered) | {hour for sid, rel, *_ in moles if (hour := hour_of(sid, rel)) is not None})
             index = {hour: position for position, hour in enumerate(hours)}
-            buckets = [{"session_id": None, "start": None, "offset_s": None, "hour": hour,
+            buckets = [{"session_id": None, "start": None, "offset_s": None, "hour": hour, "span_s": None,
                         "seconds": round(covered.get(hour, 0.0), 1)} for hour in hours]
 
             def place(sid: int, rel: float) -> int | None:
@@ -754,6 +884,8 @@ class WhackStore:
         }
 
     def sessions(self, limit: int = 100) -> list[dict[str, Any]]:
+        """The sessions, newest first. lasted_s: how long each went on (till it ended, or its last outcome
+        when it never did); purged_s: how much of that was taken out since (数据管理)."""
         connection = self._reader()
         if connection is None:
             return []
@@ -768,15 +900,23 @@ class WhackStore:
                 "  AND m.effect_role = 'kill_other') AS stolen,"
                 " (SELECT COUNT(*) FROM mole_events m WHERE m.session_id = s.id AND m.outcome = 'escaped') AS escaped,"
                 " (SELECT COUNT(*) FROM mole_events m WHERE m.session_id = s.id AND m.outcome = 'uncertain') AS uncertain,"
-                " (SELECT COUNT(*) FROM clicks c WHERE c.session_id = s.id) AS clicks"
+                " (SELECT COUNT(*) FROM clicks c WHERE c.session_id = s.id) AS clicks,"
+                " (SELECT MAX(m.t_decided) FROM mole_events m WHERE m.session_id = s.id) AS last"
                 " FROM sessions s ORDER BY s.id DESC LIMIT ?", (limit,),
             ).fetchall()
+            cuts = cuts_of(connection)
         finally:
             connection.close()
+
+        def purged(row: sqlite3.Row) -> float:
+            duration = duration_of(row)
+            return round(duration - sum(high - low for low, high in kept(duration, cuts.get(row["id"], ()))), 1)
+
         return [
             {
                 "id": row["id"], "started_at": row["started_at"], "ended_at": row["ended_at"],
                 "duration_s": round(row["t_end"] - row["t_start"], 1) if row["t_end"] is not None else None,
+                "lasted_s": round(duration_of(row), 1), "purged_s": purged(row),
                 "device": row["device"], "model": row["model"], "frame_width": row["frame_width"],
                 "frame_height": row["frame_height"], "moles": row["moles"], "killed": row["killed"],
                 "stolen": row["stolen"], "escaped": row["escaped"], "uncertain": row["uncertain"],
@@ -816,6 +956,18 @@ class WhackStore:
         finally:
             connection.close()
         return [self._event(row) for row in rows]
+
+    def known(self, mole_ids: Iterable[int]) -> set[int]:
+        """Which of these moles are in the database (a few ids: what the page shows as the latest ones)."""
+        ids = sorted(set(mole_ids))
+        connection = self._reader() if ids else None
+        if connection is None:
+            return set()
+        try:
+            marks = ", ".join("?" * len(ids))
+            return {row[0] for row in connection.execute(f"SELECT id FROM mole_events WHERE id IN ({marks})", ids)}
+        finally:
+            connection.close()
 
     def event(self, mole_id: int) -> dict[str, Any] | None:
         """One mole with its taps."""

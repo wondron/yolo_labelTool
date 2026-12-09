@@ -1,0 +1,63 @@
+/* 打地鼠数据: the records session by session, and the trash. The bar and its key are the statistics page's. */
+.wd-page { display: flex; flex-direction: column; gap: 14px; }
+.wd-page > .message-banner, .wd-page .mg-metrics, .wd-toolbar { margin-bottom: 0; }
+.wd-page .mg-info { margin-top: 0; }
+.wd-none { padding: 18px; }
+.wd-legend { padding: 10px 18px 10px; border-bottom: 1px solid #edf0f5; }
+.wd-heading-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* A row is read across: its figures stay on one line and sit in its middle */
+.wd-table td, .wd-table th { vertical-align: middle; }
+.wd-table th[scope='row'] {
+  background: transparent; border-bottom: 1px solid #edf0f5; color: #223046; font-weight: 600; white-space: nowrap;
+}
+.wd-table tbody tr:last-child th[scope='row'] { border-bottom: 0; }
+.wd-table .wd-check { width: 1%; padding-right: 0; }
+.wd-check input { display: block; width: 16px; height: 16px; margin: 0; accent-color: var(--primary); cursor: pointer; }
+.wd-check input:disabled { cursor: not-allowed; }
+.wd-row-picked, .wd-table tbody .wd-row-picked:hover { background: #eef4ff; }
+/* The session being played: a neutral tag, said in words */
+.wd-tag {
+  display: inline-block; margin-left: 8px; padding: 0 6px; border-radius: 4px; background: var(--primary-soft);
+  color: #23406f; font-size: 11px; font-weight: 600; line-height: 18px; vertical-align: 1px;
+}
+.wd-sub { display: block; margin-top: 1px; color: var(--muted); font-size: 12px; line-height: 1.5; white-space: normal; }
+.wd-problem { color: #8a5f2c; }
+.wd-entry { min-width: 260px; }
+.wd-entry-title { color: #223046; font-weight: 600; }
+.wd-table .wd-actions { text-align: right; white-space: nowrap; }
+.wd-actions > * + * { margin-left: 14px; }
+.wd-actions .mg-btn { vertical-align: middle; }
+.wd-danger { color: #b42318; }
+
+/* Dialogs: what is asked for, then what it comes to */
+.wd-dialog > p + p { margin-top: 8px; }
+.wd-dialog .mg-field > select {
+  display: block; width: 100%; min-height: 38px; margin-top: 7px; padding: 7px 10px; border: 1px solid #d7e0ee;
+  border-radius: 10px; background: #fff; color: #223046; font-size: 14px; font-weight: 600; text-overflow: ellipsis;
+}
+.wd-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
+.wd-hint { margin-top: 8px; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+.wd-hint .mg-text-button { margin-left: 10px; padding: 0; font-size: 12.5px; }
+.wd-preview {
+  min-height: 46px; margin-top: 14px; padding: 9px 12px; border: 1px solid #e3e9f3; border-radius: 9px;
+  background: #fbfcfe; color: #334155;
+}
+.wd-preview strong { color: #161a1d; }
+.wd-preview-wait { display: flex; align-items: center; gap: 6px; }
+.wd-preview-bad { color: #a1554a; font-size: 13px; line-height: 1.7; }
+.wd-parts {
+  max-height: 190px; margin: 8px 0 0; padding: 0; overflow-y: auto; list-style: none; border-top: 1px solid #edf0f5;
+  font-size: 13px; line-height: 1.6;
+}
+.wd-parts li {
+  display: grid; grid-template-columns: minmax(170px, auto) minmax(0, 1fr); gap: 2px 14px; padding: 6px 0;
+  border-bottom: 1px solid #f1f4f8;
+}
+.wd-parts li:last-child { border-bottom: 0; }
+.wd-parts li > span:first-child { color: #223046; font-weight: 600; white-space: nowrap; }
+.wd-parts small { margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400; }
+
+@media (max-width: 560px) {
+  .wd-range, .wd-parts li { grid-template-columns: minmax(0, 1fr); }
+}

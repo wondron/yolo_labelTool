@@ -3,8 +3,15 @@ export {
   getWhackConfig, putWhackConfig, resetWhackConfig, getWhackHoles, putWhackHoles, resetWhackHoles,
   calibrateWhackHoles, saveWhackClip, getWhackStats, getWhackTrend, getWhackSessions, getWhackEvents, getWhackEvent,
   getWhackFlows, putWhackFlows, runWhackFlow, cancelWhackFlow, operateWhack,
+  getWhackData, previewWhackPurge, purgeWhackData, restoreWhackTrash, discardWhackTrash,
   whackPreviewUrl, whackKeyframeUrl, whackSocketUrl, type WhackEventsQuery, type WhackTrendQuery,
 } from './api'
+export {
+  toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, toWhackTrashEntry,
+  type WhackDataScope, type WhackDataBusy, type WhackTrashScope, type WhackDataSelection, type WhackDataSession,
+  type WhackTrashEntry, type WhackDataTotals, type WhackData, type WhackDataChange, type WhackDataPart,
+  type WhackDataPreview,
+} from './data'
 export {
   TRIGGER_KINDS, STEP_KINDS, TRIGGER_KIND_LABELS, STEP_KIND_LABELS, FLOW_STATUS_LABELS, MAX_FLOWS, MAX_STEPS, MAX_NAME,
   MAX_NOTE, CONFIDENCE_RANGE, HOLD_RANGE_MS, COOLDOWN_RANGE_MS, STEP_MS, toWhackFlow, toWhackFlows, toFlowRun,

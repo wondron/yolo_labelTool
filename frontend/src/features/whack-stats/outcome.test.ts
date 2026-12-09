@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackClassStats, WhackSessionRow, WhackStats } from '../../entities/whack'
-import { count, decimal, delayParts, delayText, durationText, sessionLabel, sessionNote, sharePercent } from './format'
+import {
+  count, countedSeconds, decimal, delayParts, delayText, durationText, sessionLabel, sessionNote, sharePercent,
+} from './format'
 import {
   addOutcomes, decidedOf, groupsOf, killRateOf, molesOf, outcomeSummary, outcomesOf, overviewOf, segmentsOf,
 } from './outcome'
@@ -16,7 +18,8 @@ function classStats(over: Partial<WhackClassStats> = {}): WhackClassStats {
 function session(over: Partial<WhackSessionRow> = {}): WhackSessionRow {
   return {
     // Local time, so the text reads the same in every time zone
-    id: 3, startedAt: new Date(2026, 11, 7, 6, 27).toISOString(), endedAt: null, durationS: null, device: null,
+    id: 3, startedAt: new Date(2026, 11, 7, 6, 27).toISOString(), endedAt: null, durationS: null, lastedS: 0,
+    purgedS: 0, device: null,
     model: null, frameWidth: null, frameHeight: null, moles: 2112, killed: 0, stolen: 0, escaped: 0, uncertain: 0,
     clicks: 0, ...over,
   }
@@ -156,5 +159,13 @@ describe('format', () => {
     expect(sessionLabel(session())).toBe('第 3 次 · 12/7 06:27 · 进行中 · 2,112 只')
     expect(sessionNote(session({ durationS: 385 }))).toBe('第 3 次：12/7 06:27 开始，点了 6 分钟')
     expect(sessionNote(session())).toBe('第 3 次：12/7 06:27 开始，还在进行')
+  })
+
+  it('leaves what was taken out of a session out of its length', () => {
+    const cleaned = session({ durationS: 600, lastedS: 600, purgedS: 180 })
+    expect(countedSeconds(cleaned)).toBe(420)
+    expect(sessionLabel(cleaned)).toBe('第 3 次 · 12/7 06:27 · 7 分钟 · 2,112 只')
+    expect(sessionNote(cleaned)).toBe('第 3 次：12/7 06:27 开始，点了 7 分钟（另有 3 分钟的记录已清理，不计入）')
+    expect(countedSeconds(session())).toBeNull()
   })
 })

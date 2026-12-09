@@ -1,4 +1,8 @@
 import { apiUrl, checked, requestJson } from '../../shared/api'
+import {
+  toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, type WhackData, type WhackDataChange,
+  type WhackDataPreview, type WhackDataSelection,
+} from './data'
 import { toFlowsBody, toOperateBody, toWhackFlows, type WhackFlow, type WhackFlowStep } from './flows'
 import type { WhackConnectRequestWire } from '../../shared/api'
 import {
@@ -157,6 +161,43 @@ export async function getWhackEvent(id: number, signal?: AbortSignal): Promise<W
   const action = '读取这只地鼠的记录'
   const body = await requestJson(`/api/whack/events/${id}`, { signal, action }) as { event?: unknown } | null
   return checked(toWhackEventDetail(body?.event), action)
+}
+
+/** 数据管理: every session with what it takes on the disk, and the trash. */
+export async function getWhackData(signal?: AbortSignal): Promise<WhackData> {
+  const action = '读取记录'
+  return checked(toWhackData(await requestJson('/api/whack/data', { signal, action })), action)
+}
+
+/** What a selection would take out; nothing is changed. */
+export async function previewWhackPurge(selection: WhackDataSelection, signal?: AbortSignal): Promise<WhackDataPreview> {
+  const action = '查看要清理的记录'
+  return checked(toWhackDataPreview(await requestJson('/api/whack/data/preview', {
+    method: 'POST', json: toSelectionBody(selection), signal, action,
+  })), action)
+}
+
+/** Takes the selection out of the records, into the trash: it can be brought back from there. Not while tapping. */
+export async function purgeWhackData(selection: WhackDataSelection): Promise<WhackDataChange> {
+  const action = '清理记录'
+  return checked(toWhackDataChange(await requestJson('/api/whack/data/purge', {
+    method: 'POST', json: toSelectionBody(selection), action,
+  })), action)
+}
+
+/** Brings an entry of the trash back into the records. Not while tapping. */
+export async function restoreWhackTrash(name: string): Promise<WhackDataChange> {
+  const action = '恢复记录'
+  return checked(toWhackDataChange(await requestJson(`/api/whack/data/trash/${encodeURIComponent(name)}/restore`, {
+    method: 'POST', action,
+  })), action)
+}
+
+/** Throws an entry of the trash away for good; null: all of them. Only this frees the disk. */
+export async function discardWhackTrash(name: string | null): Promise<WhackDataChange> {
+  const action = name === null ? '清空回收站' : '彻底删除'
+  const path = name === null ? '/api/whack/data/trash' : `/api/whack/data/trash/${encodeURIComponent(name)}`
+  return checked(toWhackDataChange(await requestJson(path, { method: 'DELETE', action })), action)
 }
 
 export async function getWhackFlows(signal?: AbortSignal): Promise<WhackFlow[]> {

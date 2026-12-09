@@ -45,14 +45,22 @@ function startedText(session: WhackSessionRow): string {
   return `${started.getMonth() + 1}/${started.getDate()} ${String(started.getHours()).padStart(2, '0')}:${minutes}`
 }
 
+/** How long tapping counts in a session: what was taken out of it since (数据管理) is not in it. */
+export function countedSeconds(session: WhackSessionRow): number | null {
+  return session.durationS === null ? null : Math.max(0, session.durationS - session.purgedS)
+}
+
 /** An option of the session picker: when, how long and how many. */
 export function sessionLabel(session: WhackSessionRow): string {
-  const length = session.durationS !== null ? durationText(session.durationS) : '进行中'
+  const counted = countedSeconds(session)
+  const length = counted !== null ? durationText(counted) : '进行中'
   return `第 ${session.id} 次 · ${startedText(session)} · ${length} · ${count(session.moles)} 只`
 }
 
 /** Under the overview's figures while one session is picked. */
 export function sessionNote(session: WhackSessionRow): string {
-  const length = session.durationS !== null ? `点了 ${durationText(session.durationS)}` : '还在进行'
-  return `第 ${session.id} 次：${startedText(session)} 开始，${length}`
+  const counted = countedSeconds(session)
+  const length = counted !== null ? `点了 ${durationText(counted)}` : '还在进行'
+  const purged = session.purgedS >= 1 ? `（另有 ${durationText(session.purgedS)}的记录已清理，不计入）` : ''
+  return `第 ${session.id} 次：${startedText(session)} 开始，${length}${purged}`
 }

@@ -246,17 +246,20 @@ export function columnsOf(trend: WhackTrend): TrendColumn[] {
     const first = index === 0 || buckets[index - 1].sessionId !== bucket.sessionId
     const last = index === buckets.length - 1 || buckets[index + 1].sessionId !== bucket.sessionId
     const start = starts[index]
-    const end = start && new Date(start.getTime() + bucket.seconds * 1000)
+    // How long the piece is; tapping counted for bucket.seconds of it, less when records were taken out
+    const span = bucket.spanS ?? bucket.seconds
+    const end = start && new Date(start.getTime() + span * 1000)
+    const purged = span - bucket.seconds >= 1 ? ` · 已清理 ${minutesText(span - bucket.seconds)}` : ''
     let tick: string
     let title: string
     if (perSession) {
       // Each column a whole session: the sessions in a row, joined
       tick = `第 ${sessionId} 次`
-      title = `第 ${sessionId} 次${start && end ? ` · ${dayOf(start)} ${clock(start)}–${clock(end)}` : ''} · 共 ${minutesText(bucket.seconds)}`
+      title = `第 ${sessionId} 次${start && end ? ` · ${dayOf(start)} ${clock(start)}–${clock(end)}` : ''} · 共 ${minutesText(bucket.seconds)}${purged}`
     } else {
       tick = start ? (manyDays && first ? `${dayOf(start)} ${clock(start)}` : clock(start)) : `${minuteMark(offset)} 分`
       title = `第 ${sessionId} 次 · ${start && end ? `${clock(start)}–${clock(end)} · ` : ''}`
-        + `第 ${minuteMark(offset)}–${minuteMark(offset + bucket.seconds)} 分钟`
+        + `第 ${minuteMark(offset)}–${minuteMark(offset + span)} 分钟${purged}`
     }
     return {
       tick, title,
@@ -265,7 +268,7 @@ export function columnsOf(trend: WhackTrend): TrendColumn[] {
       window: {
         sessionId, offsetS: offset, label: title,
         fromS: first ? null : offset,
-        toS: last ? null : offset + bucket.seconds,
+        toS: last ? null : offset + span,
       },
     }
   })

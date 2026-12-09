@@ -329,6 +329,9 @@ class TrendCase(StoreCase):
         # 130 s: a minute, then the rest (the last 10 s are too short to stand alone)
         self.assertEqual([(b["session_id"], b["offset_s"], b["seconds"], b["hour"]) for b in trend["buckets"]],
                          [(session, 0.0, 60.0, None), (session, 60.0, 70.0, None)])
+        # nothing was taken out of it (数据管理): tapping went on for as long as each piece is
+        self.assertEqual([b["span_s"] for b in trend["buckets"]], [60.0, 70.0])
+        self.assertEqual({b["span_s"] for b in self.store.trend(axis="hour")["buckets"]}, {None})
         started = datetime.fromisoformat(trend["buckets"][0]["start"])
         self.assertEqual(datetime.fromisoformat(trend["buckets"][1]["start"]) - started, timedelta(minutes=1))
 

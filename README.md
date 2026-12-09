@@ -136,6 +136,12 @@ yolo export model=best.pt format=onnx
    - 时间怎么排：按时间先后（每次从开始起按「每段」切开，各次依次排开；「自动」挑一个不超过 30 段的粒度，「每次一段」把每次当一个点），或按一天中的时段（所有记录按几点合在一起）。
    - 不到 1 分钟的段不算每分钟；打掉要几下每段至少 3 个样本、打掉率每段至少判定 3 只才画，免得一两只就画出尖峰。
    - 点图上的一段（按时间先后时）选中它，再点「看这一段的每一只」到「每一只」页只列这一段里出现的；在某个类型的小图上点，同时选中这一类。右上角可以换成表格看每个值。
+   - 选中的这一段不可靠（比如那时规则还没调好）：点「清理这一段…」，会带着这段时间到「打地鼠数据」页，看过会清掉多少再确认。
+9. 「打地鼠数据」页：管理记录，把不可靠的清理掉。上面三个数是现在有几次记录、占多少硬盘（关键帧和数据库）、回收站里有几条；下面是每一次的记录（时间、点击时长、出现的动物和结果的比例、点击数、关键帧）和回收站。
+   - 清理有三种：勾选几次点「清理选中的…」（或某一行的「清理整场…」）整场清理；「按时间段清理…」只清理一段时间（某一行的「清理一段…」会先填好那一次的起止时间，再改成要清理的那一段）；「清空全部…」。确认之前先显示会移走多少只动物、多少下点击、多少张关键帧，涉及哪几次。
+   - 按时间段清理的是那段时间里**第一次出现**的动物和打在它们身上的点击：开始那一刻算在内，结束那一刻不算，空着一边就是不限；开始时已经在场的动物算在那一次的开头。时间段把某一次的动物都包住了，就整场移走；否则那一次留下，被清理的那段时间不再计入点击时长，所以「每分钟打掉」这类数不会被拉低，统计页里那一次的时长旁边注明「已清理 X」。
+   - 清理的记录先进**回收站**：统计里不再出现，但没有删。点「恢复」原样放回来，关键帧和被扣掉的时长也一起回来；刚清理完的提示条上可以直接「撤销」。「彻底删除」和「清空回收站」才真正删掉、腾出硬盘空间，不能恢复；只清理了一段的，彻底删除后那一段一直不计入时长。
+   - 正在点击时不能清理和恢复（先停止），回收站里的仍然可以彻底删除。场次和记录的编号不重用：清理之后新开始的场次接着往后编号，回收站里的随时可以恢复。
 
 统计里的大怪、小怪按记录时在哪：在洞里的算小怪，在大怪位置上的算大怪。
 
@@ -167,13 +173,18 @@ yolo export model=best.pt format=onnx
 - 「被抢」的那只里也有别人的点击，下数可能偏少；只想看自己打掉要几下，统计页的「样本」选「只算打掉」。
 - 库里打掉和被抢都是 `outcome = killed`，用 `effect_role` 区分（`kill_self` 打掉、`kill_other` 被抢）；超时是 `escaped`。
 
-**记录**在 `backend/output/whack/`（`WHACK_CONFIG.data_dir`）：`whack.db`（SQLite，由单独的线程写入：`sessions` 每次开始到停止、`mole_events` 每只地鼠、`clicks` 每一下；时间是 `time.perf_counter` 的秒数）、`keyframes/<第几次>/` 关键帧截图、页面上改过的 `config.json`、`holes.json` 和自动流程 `flows.json`。
+**记录**在 `backend/output/whack/`（`WHACK_CONFIG.data_dir`）：`whack.db`（SQLite，由单独的线程写入：`sessions` 每次开始到停止、`mole_events` 每只地鼠、`clicks` 每一下；时间是 `time.perf_counter` 的秒数；`purges` 是从留下的场次里清理掉的时间段，`meta` 是用过的最大编号）、`keyframes/<第几次>/` 关键帧截图、页面上改过的 `config.json`、`holes.json` 和自动流程 `flows.json`。
+
+**回收站**在 `backend/output/whack/trash/<清理时间>/`，「打地鼠数据」页每清理一次多一条：`whack.db`（被清理的行，表和上面的一样，另有 `taken` 记下哪几次是整场）、`keyframes/`（它们的关键帧，路径不变）、`info.json`（页面上显示的摘要，丢了会按库里的内容重建）。清理时先把行拷进回收站并提交，再从库里删，最后挪关键帧，中途断电也不丢记录；恢复就是把它们放回去，彻底删除就是删掉这个目录。把一份旧的 `whack.db` 和它的 `keyframes/` 放进这样一个目录，也能在页面上恢复。
 
 **接口**：REST 在 `/api/whack/*`（连接、开始/停止/急停、参数、洞位和自动标定、统计和记录），状态用 WebSocket `/api/whack/ws` 推送（每秒几次），实时画面是 MJPEG `/api/whack/preview.mjpg`（帧率按参数「预览帧率」，10–15 合适）。详见 `/docs`。
 
 - `GET /api/whack/stats`：按类型统计。`session_id`（不给就是全部记录）、`effect`（`all`、`kill_self` 或 `kill_other`：算打掉要几下用哪些样本）。每类除了众数、中位数、平均和分布，还有 `forecast`（下一只预计：`expected` 中位数、`low`–`high` 中间一半、`p90`，依据的只数 `recent` 和平均 `recent_mean`，拿来比的只数 `before` 和平均 `before_mean`，`trend` 是 `up`、`down`、`flat` 或 `null`（样本不够比），`p_value`；样本不到 5 个时整个是 `null`）、`tap_split`（点击落在打掉 / 被抢 / 超时 / 不确定的动物上各几下）和 `kill_seconds`（样本在场秒数的中位数）。`summary` 是范围里有记录的次数、点击的总秒数和首下反应的中位毫秒数。
-- `GET /api/whack/trend`：随时间变化。`axis=timeline`（默认，按时间先后）或 `hour`（一天中的时段）；`bucket_s` 每段秒数（至少 60，`0` 每次一段，不给就自动；只对 `timeline`）；`session_id`、`effect` 和统计一样。返回每段（`buckets`：哪一次、开始时间、距开始几秒或几点、点了多少秒）和每条线每段的数（`kinds` 大怪/小怪、`classes` 每个类型：出现、打掉、被抢、超时、不确定、点击，打掉要几下的样本数、中位数、四分位和平均）。段数超过 1000 返回 422。
+- `GET /api/whack/trend`：随时间变化。`axis=timeline`（默认，按时间先后）或 `hour`（一天中的时段）；`bucket_s` 每段秒数（至少 60，`0` 每次一段，不给就自动；只对 `timeline`）；`session_id`、`effect` 和统计一样。返回每段（`buckets`：哪一次、开始时间、距开始几秒或几点、`span_s` 这一段有多长、`seconds` 其中计入点击时长的秒数（清理过的会比 `span_s` 少））和每条线每段的数（`kinds` 大怪/小怪、`classes` 每个类型：出现、打掉、被抢、超时、不确定、点击，打掉要几下的样本数、中位数、四分位和平均）。段数超过 1000 返回 422。
 - `GET /api/whack/events` 可以加 `from_s`、`to_s`（距那一次开始的秒数，要同时给 `session_id`），只列这段时间里出现的。
+- `GET /api/whack/data`：「打地鼠数据」页的全部内容。`totals`（次数、只数、点击数、关键帧张数和字节数、数据库字节数、记录的起止时间）、`sessions`（每一次：和 `/api/whack/sessions` 一样，其中 `lasted_s` 是持续了多久、`purged_s` 是被清理掉多少秒；另有 `until` 记录到几点、`keyframes`、`keyframe_bytes`、`running` 是不是正在进行）、`trash`（回收站的每一条：`name`、`created_at`、`scope`、时间段 `start`–`end`、涉及的场次 `session_ids` 和其中整场的 `whole_session_ids`、只数、点击数、关键帧张数、占用字节数、记录的起止时间）、`trash_bytes`，以及 `busy`（`tapping` 正在点击、`tidying` 正在清理或恢复、`null` 可以操作）。
+- `POST /api/whack/data/preview`、`POST /api/whack/data/purge`：先看、再清理，请求体一样：`{"scope": "sessions", "session_ids": [3, 4]}`、`{"scope": "range", "start": "2026-12-08T12:00:00", "end": "2026-12-08T12:03:00"}`（`start`、`end` 至少给一个，不带时区的按本机时间）或 `{"scope": "all"}`。`preview` 什么都不改，返回会移走多少（`sessions`、`whole_sessions`、`moles`、`clicks`、`keyframes`、`seconds`）和每一次的明细 `parts`；`purge` 把它们移进回收站，返回新的那一条 `entry` 和清理之后的全部内容（同 `GET /api/whack/data`）。范围里没有记录返回 422，正在点击返回 `WHACK_BUSY`（409）。
+- `POST /api/whack/data/trash/{name}/restore` 恢复一条；`DELETE /api/whack/data/trash/{name}` 彻底删除一条，`DELETE /api/whack/data/trash` 清空回收站（`discarded` 是删了几条）。都返回之后的全部内容。没有这一条返回 `WHACK_TRASH_NOT_FOUND`（404）；和现在的记录对不上（比如一段记录所属的那一次已经不在）返回 `WHACK_DATA_CONFLICT`（409），什么都不改。
 - `POST /api/whack/clip`：保留数据。把内存里的画面存进当前保存位置，返回新视频（`video`，和视频列表里的一样）、帧数和秒数；内存里没有画面时返回 `WHACK_CLIP_EMPTY`（422）。状态里的 `clip` 是内存里现在有几帧、几秒、多少字节，以及参数 `clip_seconds`、`clip_fps`。
 - `GET /api/whack/flows`、`PUT /api/whack/flows`：读、整体保存自动流程（`{"flows": [...]}`，最多 50 个，每个最多 100 步；id 重复或字段不对返回 422）。`POST /api/whack/flows/{id}/run` 手动执行一次（没有这个流程返回 `WHACK_FLOW_NOT_FOUND`（404）；已有流程在执行或正在标定返回 `WHACK_BUSY`（409）；选点时的画面比例和现在不同返回 `WHACK_FLOW_MISFIT`（409））；`POST /api/whack/flows/cancel` 停止正在执行的流程。状态里的 `flow` 是正在执行的流程（第几步、做什么、用了多久），`flow_runs` 是最近 20 次执行的结果（完成、已停止或失败及原因）。
 - `POST /api/whack/operate`：录制流程用，立即在设备上点击、滑动或按返回键，做完才返回。请求体如 `{"kind": "tap", "x": 0.5, "y": 0.5}`、`{"kind": "swipe", "x": 0.5, "y": 0.8, "x2": 0.5, "y2": 0.2, "ms": 300}`、`{"kind": "back"}`，位置是画面宽高的比例；点击中或流程执行中返回 `WHACK_BUSY`（409）。
@@ -222,11 +233,12 @@ backend/
     services/whack/            打地鼠：engine（循环和线程）tracker（每洞状态机）scheduler（轮流点）
                                calibrate（自动标定洞位）store（SQLite 写线程和统计）render（预览画面）config
                                clip（保留数据：内存里最近几秒的画面）flows（自动流程：格式和触发判断）
+                               cleanup（数据管理：清理进回收站、恢复、彻底删除）
     workers/                   后台线程：extraction（抽帧） auto_label（自动标注）
   tests/
 frontend/src/
   App.tsx                      外壳：侧栏、顶栏、页面切换
   entities/                    每种数据的模型和接口：workspace video frame label-class auto-label dataset train-export video-detect whack
-  features/                    页面功能：annotate video-import video-library class-config auto-label dataset-build video-detect whack（打地鼠） whack-stats（打地鼠统计） background-jobs（顶栏里的训练、导出、自动标注、打地鼠进度） save-location
+  features/                    页面功能：annotate video-import video-library class-config auto-label dataset-build video-detect whack（打地鼠） whack-stats（打地鼠统计） whack-data（打地鼠数据：清理和回收站） background-jobs（顶栏里的训练、导出、自动标注、打地鼠进度） save-location
   shared/                      接口客户端、解析、通用组件
 ```

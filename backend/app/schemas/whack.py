@@ -1,5 +1,6 @@
 """Wire shapes of /api/whack (whack-a-mole on an Android device)."""
 
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -28,6 +29,8 @@ KeyframeModeWire = Literal["all", "uncertain", "none"]
 EffectFilter = Literal["all", "kill_self", "kill_other"]
 KindWire = Literal["small", "boss"]
 TrendAxis = Literal["timeline", "hour"]
+DataScope = Literal["sessions", "range", "all"]
+DataBusy = Literal["tapping", "tidying"]
 
 
 def _limited(name: str, kind: type) -> Any:
@@ -523,7 +526,9 @@ class WhackTrendBucket(BaseModel):
     start: str | None = Field(description="timeline：这一段开始的本地时间（ISO 8601）")
     offset_s: float | None = Field(description="timeline：这一段从这次开始后第几秒起")
     hour: int | None = Field(description="hour：几点（0–23，记录时的本地时间）")
-    seconds: float = Field(description="这一段里实际在点击的秒数；算每分钟多少用它")
+    span_s: float | None = Field(description="timeline：这一段有多长（秒）：每段的宽度，最后一段到这一次结束；hour：null")
+    seconds: float = Field(description="这一段里实际在点击的秒数；算每分钟多少用它。在「数据管理」里清理掉的时间不算，"
+                                       "所以可能比 span_s 短")
 
 
 class WhackTrendCell(BaseModel):
@@ -564,7 +569,9 @@ class WhackSessionRow(BaseModel):
     id: int
     started_at: str
     ended_at: str | None
-    duration_s: float | None
+    duration_s: float | None = Field(description="从开始到结束的秒数；没有正常结束（后端中途停了）时为 null")
+    lasted_s: float = Field(description="这一次持续了多少秒：到结束为止，没有正常结束时到最后一条记录为止")
+    purged_s: float = Field(description="其中已在「数据管理」里清理掉的秒数；算每分钟多少时要从 lasted_s 里减掉")
     device: str | None
     model: str | None
     frame_width: int | None
@@ -640,3 +647,94 @@ class WhackEventsResponse(BaseModel):
 class WhackEventResponse(BaseModel):
     ok: bool = True
     event: WhackEventDetail
+
+
+# -- 数据管理 --------------------------------------------------------------------------------------
+
+
+class WhackDataSelection(BaseModel):
+    """What to take out of the records."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    scope: DataScope = Field(description="sessions：按场次，给 session_ids；range：按时间段，给 start 和 / 或 end；all：全部记录")
+    session_ids: list[Annotated[int, Field(ge=1)]] = Field(default_factory=list, max_length=100_000,
+                                                           description="scope=sessions：要整场清理的场次")
+    start: datetime | None = Field(None, description="scope=range：从这个时刻起（含）第一次看到的动物；ISO 8601，"
+                                                     "不带时区按本机时间。省略：从最早的记录起")
+    end: datetime | None = Field(None, description="scope=range：到这个时刻为止（不含）。省略：到最新的记录")
+
+
+class WhackDataPart(BaseModel):
+    """What a selection takes of one session."""
+
+    session_id: int
+    started_at: str
+    whole: bool = Field(description="这一次的记录全在范围里：整场移走。否则只移走范围里的，这一次留下")
+    moles: int
+    clicks: int
+    keyframes: int = Field(description="这些记录带的关键帧张数")
+    seconds: float = Field(description="跟着移走的点击时长（秒）")
+
+
+class WhackDataPreviewResponse(BaseModel):
+    ok: bool = True
+    sessions: int = Field(description="涉及几次")
+    whole_sessions: int = Field(description="其中整场移走的")
+    moles: int
+    clicks: int
+    keyframes: int
+    seconds: float
+    parts: list[WhackDataPart]
+
+
+class WhackDataSessionRow(WhackSessionRow):
+    until: str | None = Field(description="这一次的记录到什么时刻为止（本地时间）：started_at 之后 lasted_s 秒")
+    keyframes: int = Field(description="关键帧张数（磁盘上的）")
+    keyframe_bytes: int
+    running: bool = Field(description="正在进行的那一次")
+
+
+class WhackTrashEntry(BaseModel):
+    """One time records were taken out: what the trash holds of it."""
+
+    name: str = Field(description="这一条的名字（清理的时刻），恢复和彻底删除时用它")
+    created_at: str = Field(description="什么时候清理的")
+    scope: Literal["sessions", "range", "all", "unknown"] = Field(description="当时是怎么选的；unknown：不是页面清理进来的")
+    start: str | None = Field(description="scope=range：当时给的开始时刻")
+    end: str | None = Field(description="scope=range：当时给的结束时刻")
+    session_ids: list[int] = Field(description="里面的记录属于哪几次")
+    whole_session_ids: list[int] = Field(description="其中整场移走的；其余几次还在记录里，只是少了一段")
+    moles: int
+    clicks: int
+    keyframes: int
+    bytes: int = Field(description="这一条占的磁盘空间：彻底删除后才腾出来")
+    first_at: str | None = Field(description="里面最早的一条记录是什么时刻的")
+    last_at: str | None
+    left_behind: int = Field(description="清理时正被占用、没能移进回收站的关键帧张数（留在原处，不影响恢复）")
+    problem: str | None = Field(description="这一条读不出来时的说明：只能彻底删除")
+
+
+class WhackDataTotals(BaseModel):
+    sessions: int
+    moles: int
+    clicks: int
+    keyframes: int
+    keyframe_bytes: int
+    db_bytes: int = Field(description="whack.db 的大小")
+    first_at: str | None = Field(description="最早一次的开始时刻")
+    last_at: str | None = Field(description="最新一条记录的时刻")
+
+
+class WhackDataResponse(BaseModel):
+    ok: bool = True
+    busy: DataBusy | None = Field(description="tapping：正在点击，停止后才能清理和恢复；tidying：正在整理记录；null：可以操作")
+    totals: WhackDataTotals
+    sessions: list[WhackDataSessionRow] = Field(description="新的在前")
+    trash: list[WhackTrashEntry] = Field(description="回收站，新的在前")
+    trash_bytes: int
+
+
+class WhackDataChangeResponse(WhackDataResponse):
+    entry: WhackTrashEntry | None = Field(description="清理：新进回收站的那一条；恢复：刚恢复的那一条；彻底删除：null")
+    discarded: int = Field(description="彻底删除了几条")

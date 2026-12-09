@@ -52,7 +52,11 @@ function saveTab(tab: StatsTab): void {
  * figures with what stands out in it, then three tabs: how many taps each type takes (and what the next one
  * will take), how that changes over time, and every mole.
  */
-export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
+export function WhackStatsPanel({ onLive, onPurge }: {
+  onLive: () => void
+  /** Takes a piece of a session's timeline to the records page, to be taken out there. */
+  onPurge?: (piece: { sessionId: number; fromS: number | null; toS: number | null }) => void
+}) {
   const { whack } = useWorkbench()
   const [banner, setBanner] = useState<string | null>(null)
   const [sessions, setSessions] = useState<WhackSessionRow[] | null>(null)
@@ -233,7 +237,9 @@ export function WhackStatsPanel({ onLive }: { onLive: () => void }) {
             {tab === 'trend' && (
               <TrendPanel sessionId={sessionId} effect={effect} tick={tick} view={trendView} onView={changeView}
                 selected={selected} onSelect={setSelected} picked={picked} onPick={pick}
-                onShowEvents={() => open('events')} onError={setBanner} />
+                onShowEvents={() => open('events')} onError={setBanner}
+                onPurge={onPurge && !tapping
+                  ? piece => onPurge({ sessionId: piece.sessionId, fromS: piece.fromS, toS: piece.toS }) : undefined} />
             )}
             {tab === 'events' && (
               <EventsTab sessionId={sessionId} classes={stats?.classes ?? []} selected={selected} onSelect={setSelected}

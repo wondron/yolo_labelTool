@@ -1,9 +1,9 @@
 """打地鼠: /api/whack. The loop runs in the backend; the page only shows it and steers it.
 
 REST for commands, configuration, hole calibration, automatic flows (and operating the device by hand to
-record them), records and 保留数据 (the last seconds of the screen into the save directory, to be
-annotated); a WebSocket that pushes the status a few times a second; an MJPEG stream of the frames with the
-holes and detections drawn on.
+record them), records, 数据管理 (records out of the database into the trash, and back) and 保留数据 (the
+last seconds of the screen into the save directory, to be annotated); a WebSocket that pushes the status a
+few times a second; an MJPEG stream of the frames with the holes and detections drawn on.
 """
 
 import asyncio
@@ -33,6 +33,10 @@ from app.schemas.whack import (
     WhackConfigPatch,
     WhackConfigResponse,
     WhackConnectRequest,
+    WhackDataChangeResponse,
+    WhackDataPreviewResponse,
+    WhackDataResponse,
+    WhackDataSelection,
     WhackDevicesResponse,
     WhackEventResponse,
     WhackEventsResponse,
@@ -48,6 +52,7 @@ from app.schemas.whack import (
     WhackTrendResponse,
 )
 from app.services.whack.calibrate import reading_order
+from app.services.whack.cleanup import Selection, selection
 from app.services.whack.config import (
     DEFAULT_HOLES,
     LIMITS,
@@ -381,6 +386,68 @@ def get_event(state: StateDep, mole_id: int) -> WhackEventResponse:
             responses=error_statuses(404))
 def get_keyframe(state: StateDep, session_id: int, name: str) -> FileResponse:
     return FileResponse(state.whack.store.keyframe(session_id, name), media_type="image/jpeg")
+
+
+# -- 数据管理 --------------------------------------------------------------------------------------
+
+
+def _selection(body: WhackDataSelection) -> Selection:
+    return selection(body.scope, session_ids=body.session_ids, start=body.start, end=body.end)
+
+
+def _data_changed(state: ApplicationState, *, entry: dict | None = None, discarded: int = 0) -> WhackDataChangeResponse:
+    return WhackDataChangeResponse.model_validate(
+        {**state.whack.records_overview(), "entry": entry, "discarded": discarded})
+
+
+@router.get("/api/whack/data", response_model=WhackDataResponse, summary="The records and the trash",
+            description="「数据管理」页用：每一次的记录数和占的空间（新的在前）、合计、回收站里的每一条，"
+                        "以及现在能不能改（busy）。")
+def get_data(state: StateDep) -> WhackDataResponse:
+    return WhackDataResponse.model_validate(state.whack.records_overview())
+
+
+@router.post("/api/whack/data/preview", response_model=WhackDataPreviewResponse,
+             summary="What a selection would take out",
+             description="只算不动：按场次（整场）、按时间段（这段时间里第一次看到的动物和点在它们上的每一下）或全部，"
+                         "会涉及哪几次、多少只、多少下、多少张关键帧。时间段把某一次的记录取完时，那一次整场移走。",
+             responses=error_statuses(422))
+def post_data_preview(state: StateDep, body: WhackDataSelection) -> WhackDataPreviewResponse:
+    return WhackDataPreviewResponse.model_validate(state.whack.cleanup.preview(_selection(body)))
+
+
+@router.post("/api/whack/data/purge", response_model=WhackDataChangeResponse,
+             summary="Take records out, into the trash",
+             description="把选中的记录连同关键帧移进回收站（数据目录的 trash/ 下，一次一条），之后可以恢复或彻底删除；"
+                         "磁盘空间要彻底删除后才腾出来。按时间段清理而那一次还留着时，被清理的那段时间不再计入点击时长，"
+                         "每分钟多少照样算得对。点击进行中返回 WHACK_BUSY；范围里没有记录返回 VALIDATION_ERROR。",
+             responses=error_statuses(409, 422, 500))
+def post_data_purge(state: StateDep, body: WhackDataSelection) -> WhackDataChangeResponse:
+    return _data_changed(state, entry=state.whack.purge_records(_selection(body)))
+
+
+@router.post("/api/whack/data/trash/{name}/restore", response_model=WhackDataChangeResponse,
+             summary="Bring a trash entry back",
+             description="把回收站里的一条放回记录里（编号不变，关键帧移回原处），这一条从回收站消失。"
+                         "点击进行中返回 WHACK_BUSY；和现在的记录对不上（所属的那一次已不在等）返回 "
+                         "WHACK_DATA_CONFLICT，什么也不改。",
+             responses=error_statuses(404, 409, 500))
+def post_data_restore(state: StateDep, name: str) -> WhackDataChangeResponse:
+    return _data_changed(state, entry=state.whack.restore_records(name))
+
+
+@router.delete("/api/whack/data/trash/{name}", response_model=WhackDataChangeResponse,
+               summary="Throw a trash entry away for good",
+               description="彻底删除回收站里的一条：不能再恢复，磁盘空间腾出来。点击进行中也可以。",
+               responses=error_statuses(404, 409, 500))
+def delete_data_trash_entry(state: StateDep, name: str) -> WhackDataChangeResponse:
+    return _data_changed(state, discarded=state.whack.discard_records(name))
+
+
+@router.delete("/api/whack/data/trash", response_model=WhackDataChangeResponse, summary="Empty the trash",
+               description="彻底删除回收站里的每一条。", responses=error_statuses(409, 500))
+def delete_data_trash(state: StateDep) -> WhackDataChangeResponse:
+    return _data_changed(state, discarded=state.whack.discard_records())
 
 
 # -- preview --------------------------------------------------------------------------------------

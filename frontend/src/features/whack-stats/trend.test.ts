@@ -14,7 +14,7 @@ function cell(over: Partial<WhackTrendCell> = {}): WhackTrendCell {
 }
 
 function piece(seconds: number, over: Partial<WhackTrendBucket> = {}): WhackTrendBucket {
-  return { sessionId: 1, start: null, offsetS: 0, hour: null, seconds, ...over }
+  return { sessionId: 1, start: null, offsetS: 0, hour: null, spanS: null, seconds, ...over }
 }
 
 /** Built from local time, so the ticks read the same in every time zone. */
@@ -112,6 +112,29 @@ describe('trend x axis', () => {
     // One session needs no names under the ticks
     const one = trendOf({ buckets: sessions.slice(0, 2) })
     expect(spansOf(one, columnsOf(one))).toEqual([])
+  })
+
+  it('keeps a piece as long as it is when records were taken out of it', () => {
+    // Four minutes of the session's first five were cleaned away: tapping counts for one
+    const cleaned = [
+      piece(60, { sessionId: 1, start: at(7, 6, 0), offsetS: 0, spanS: 300 }),
+      piece(300, { sessionId: 1, start: at(7, 6, 5), offsetS: 300, spanS: 300 }),
+      piece(290, { sessionId: 1, start: at(7, 6, 10), offsetS: 600, spanS: 320 }),
+    ]
+    const columns = columnsOf(trendOf({ bucketS: 300, buckets: cleaned }))
+    expect(columns.map(one => one.title)).toEqual([
+      '第 1 次 · 06:00–06:05 · 第 0–5 分钟 · 已清理 4 分钟',
+      '第 1 次 · 06:05–06:10 · 第 5–10 分钟',
+      '第 1 次 · 06:10–06:15 · 第 10–15.3 分钟 · 已清理 30 秒',
+    ])
+    // The list under the chart asks for the whole piece, not only the part that still counts
+    expect(columns.map(one => one.window && [one.window.fromS, one.window.toS])).toEqual([
+      [null, 300], [300, 600], [600, null],
+    ])
+    // The rate is over the time that counts
+    expect(metricValue('moles_per_min', cell({ moles: 10 }), cleaned[0])).toBe(10)
+    const whole = columnsOf(trendOf({ bucketS: 0, buckets: [piece(650, { start: at(7, 6, 0), spanS: 920 })] }))
+    expect(whole[0].title).toBe('第 1 次 · 12/7 06:00–06:15 · 共 10.8 分钟 · 已清理 4.5 分钟')
   })
 
   it('names the day at each session start when the sessions span days', () => {

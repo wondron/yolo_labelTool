@@ -854,7 +854,9 @@ export type WhackTrendBucketWire = {
   offset_s: number | null
   /** hour: 0–23, local time when recorded. */
   hour: number | null
-  /** How long tapping went on in it: the base of every per-minute rate. */
+  /** timeline: how long the piece is (its width; the last one of a session takes what was left). */
+  span_s: number | null
+  /** How long tapping went on in it: the base of every per-minute rate. Less than span_s when records of it were taken out (数据管理). */
   seconds: number
 }
 
@@ -902,7 +904,12 @@ export type WhackSessionRowWire = {
   id: number
   started_at: string
   ended_at: string | null
+  /** null: it never ended (the backend stopped under it). */
   duration_s: number | null
+  /** How long it went on: till it ended, or its last record. */
+  lasted_s: number
+  /** How much of lasted_s was taken out since (数据管理). */
+  purged_s: number
   device: string | null
   model: string | null
   frame_width: number | null
@@ -982,4 +989,94 @@ export type WhackEventsResponseWire = {
 export type WhackEventResponseWire = {
   ok: true
   event: WhackEventDetailWire
+}
+
+// -- 数据管理: records out of the database into the trash, and back
+
+export type WhackDataScopeWire = 'sessions' | 'range' | 'all'
+export type WhackDataBusyWire = 'tapping' | 'tidying'
+
+export type WhackDataSelectionWire = {
+  scope: WhackDataScopeWire
+  /** scope sessions */
+  session_ids?: number[]
+  /** scope range: ISO 8601; without a zone it is the backend's local time. Left out: no bound on that side. */
+  start?: string
+  end?: string
+}
+
+export type WhackDataPartWire = {
+  session_id: number
+  started_at: string
+  /** The session goes with its records. */
+  whole: boolean
+  moles: number
+  clicks: number
+  keyframes: number
+  seconds: number
+}
+
+export type WhackDataPreviewResponseWire = {
+  ok: true
+  sessions: number
+  whole_sessions: number
+  moles: number
+  clicks: number
+  keyframes: number
+  seconds: number
+  parts: WhackDataPartWire[]
+}
+
+export type WhackDataSessionRowWire = WhackSessionRowWire & {
+  /** Local time its records end. */
+  until: string | null
+  keyframes: number
+  keyframe_bytes: number
+  running: boolean
+}
+
+export type WhackTrashEntryWire = {
+  name: string
+  created_at: string
+  scope: WhackDataScopeWire | 'unknown'
+  start: string | null
+  end: string | null
+  session_ids: number[]
+  whole_session_ids: number[]
+  moles: number
+  clicks: number
+  keyframes: number
+  bytes: number
+  first_at: string | null
+  last_at: string | null
+  left_behind: number
+  problem: string | null
+}
+
+export type WhackDataTotalsWire = {
+  sessions: number
+  moles: number
+  clicks: number
+  keyframes: number
+  keyframe_bytes: number
+  db_bytes: number
+  first_at: string | null
+  last_at: string | null
+}
+
+export type WhackDataResponseWire = {
+  ok: true
+  busy: WhackDataBusyWire | null
+  totals: WhackDataTotalsWire
+  /** Newest first. */
+  sessions: WhackDataSessionRowWire[]
+  /** Newest first. */
+  trash: WhackTrashEntryWire[]
+  trash_bytes: number
+}
+
+export type WhackDataChangeResponseWire = WhackDataResponseWire & {
+  /** Taken out: the new entry; brought back: the entry that was; thrown away: null. */
+  entry: WhackTrashEntryWire | null
+  discarded: number
 }
