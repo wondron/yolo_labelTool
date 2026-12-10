@@ -33,7 +33,7 @@
 cooldown_ms；多个同时到期时运行列表中的第一个。
 
 坐标点是帧的比例，因此动作适用于设置它时所基于的宽高比的任何帧（frame_width ×
-frame_height；未给出：任意）。离开棋盘的动作（leaves_board，比如切换房间）会判定其上的
+frame_height；未给出：任意）。离开棋盘的动作（leaves_board，页面上叫「重新计数」，比如切换房间）会判定其上的
 动物（left），下一个棋盘上显示的内容在之前就已经在那里（started_midway），除非它之后才
 出现；不离开棋盘的动作只在运行期间遮住棋盘。
 
@@ -307,7 +307,7 @@ def flow_from_json(data: Any) -> Flow:
         raise FlowError(f"{label}的快捷按钮要是一个位置，或者没有")
     return Flow(
         id=flow_id, name=name, steps=steps,
-        leaves_board=_flag(data.get("leaves_board", True), f"{label}的「离开场景」"),
+        leaves_board=_flag(data.get("leaves_board", True), f"{label}的「重新计数」"),
         frame_width=frame[0], frame_height=frame[1], button=button,
     )
 

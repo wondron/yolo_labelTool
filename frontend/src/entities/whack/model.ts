@@ -134,7 +134,7 @@ export const REASON_LABELS: Record<string, string> = {
   reward_block: '大怪奖励出现时还在场（旧记录）',
   boss_unresolved: '大怪打倒后没等到奖励，也没有被抢的迹象',
   stood_up: '大怪判为打倒后又站了起来（误读，或同类大怪紧接着出现）',
-  left: '动作离开了场景（如换房间）时还在场或在等结果',
+  left: '执行要重新计数的动作（如换房间）时还在场或在等结果',
 }
 
 export function reasonLabel(reason: string | null): string {

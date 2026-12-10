@@ -606,6 +606,43 @@ class FlowCase(WhackCase):
             sent = [tap["t_down"] - tap["t_frame"] for tap in taps if tap["t_down"] is not None]  # 不是：停止时丢弃
             self.assertLess(max(sent, default=0.0), 0.35)
 
+    def boss_through_an_action(self, *, restart: bool) -> list[dict]:
+        """白熊点到一半，手动执行一个动作（点一下画面角落再等一会儿，像点倍率的箭头），之后接着点到
+        它倒下。restart：动作勾了「重新计数」。返回白熊的记录，按出现先后。"""
+        stake = {"id": "stake", "name": "上调倍率", "leaves_board": restart,
+                 "steps": [{"kind": "tap", "x": 0.97, "y": 0.95}, {"kind": "wait", "ms": 400}]}
+        self.put_flows([stake])
+        response = self.client.put("/api/whack/config", json={
+            **FAST_CONFIG, "class_life_ms": {**FAST_CONFIG["class_life_ms"], "白熊": 30000}})
+        self.assertEqual(response.status_code, 200, response.text)
+        game = FakeGame(script=[Spawn(0.3, -3, BEAR, 10, lifetime=30)])
+        self.connect(game)
+        session = self.client.post("/api/whack/start").json()["session"]["id"]
+        self.wait_for(lambda status: any(slot["slot"] == -3 and slot["clicks"] >= 3 for slot in status["slots"]))
+        ordered = self.client.post("/api/whack/flows/stake/run")
+        self.assertEqual(ordered.status_code, 200, ordered.text)
+        self.wait_for(lambda status: status["flow"] is None and len(status["flow_runs"]) == 1)
+        self.wait_for(lambda status: game.over and status["loop"]["pending"] == 0
+                      and all(slot["state"] in ("empty", "cooldown") for slot in status["slots"]), timeout=15)
+        self.client.post("/api/whack/stop")
+        self.assertEqual([(kill.class_id, kill.taps) for kill in game.kills], [(BEAR, 10)])
+        self.assertEqual(len(game.taps), 10 + 1)  # 白熊身上的十下，和动作的那一下
+        return [event for event in self.events(session) if event["class_name"] == "白熊"]
+
+    def test_a_boss_keeps_its_count_through_an_action_that_does_not_restart_it(self) -> None:
+        """不重新计数的动作（点一下倍率的箭头这类）执行完，还是同一只：击打数接着累加。"""
+        [bear] = self.boss_through_an_action(restart=False)
+        self.assertEqual((bear["outcome"], bear["reason"], bear["effect_class"], bear["clicks"]),
+                         ("killed", None, "白熊奖励", 10))
+
+    def test_an_action_that_restarts_the_count_splits_the_boss(self) -> None:
+        """重新计数的动作（换房间这类）把场上的动物就此结束：动作之后看到的从头数，两段都不计入统计。"""
+        before, after = self.boss_through_an_action(restart=True)
+        self.assertEqual((before["outcome"], before["reason"], after["outcome"], after["reason"]),
+                         ("uncertain", "left", "uncertain", "started_midway"))
+        self.assertGreaterEqual(before["clicks"], 3)
+        self.assertEqual(before["clicks"] + after["clicks"], 10)
+
     def test_run_by_hand_and_stopped(self) -> None:
         slow = {"id": "slow", "name": "慢动作", "leaves_board": False,
                 "steps": [{"kind": "tap", "x": 0.5, "y": 0.75}, {"kind": "wait", "ms": 5000}, {"kind": "back"}]}

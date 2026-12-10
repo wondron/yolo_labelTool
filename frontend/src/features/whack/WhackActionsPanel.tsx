@@ -229,7 +229,7 @@ export function WhackActionsPanel({ onLive }: {
                             <div className="wk-flow-body">
                               <strong>{flow.name}</strong>
                               <p>
-                                {flow.steps.length} 步{flow.leavesBoard ? ' · 离开场景' : ''}
+                                {flow.steps.length} 步{flow.leavesBoard ? ' · 重新计数' : ''}
                                 {' · '}
                                 {bound.length === 0
                                   ? '没有触发条件，只手动执行'

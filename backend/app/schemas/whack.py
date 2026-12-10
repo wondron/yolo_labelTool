@@ -261,8 +261,9 @@ class WhackFlowItem(BaseModel):
     id: str = Field(pattern=ID_PATTERN, description="页面生成，动作之间不能重复")
     name: str = Field(min_length=1, max_length=MAX_NAME)
     steps: list[WhackFlowStepItem] = Field(min_length=1, max_length=MAX_STEPS)
-    leaves_board: bool = Field(True, description="会离开当前场景（比如换房间）：开始时场上的动物按「离开了」结算，"
-                                                 "执行期间不跟踪；回来后已经在场的记为中途加入。false：只当作画面被挡住一会儿")
+    leaves_board: bool = Field(True, description="页面上的「重新计数」：动作会换到另一个棋盘（比如换房间），开始时场上的"
+                                                 "动物按「离开了」结算，执行期间不跟踪；回来后从头计数，已经在场的记为中途"
+                                                 "加入。false：接着计数，只当作画面被挡住一会儿（点倍率的箭头这类）")
     frame_width: int | None = Field(None, ge=FLOW_LIMITS["frame"][0], le=FLOW_LIMITS["frame"][1],
                                     description="选点时的画面尺寸；比例不同的画面上不执行。省略：不检查")
     frame_height: int | None = Field(None, ge=FLOW_LIMITS["frame"][0], le=FLOW_LIMITS["frame"][1])

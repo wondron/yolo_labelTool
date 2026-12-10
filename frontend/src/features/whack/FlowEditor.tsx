@@ -435,12 +435,14 @@ export function FlowForm({ editing, update, isNew, classes, taken, saving, onSav
           <label className="wk-fcheck">
             <input type="checkbox" checked={flow.leavesBoard}
               onChange={event => update(current => ({ ...current, leavesBoard: event.target.checked }))} />
-            会离开当前场景（如换房间）
+            重新计数（动作会换到另一个棋盘，比如换房间）
           </label>
           <p className="wk-hint">
             {flow.leavesBoard
-              ? '开始执行时，场上还在的动物记为「动作离开了场景」（不确定，不计入统计）；回来后重新跟踪，那时已经在场的记为中途开始。'
-              : '执行期间看不到的动物不当作消失：执行完还在就是同一只，不在了按出场时长判断。只是点一下游戏里的控件（比如倍率的箭头）时选这个。'}
+              ? '开始执行时，场上的动物就此结束：还在场的和还在等结果的记为不确定（不计入统计），大怪点到一半的也一样；'
+                + '回来后从头跟踪，击打数从 0 数起，那时已经在场的记为「开始时已经在场」。只有换到另一个棋盘的动作才勾。'
+              : '接着计数：执行期间不点，看不到的动物不当作消失；执行完还在的就是同一只，击打数接着累加，大怪也一样。'
+                + '不在了的按出场时长判断。点一下倍率的箭头、领奖的按钮这类动作都不勾。'}
           </p>
           <label className="wk-fcheck">
             <input type="checkbox" checked={flow.button !== null}

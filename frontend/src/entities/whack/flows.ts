@@ -435,9 +435,10 @@ export function changeStepKind(step: WhackFlowStep, kind: WhackFlowStepKind): Wh
   return { ...blankStep(kind, { x: step.x, y: step.y }), note: step.note }
 }
 
+/** 新动作默认接着计数（不勾「重新计数」）：多数动作只是点一下游戏里的控件，比如倍率的箭头；换房间这类自己勾上。 */
 export function blankFlow(): WhackFlow {
   return {
-    id: newFlowId(), name: '新动作', steps: [], leavesBoard: true, frameWidth: null, frameHeight: null, button: null,
+    id: newFlowId(), name: '新动作', steps: [], leavesBoard: false, frameWidth: null, frameHeight: null, button: null,
   }
 }
 
