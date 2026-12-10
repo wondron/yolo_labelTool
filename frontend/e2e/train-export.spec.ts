@@ -24,9 +24,8 @@ test('先生成数据集再训练；别的页面上能看到进度和结束；�
 
   await expect(status(page)).toContainText('正在启动训练')
   expect(backend.datasetRequest).toEqual({ video_keys: ['kitchen'], split: 'time', val_ratio: 0.2 })
-  expect(backend.trainRequests).toEqual([{
-    data: TRAINED.yaml, epochs: 3, device: '0', model: null, imgsz: 640, batch: null, name: 'train', project: null, exist_ok: false,
-  }])
+  // 输出位置固定为 runs/train、同名覆盖，由后端决定：project / name / exist_ok 不再发送
+  expect(backend.trainRequests).toEqual([{ data: TRAINED.yaml, epochs: 3, device: '0', model: null, imgsz: 640, batch: null }])
   await expect(panel(page)).toContainText('用刚生成的数据集：训练集 4 张')
   await expect(panel(page).getByLabel('训练轮数')).toBeDisabled()
   backend.stepTrain()
