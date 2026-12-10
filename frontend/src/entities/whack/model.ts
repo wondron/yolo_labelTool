@@ -74,7 +74,7 @@ export const ROLE_LABELS: Record<WhackClassRole, string> = {
   boss_hit: '大怪特效：被打倒',
   boss_reward: '大怪特效：奖励',
   boss_stolen: '大怪特效：被抢',
-  bonus: '随机奖励：暂停点击',
+  bonus: '随机奖励、奖励结算：暂停点击',
   ignore: '不参与',
 }
 
@@ -306,6 +306,8 @@ export interface WhackStatus {
   slots: readonly WhackSlot[]
   /** A reward (a boss's, or a bonus such as the key) is on the screen: it takes no taps, so none are sent. */
   rewardShowing: boolean
+  /** 我们点过的大怪被打倒了，它的奖励还没出来（也还没判定被抢）：这期间不点。 */
+  rewardDue: boolean
   layout: WhackLayout | null
   recent: readonly WhackRecent[]
   calibration: WhackCalibration | null
@@ -558,6 +560,7 @@ export function toWhackStatus(value: unknown): WhackStatus | null {
     state, device, model, loop, frame, session, lastSession, slots, recent, calibration, layout, clip, lowconf, flow,
     flowRuns, triggers, stake,
     rewardShowing: body.reward_showing === true,
+    rewardDue: body.reward_due === true,
     error: asText(body.error),
     notice: asText(body.notice),
     holesMatch: typeof body.holes_match === 'boolean' ? body.holes_match : null,

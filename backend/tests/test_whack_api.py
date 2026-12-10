@@ -19,6 +19,7 @@ from tests.support import AppCase, box
 from tests.test_whack_store import INFO, settled
 from tests.whack_support import (
     BEAR,
+    BOSS_BOXES,
     DOG,
     DRAGON,
     FAST_CONFIG,
@@ -191,6 +192,23 @@ class SessionCase(WhackCase):
         [event] = self.events(session)
         self.assertEqual((event["class_name"], event["outcome"], event["effect_role"], event["effect_class"],
                           event["clicks"]), ("狮子", "killed", "kill_self", "狮子奖励", 4))
+
+    def test_nothing_is_tapped_while_a_knocked_down_boss_waits_for_its_reward(self) -> None:
+        """我们打倒大怪之后、它的奖励出来之前棋盘还亮着，这期间也什么都不点；状态里说明为什么停着。"""
+        game = FakeGame(script=[Spawn(0.2, -2, LION, 3), Spawn(0.2, 9, DOG, 999)], hit_length=0.6, reward_delay=0.6)
+        self.fast()
+        self.connect(game)
+        self.assertEqual(self.client.post("/api/whack/start").status_code, 200)
+        self.wait_for(lambda status: status["reward_due"] and not status["reward_showing"])
+        self.wait_for(lambda status: status["reward_showing"])
+        self.wait_for(lambda status: not status["reward_showing"] and not status["reward_due"])
+        since = len(game.tapped_at)
+        self.wait_for(lambda status: len(game.tapped_at) > since)  # 奖励过后，旁边的小狗接着被点
+        self.client.post("/api/whack/stop")
+        x1, y1, x2, y2 = BOSS_BOXES[-2]
+        down = [at for (x, y), at in zip(game.taps, game.tapped_at) if x1 <= x <= x2 and y1 <= y <= y2][-1]
+        between = [at for at in game.tapped_at if down + 0.2 < at < down + game.hit_length + game.reward_delay]
+        self.assertEqual(between, [])  # 打倒它的那一下之后，到奖励出来为止
 
     def test_only_one_kind_of_effect(self) -> None:
         response = self.client.get("/api/whack/stats", params={"effect": "kill_other"})

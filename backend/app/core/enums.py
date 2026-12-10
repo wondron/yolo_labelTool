@@ -97,6 +97,7 @@ class ClassRole(StrEnum):
     BOSS_HIT = "boss_hit"  # 大怪被打倒（X打掉）：不再点，等奖励
     BOSS_REWARD = "boss_reward"  # 大怪的奖励（X奖励）：自己打掉的；出现时屏幕点不了，也看不清下面的动物
     BOSS_STOLEN = "boss_stolen"  # 大怪被抢（白熊被抢）：有这一类的大怪只凭它判被抢
-    BONUS = "bonus"  # 随机奖励（钥匙奖励）：不归哪只动物；出现时屏幕点不了，也看不清下面的动物
+    # 随机奖励（钥匙奖励）和奖励页最后的「奖励结算」：不归哪只动物；出现时屏幕点不了，也看不清下面的动物
+    BONUS = "bonus"
     IGNORE = "ignore"  # 不参与
 

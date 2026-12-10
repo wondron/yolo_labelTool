@@ -44,6 +44,7 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
         last_outcome: 'killed', last_effect_role: 'kill_other', last_class_name: '白熊', last_clicks: 30 },
     ],
     reward_showing: false,
+    reward_due: true,
     layout: { points: [{ x: 0.32, y: 0.37 }, { x: 0.5, y: 0.37 }], regions: REGIONS },
     recent: [
       { id: 7, session_id: 3, slot: 4, class_name: '鼹鼠', outcome: 'uncertain', reason: 'frame_gap', clicks: 3,
@@ -90,6 +91,7 @@ describe('whack status', () => {
     expect(mapped.recent[0].reason).toBe('frame_gap')
     expect(mapped.recent.map(entry => entry.result)).toEqual(['uncertain', 'stolen'])
     expect(mapped.rewardShowing).toBe(false)
+    expect(mapped.rewardDue).toBe(true)
     expect(mapped.layout?.points).toHaveLength(2)
     expect(mapped.clip).toEqual({ frames: 98, seconds: 9.8, bytes: 5_200_000, keepSeconds: 10, fps: 10 })
     expect(mapped.lowconf).toEqual({

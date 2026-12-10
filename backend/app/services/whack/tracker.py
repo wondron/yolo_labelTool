@@ -60,12 +60,24 @@ _STOOD_UP_S 的大怪并没有被打倒，或者它那个类型的另一只立�
             escaped   超时：它的存活时长到了时没有被打倒就消失，然后它的位置上出现了
                       另一只动物，或者 reward_wait 过去了
 
-奖励页（遮挡）。屏幕上有奖励（大怪的「X奖励」，或像「钥匙奖励」这样的额外奖励）时，屏幕不接受
-点击，被它遮住的东西与已经消失的东西无法区分：什么都不点，期间没有被看到的
-动物也不算消失。奖励页的最后一段（压暗的棋盘上的「奖励结算」）模型常认不出：认不出奖励以后、
-棋盘上又看到动物之前仍算奖励页（最多 _PAGE_S；露出来过的棋盘再空，是上面的动物走了）。奖励页结束后，在它的
-位置上、同一类型的是同一只动物，接着点、接着数（除非此后它的存活时长已到：那时它是它那个
-类型的另一只）；不见了的是在中间某个时候离开的：存活时长到了算超时，没到算被抢。大怪等奖励的
+奖励流程。我们打倒一只大怪之后依次是：它的「X打掉」（棋盘还亮着）→ 它的奖励「X奖励」→「奖励结算」
+（压暗的棋盘上显示赢了多少；狮子、牛魔王、火焰鸟、腾蛇共用这一个类别，「钥匙奖励」后面也是它）→
+棋盘回来。白熊和龙龟的奖励后面没有结算（NO_SETTLEMENT）：奖励一消失棋盘就回来。我们点过的大怪
+被打倒（或可能正在倒下）之后、它的结果出来之前，什么都不点（reward_due）：奖励页随时会出来，
+尽管棋盘还亮着（「龙龟打掉」和「龙龟奖励」之间有将近 1 s 是这样）。没点过的大怪不算：打倒它的
+不是我们，奖励不会来。
+
+奖励页（遮挡）。屏幕上有奖励（大怪的「X奖励」、像「钥匙奖励」这样的额外奖励，或它们后面的
+「奖励结算」）时，屏幕不接受点击，被它遮住的东西与已经消失的东西无法区分：什么都不点，期间没有
+被看到的动物也不算消失。后面还有结算的奖励消失之后，最多再等 _SETTLE_WAIT_S 看结算出不出来，
+其间仍算奖励页（两者之间屏幕暗着，什么都认不出）；结算出来过，奖励页就到它消失为止。除此之外，
+什么都认不出的画面就是棋盘上什么都没有。不认识「奖励结算」的模型（旧模型）认不出这最后一段：
+对它，认不出奖励以后、棋盘上又看到动物之前仍算奖励页（最多 _PAGE_S；露出来过的棋盘再空，是上面
+的动物走了）。有的奖励页出来之前屏幕先暗一下（腾蛇）：在它出来之前 _DIM_S 以内、和整个棋盘一起
+不见的动物是被它挡住了，放回原位（_bring_back）；棋盘还看得到时不见的，是它自己走了。奖励页
+结束后，在它的位置上、同一类型的是同一只动物，接着点、接着数（除非此后它的存活时长已到：那时
+它是它那个类型的另一只）；不见了的是在中间某个时候离开的：存活时长到了算超时（此后才出现的击杀
+特效不是它的，是它的洞里后来那只的），没到算被抢。大怪等奖励的
 时间从奖励页结束算起：那之前它的奖励出不来。紧接着首次被看到的那只是在遮挡下的某处出现的，
 因此它可能比看起来更老：它的存活时长从遮挡开始时算起（它的 floor）。在屏幕上做别的事的流程
 同样遮住棋盘，但不压暗它：其间不见了、存活时长又没到的记为不确定（hidden）。场景切换
@@ -103,7 +115,7 @@ import numpy as np
 
 from app.clients.detector import Detection
 from app.core.enums import ClassRole, HoleState, MoleOutcome
-from app.services.whack.config import BOSS_SUFFIXES, DRAGON, Holes, WhackConfig
+from app.services.whack.config import BOSS_SUFFIXES, DRAGON, NO_SETTLEMENT, SETTLEMENT, Holes, WhackConfig
 
 BOSS_SLOT = -1  # 洞没有大怪区域时，每只大怪
 Box = tuple[float, float, float, float]  # x1, y1, x2, y2，以帧的比例表示
@@ -139,8 +151,14 @@ _EFFECT_STEP = (1.5, 3.0)  # 特效每帧最多移动它自身宽度 / 高度的
 _CLEAR_WINNER = 0.7  # 特效离某只地鼠比离下一只近这么多时，属于那只地鼠
 _TAP_WAIT_S = 2.0  # 动物在被判定之前，最多等正在进行的点击这么久
 _REWARD_GRACE_S = 0.3  # 奖励最后被看到之后这么久，屏幕重新接受点击，并显示棋盘
-# 认不出奖励以后、棋盘上又看到动物之前，最多这么久还算奖励页：火焰鸟的奖励页最后有 5.7 s 压暗的
-# 「奖励结算」，模型认不出它，也看不到下面的动物（第 13 次的录制）
+# 后面还有「奖励结算」的奖励最后被看到之后，最多等这么久看结算出不出来，其间仍算奖励页：两者之间
+# 屏幕暗着，什么都认不出（标注的录制里，牛魔王的转盘和它的结算之间有 0.2–0.6 s）
+_SETTLE_WAIT_S = 1.0
+# 有的奖励页出来之前屏幕先暗一下：在它首次被认出之前这么久以内、和整个棋盘一起不见的动物是被它
+# 挡住了，不是走了（标注的录制里，「腾蛇打掉」和「腾蛇奖励」之间有 0.3–0.6 s 什么都认不出）
+_DIM_S = 1.0
+# 模型不认识「奖励结算」时（旧模型）：认不出奖励以后、棋盘上又看到动物之前，最多这么久还算奖励页。
+# 火焰鸟的奖励页最后有 5.7 s 压暗的「奖励结算」，那样的模型认不出它，也看不到下面的动物（第 13 次的录制）
 _PAGE_S = 15.0
 _DRAGON_FRAMES = 2  # 「龙」在这么多帧中被看到才算来了
 _DRAGON_GAP_S = 1.0  # 这么久没看到「龙」之后再看到它，是新的一次
@@ -435,6 +453,7 @@ class Tracker:
         self._ends: list[Mole] = []  # 最近的消失，用于场景切换
         self._last_t: float | None = None
         self._reward_until = -math.inf
+        self._settle_by = -math.inf  # 后面还有「奖励结算」的奖励刚才还在：结算最晚在这个时间出来
         self._reward_seen = -math.inf  # 奖励最后一次被认出的时间
         self._board_seen = -math.inf  # 棋盘上最后一次看到动物的时间
         self._given: dict[int, float] = {}  # 奖励或被抢类别的类别 -> 上次看到一个已分配出去的时间
@@ -476,6 +495,14 @@ class Tracker:
                 self._boss_of[class_id] = boss
                 if self._roles[class_id] is ClassRole.BOSS_STOLEN:
                     self._stolen_shown.add(boss)
+        # 「奖励结算」的类别，以及后面跟着它的奖励：大怪的奖励（NO_SETTLEMENT 的大怪除外）和额外奖励
+        self._settlements = {class_id for class_id, name in self._names.items() if name == SETTLEMENT}
+        plain = {class_id for class_id, name in self._names.items() if name in NO_SETTLEMENT}
+        self._settled = {
+            class_id for class_id in self._names
+            if self._roles[class_id] in COVER_ROLES and class_id not in self._settlements
+            and self._boss_of.get(class_id) not in plain
+        }
         # 类别 id -> 它在场上停留的秒数；没有的类型不列出
         self._life = {class_id: config.life_ms(name) / 1000 for class_id, name in self._names.items()
                       if config.life_ms(name) > 0}
@@ -609,7 +636,7 @@ class Tracker:
         self._pending, self._effects, self._ends = [], [], []
         self._given.clear()
         self._cover = self._hold = None
-        self._reward_until = self._reward_seen = self._board_seen = self._hold_until = -math.inf
+        self._reward_until = self._settle_by = self._reward_seen = self._board_seen = self._hold_until = -math.inf
         self._dragon_first = self._dragon_last = self._rush_from = self._rush_until = -math.inf
         self._dragon_frames = 0
         self._floor, self._floor_until = -math.inf, math.inf  # 未知，直到下一个棋盘显示
@@ -656,9 +683,20 @@ class Tracker:
 
     @property
     def reward_showing(self) -> bool:
-        """奖励页（大怪的奖励，或奖励道具）在屏幕上，或刚才还在：屏幕不接受点击。认不出奖励以后、
-        棋盘上又看到动物之前的那一段也算（结算页）。"""
-        return self._last_t is not None and self._last_t <= self._reward_until
+        """奖励页（大怪的奖励、奖励道具，或它们后面的「奖励结算」）在屏幕上，或刚才还在：屏幕不接受
+        点击。奖励和它的结算之间什么都认不出的那一小段也算。"""
+        return self._last_t is not None and self._last_t <= max(self._reward_until, self._settle_by)
+
+    @property
+    def reward_due(self) -> bool:
+        """我们点过的大怪被打倒了（或可能正在倒下），它的奖励还没来，也还没判定被抢：这是奖励流程的
+        开头，奖励页随时会出来。这期间什么都不点，尽管棋盘还亮着（「龙龟打掉」和「龙龟奖励」之间
+        有将近 1 s 是这样）。"""
+        if self.session_id is None:
+            return False
+        # 没点过的大怪不算：打倒它的不是我们，奖励不会来。被打倒的那只最晚在 reward_wait 之后有结果
+        return any(boss.clicks and (boss.beaten is not None or (boss.t_vanish is None and self._going_down(boss)))
+                   for boss in self._bosses())
 
     def _mark_all(self, reason: str) -> None:
         for slot in self._slots.values():
@@ -733,8 +771,9 @@ class Tracker:
     # -- 遮挡 -------------------------------------------------------------------------------
 
     def _follow_cover(self, t: float, anything: bool) -> bool:
-        """这一帧中是否有东西遮住棋盘：奖励页（也包括奖励最后被认出之后的一小段，以及之后
-        棋盘上又看到动物之前的结算页），或在屏幕上做别的事的流程（也包括它结束后的一小段）。记录棋盘
+        """这一帧中是否有东西遮住棋盘：奖励页，或在屏幕上做别的事的流程（也包括它结束后的一小段）。
+        奖励页是奖励（「X奖励」、奖励道具）和它后面的「奖励结算」，也包括它们最后被认出之后的一小段，
+        以及后面还有结算的奖励消失后、结算出来之前暗着的那一段（最多 _SETTLE_WAIT_S）。记录棋盘
         无法被看到的时间段，以及现在出现的东西的下限。anything：这一帧棋盘上看到了动物。"""
         if anything:
             self._board_seen = t
@@ -742,16 +781,22 @@ class Tracker:
         if rewards:
             self._reward_until = t + _REWARD_GRACE_S
             self._reward_seen = t
-        elif (self._cover is not None and self._board_seen <= self._reward_seen
+            shown = {effect.class_id for effect in rewards}
+            if shown & self._settlements:
+                self._settle_by = -math.inf  # 结算出来了：它一消失，棋盘就回来
+            elif self._settlements and shown & self._settled:
+                self._settle_by = t + _SETTLE_WAIT_S  # 结算还没出来：中间暗着的那一小段接着算挡住
+        elif (not self._settlements and self._cover is not None and self._board_seen <= self._reward_seen
               and t - self._reward_seen <= _PAGE_S):
-            # 认不出奖励了，此后棋盘上也还什么都没看到过：多半还是奖励页（压暗的「奖励结算」），接着算挡住。
-            # 棋盘露出来过以后再空，是上面的动物走了
+            # 模型不认识「奖励结算」：认不出奖励了，此后棋盘上也还什么都没看到过，多半还是奖励页（压暗的
+            # 结算），接着算挡住。棋盘露出来过以后再空，是上面的动物走了
             self._reward_until = t + _REWARD_GRACE_S
-        rewarded = t <= self._reward_until
+        rewarded = t <= max(self._reward_until, self._settle_by)
         if rewarded:
             if self._cover is None:
                 self._cover = _Unseen(start=min((e.t_first for e in rewards), default=t), end=t, blocking=True)
                 self._unseen.append(self._cover)
+                self._bring_back()
             self._cover.end = t
             self._lower_floor(self._cover.start, t + self._appear_s)
         else:
@@ -932,6 +977,11 @@ class Tracker:
         """回到它的槽位：从未离开的大怪（检测中的间隔）或被打倒后
         再出现一会儿的大怪；棋盘无法被看到时一直在那里的小怪。同一只
         动物，同样的点击。"""
+        self._restore(slot, mole)
+        self._observe(slot, mole, seen, t, image)
+
+    def _restore(self, slot: _Slot, mole: Mole) -> None:
+        """等结果的动物放回它的槽位：它没有走。"""
         self._pending.remove(mole)
         if mole.scene and mole.taint == SCENE_CHANGE:
             mole.taint = None  # 它没有消失：是屏幕变了
@@ -939,7 +989,26 @@ class Tracker:
         mole.t_vanish = mole.t_ended = None
         mole.settle_at = mole.deadline = math.inf
         slot.mole, slot.candidate, slot.quiet_until = mole, None, -math.inf
-        self._observe(slot, mole, seen, t, image)
+
+    def _bring_back(self) -> None:
+        """奖励页刚出来（self._cover）。有的奖励页出来之前屏幕先暗一下，那一小段什么都认不出，上面的
+        动物已经被当作不见了。在它首次被认出之前 _DIM_S 以内不见、是和整个棋盘一起不见的（判定它
+        不见之后棋盘上再没看到过动物）、没有被打掉的迹象、还在等结果的，其实是被它挡住了：放回各自
+        的槽位，和奖励页下面的其他动物一样，等棋盘回来再看还在不在。棋盘还看得到时不见的（钥匙飞过
+        时棋盘一直亮着），是它自己走了。"""
+        assert self._cover is not None
+        since = self._cover.start - _DIM_S
+        for mole in list(self._pending):
+            slot = self._slots.get(mole.slot)
+            if slot is None or mole.t_vanish is None or mole.t_ended is None or mole.t_vanish < since:
+                continue
+            if mole.t_ended <= self._board_seen:
+                continue  # 判定它不见的时候（或那之后）棋盘上还看到过动物：是它自己走了
+            if mole.effect is not None or mole.beaten is not None:
+                continue  # 有被打掉的迹象：它确实走了
+            if any(self._slots[other].mole is not None for other in self._sharing.get(mole.slot, (mole.slot,))):
+                continue  # 以防万一，绝不顶掉在场的（位置上有了另一只，棋盘就被看到过，到不了这里）
+            self._restore(slot, mole)
 
     def _miss(self, slot: _Slot, mole: Mole, t: float) -> None:
         mole.misses += 1
@@ -1087,7 +1156,9 @@ class Tracker:
         self._effects = kept
 
     def _could_claim(self, mole: Mole, effect: Effect) -> bool:
-        """击杀特效出现在这只小怪可能正在死亡的时候，在它最后一个框内。"""
+        """击杀特效出现在这只小怪可能正在死亡的时候，在它最后一个框内。棋盘被挡着时不见的那只，真正
+        离开的时间不知道（它的 t_vanish 是棋盘回来的时候）：特效出现时它的存活时长早已用完的话，
+        那个特效是它的洞里后来那只的。"""
         x, y = _center(effect.first_box)
         if not mole.t_appear <= effect.t_first:
             return False
@@ -1095,6 +1166,10 @@ class Tracker:
             return False
         if mole.t_vanish is not None and effect.t_first > mole.t_vanish + self._effect_wait_s:
             return False
+        if mole.unseen_end:
+            due = self._due(mole, mole.t_appear)
+            if due is not None and effect.t_first > due + self._life_tol_s:
+                return False
         return _inside(x, y, mole.box, self.config.effect_margin)
 
     def _claim(self) -> None:
@@ -1193,6 +1268,12 @@ class Tracker:
         """它的「X打掉」出现在大怪所站的位置，并且大约在大怪自己最后被看到时或之后被看到：
         它可能正在倒下。（在迹象消失很久之后仍站着被看到的不算。）"""
         return boss.fall is not None and boss.t_sign >= boss.t_last_seen - _FALL_WAIT_S
+
+    def _going_down(self, boss: Mole) -> bool:
+        """片刻之前它的「X打掉」在它身上：它可能正在倒下。在站着的大怪身上停留超过 _FALL_WAIT_S 的
+        迹象是误读。"""
+        return (boss.fall is not None and boss.t_last_seen - boss.t_held <= self._effect_lead_s
+                and boss.t_last_seen - boss.t_fall <= _FALL_WAIT_S)
 
     def _down(self, bosses: list[Mole]) -> list[Mole]:
         """这些大怪中被打倒的那些；一只都没有时，可能正在倒下的那些。"""
@@ -1349,9 +1430,9 @@ class Tracker:
         return self.config.max_clicks_per_boss if mole.boss else self.config.max_clicks_per_mole
 
     def targets(self) -> list[Target]:
-        """奖励在屏幕上时什么都没有；绝不包括被打倒的大怪，也不包括可能
-        正在倒下的大怪。"""
-        if self.session_id is None or self.reward_showing:
+        """奖励在屏幕上时什么都没有，我们点过的大怪被打倒后在等奖励时也一样（reward_due）；绝不包括
+        被打倒的大怪，也不包括可能正在倒下的大怪。"""
+        if self.session_id is None or self.reward_showing or self.reward_due:
             return []
         out: list[Target] = []
         for slot in self._slots.values():
@@ -1360,8 +1441,7 @@ class Tracker:
                 continue
             if mole.beaten is not None or mole.verdict is not None:
                 continue
-            if (mole.fall is not None and mole.t_last_seen - mole.t_held <= self._effect_lead_s
-                    and mole.t_last_seen - mole.t_fall <= _FALL_WAIT_S):
+            if self._going_down(mole):
                 continue  # 片刻之前它的「X打掉」在它身上：它可能正在倒下
             if len(mole.clicks) >= self._tap_limit(mole):
                 continue

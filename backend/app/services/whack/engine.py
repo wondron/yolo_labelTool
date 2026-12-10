@@ -264,7 +264,8 @@ class _Latest:
     frame: Frame
     detections: list[Detection]
     view: list[SlotView]
-    reward_showing: bool  # 屏幕上有奖励（大怪的，或像钥匙这样的奖励）：不点击
+    reward_showing: bool  # 屏幕上有奖励页（大怪的奖励、像钥匙这样的奖励，或它们后面的「奖励结算」）：不点击
+    reward_due: bool  # 我们点过的大怪被打倒了，它的奖励还没出来：不点击
 
 
 @dataclass(slots=True)
@@ -713,7 +714,8 @@ class WhackEngine:
                                                   detections=found, image=frame.image):
                     self._record(settled)
             self._gather(run, frame, found, now)
-            self._latest = _Latest(frame, found, run.tracker.view(now), run.tracker.reward_showing)
+            self._latest = _Latest(frame, found, run.tracker.view(now), run.tracker.reward_showing,
+                                   run.tracker.reward_due)
             session = self._session
             # 自动倍率：应使用的倍率、游戏显示的倍率，以及在该倍率下可以点击什么
             want, why = self._stake_wanted(run, frame.t, config)
@@ -1099,9 +1101,10 @@ class WhackEngine:
     def _stake_due(run: _Run, t: float, now: float, want: int, have: int | None) -> bool:
         """持锁：现在要更改倍率。倍率已知且不是应使用的那个，那个
         已持续一会儿（每次奖励之后的一瞬间，桌上有谁是不确定的），
-        控件可见且有效，并且上一次失败的更改已经过去了一会儿。"""
+        控件可见且有效，不在等被打倒的大怪的奖励（那时什么都不点），并且上一次失败的更改已经过去了一会儿。"""
         return (have is not None and have != want and t - run.stake_want_since >= _STAKE_STABLE_S
-                and run.hud.seen and not run.tracker.reward_showing and now >= run.stake_retry_at)
+                and run.hud.seen and not run.tracker.reward_showing and not run.tracker.reward_due
+                and now >= run.stake_retry_at)
 
     def _restore_stake(self, run: _Run, low: int) -> None:
         """持锁，点击已结束：把游戏调回低倍率，除非它显示的就是那个
@@ -1335,8 +1338,8 @@ class WhackEngine:
                 try:
                     image = render(latest.frame.image, detections=latest.detections, names=run.names, roles=roles,
                                    holes=holes, slots=latest.view, taps=taps, now=time.perf_counter(),
-                                   reward_showing=latest.reward_showing, flow_text=flow_text, controls=controls,
-                                   stake_text=stake_text)
+                                   reward_showing=latest.reward_showing, reward_due=latest.reward_due,
+                                   flow_text=flow_text, controls=controls, stake_text=stake_text)
                     self.preview.publish(encode_jpeg(image))
                 except Exception:  # noqa: BLE001 - 一张坏的预览不能终止连接
                     logger.exception("whack preview failed")
@@ -1599,6 +1602,7 @@ class WhackEngine:
                 "last_session": self._session_json(self._ended, now),
                 "slots": slots,
                 "reward_showing": latest.reward_showing if latest is not None else False,
+                "reward_due": latest.reward_due if latest is not None else False,
                 "layout": {
                     "points": [{"x": point.x, "y": point.y} for point in holes.points],
                     "regions": [{"slot": region.slot, "holes": list(region.holes)} for region in regions_of(holes)],

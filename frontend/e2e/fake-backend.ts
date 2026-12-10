@@ -275,7 +275,8 @@ export class FakeBackend {
       // Read on every page: the whack-a-mole loop as the backend answers it with no device connected
       await ok({
         state: 'idle', error: null, notice: null, device: null, model: null, loop: null, frame: null, holes_match: null,
-        session: null, last_session: null, slots: [], reward_showing: false, layout: { points: [], regions: [] },
+        session: null, last_session: null, slots: [], reward_showing: false, reward_due: false,
+        layout: { points: [], regions: [] },
         recent: [], calibration: null, store_error: null,
       })
     } else if (path === '/dataset') {

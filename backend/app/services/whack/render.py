@@ -109,12 +109,13 @@ def _ink(state: HoleState) -> tuple[int, int, int]:
 def render(image: np.ndarray, *, detections: Sequence[Detection], names: Mapping[int, str],
            roles: Mapping[int, ClassRole], holes: Holes | None, slots: Sequence[SlotView],
            taps: Sequence[tuple[float, float, float]], now: float, reward_showing: bool = False,
-           flow_text: str | None = None,
+           reward_due: bool = False, flow_text: str | None = None,
            controls: Sequence[tuple[tuple[float, float, float, float], str, bool]] = (),
            stake_text: str | None = None) -> np.ndarray:
     """image（BGR）的副本，画上所有内容。taps：最近点击的 (x, y 比例, 时间)；flow_text：
     正在运行的流程在做什么；controls：读取到的游戏控件，每个为（比例表示的框、它
-    显示的内容、是否可信）；stake_text：正在进行的倍率更改在做什么。"""
+    显示的内容、是否可信）；stake_text：正在进行的倍率更改在做什么。reward_showing、reward_due：
+    点击为什么停着（奖励页在屏幕上；我们点过的大怪被打倒了，在等它的奖励）。"""
     out = image.copy()
     height, width = out.shape[:2]
     if holes is not None and holes.aspect_matches(width, height):
@@ -165,8 +166,9 @@ def render(image: np.ndarray, *, detections: Sequence[Detection], names: Mapping
         label = _LABELS.get(text, fill, ink)
         _paste(out, label, corner[0], corner[1] - label.shape[0])
     top = 8
-    if reward_showing:
-        label = _LABELS.get("奖励出现中：屏幕点不了，暂停点击", (0, 0, 200), (255, 255, 255))
+    if reward_showing or reward_due:
+        text = "奖励出现中：屏幕点不了，暂停点击" if reward_showing else "大怪被打倒，等它的奖励：暂停点击"
+        label = _LABELS.get(text, (0, 0, 200), (255, 255, 255))
         _paste(out, label, 8, top)
         top += label.shape[0] + 4
     if flow_text:

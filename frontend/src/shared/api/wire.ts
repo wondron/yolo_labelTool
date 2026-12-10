@@ -919,6 +919,8 @@ export type WhackStatusWire = {
   slots: WhackSlotWire[]
   /** A reward (a boss's, or a bonus such as the key) is on the screen: it takes no taps, so none are sent. */
   reward_showing: boolean
+  /** 我们点过的大怪被打倒了，它的奖励还没出来（也还没判定被抢）：这期间不点。 */
+  reward_due: boolean
   layout: WhackLayoutWire
   recent: WhackRecentWire[]
   calibration: WhackCalibrationWire | null

@@ -34,6 +34,12 @@ BOSSES = ("白熊", "龙龟", "狮子", "牛魔王", "火焰鸟", "腾蛇")
 # 之后离场（本来剩得更少的照旧）。跟踪器凭这个名字认出它，不管它的作用是什么
 DRAGON = "龙"
 
+# 「奖励结算」是奖励页的最后一段：打倒 → 「X奖励」（或「钥匙奖励」的宝库）→ 压暗的棋盘上显示赢了多少的
+# 「奖励结算」→ 棋盘回来。它和奖励一样挡住棋盘、不接受点击。跟踪器凭这个名字认出它
+SETTLEMENT = "奖励结算"
+# 奖励之后没有「奖励结算」的大怪：它们的奖励一消失，棋盘就回来了
+NO_SETTLEMENT = ("白熊", "龙龟")
+
 # 大怪自己的类别以它命名：「狮子打掉」是狮子被打倒，「狮子奖励」是它的奖励，
 # 「白熊被抢」是白熊被别人打掉。跟踪器凭这些结尾找到某个类别所属的大怪。
 BOSS_SUFFIXES: dict[ClassRole, str] = {
@@ -52,6 +58,7 @@ DEFAULT_ROLES: dict[str, ClassRole] = {
     **{boss + BOSS_SUFFIXES[ClassRole.BOSS_REWARD]: ClassRole.BOSS_REWARD for boss in BOSSES},
     "白熊被抢": ClassRole.BOSS_STOLEN,  # 只有白熊会显示是谁抢走的
     "钥匙奖励": ClassRole.BONUS,  # 随机出现：在它消失之前不点击
+    SETTLEMENT: ClassRole.BONUS,  # 奖励页的最后一段：在它消失之前不点击
 }
 
 # 没人打掉时，每个类型的动物在场上停留多久，首次出现 → 消失，按名字。根据

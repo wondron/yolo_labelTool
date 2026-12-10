@@ -235,6 +235,11 @@ export function SlotsSection({ whack, forecasts, onStats }: {
             <Gift size={15} aria-hidden="true" />奖励出现中：屏幕点不了，暂停点击；挡住的动物等奖励消失后再看还在不在。
           </p>
         )}
+        {whack?.rewardDue && !whack.rewardShowing && (
+          <p className="wk-reward" role="status">
+            <Gift size={15} aria-hidden="true" />大怪被打倒，等它的奖励：暂停点击；奖励出来、或判定被抢后接着点。
+          </p>
+        )}
         {slots.length === 0 ? (
           <p className="wk-muted">
             {'连接设备后按游戏里的排布显示每个洞（从上到下 3-4-3 个，从左往右、从上到下编号）：空、确认出现、打击中、等判定、冷却；'

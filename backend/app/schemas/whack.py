@@ -577,7 +577,9 @@ class WhackStatusResponse(BaseModel):
     session: WhackSessionItem | None
     last_session: WhackSessionItem | None
     slots: list[WhackSlotItem]
-    reward_showing: bool = Field(description="奖励（大怪的「X奖励」或钥匙这类随机奖励）正在屏幕上：屏幕点不了，暂停点击")
+    reward_showing: bool = Field(
+        description="奖励页（大怪的「X奖励」、钥匙这类随机奖励，或它们后面的「奖励结算」）正在屏幕上：屏幕点不了，暂停点击")
+    reward_due: bool = Field(description="我们点过的大怪被打倒了，它的奖励还没出来（也还没判定被抢）：暂停点击")
     layout: WhackLayoutItem
     recent: list[WhackRecentItem]
     calibration: WhackCalibrationItem | None
