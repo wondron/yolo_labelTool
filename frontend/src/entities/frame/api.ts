@@ -16,10 +16,14 @@ export function frameThumbUrl(key: string, index: number): string {
   return apiUrl(framePath(key, index, 'thumb'))
 }
 
-/** Every frame of a video, in time order. */
-export async function listFrames(key: string, signal?: AbortSignal): Promise<Frame[]> {
-  const action = '读取帧列表'
-  return checked(toFrames(await requestJson(`/api/videos/${encodeURIComponent(key)}/frames`, { signal, action })), action)
+/**
+ * 一个视频的全部帧，按时间顺序。classes：同时要每一帧的框用到的类别（按类别筛选时用）；后端要逐个读标注文件，
+ * 比不要慢得多。
+ */
+export async function listFrames(key: string, signal?: AbortSignal, classes = false): Promise<Frame[]> {
+  const action = classes ? '读取帧的类别' : '读取帧列表'
+  const path = `/api/videos/${encodeURIComponent(key)}/frames${classes ? '?classes=true' : ''}`
+  return checked(toFrames(await requestJson(path, { signal, action })), action)
 }
 
 export async function getAnnotation(key: string, index: number, signal?: AbortSignal): Promise<Annotation> {

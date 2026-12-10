@@ -32,6 +32,7 @@ class FrameView:
     seconds: float
     status: FrameStatus
     has_boxes: bool
+    class_ids: tuple[int, ...] | None  # 框用到的类别；没要（classes=False）时为 None
 
 
 class BrowseVideosUseCase:
@@ -68,9 +69,11 @@ class BrowseVideosUseCase:
             cover_index=indexes[0] if indexes else None,
         )
 
-    def frames(self, workspace: Workspace, key: str) -> list[FrameView]:
+    def frames(self, workspace: Workspace, key: str, *, classes: bool = False) -> list[FrameView]:
+        """classes：同时读出每一帧的框用到的类别，用于按类别筛选（要读每个标注文件）。"""
         record = self._videos.get(workspace, key)
-        labels = self._labels.overview(workspace, key)
+        labels = self._labels.overview(workspace, key, classes=classes)
+        unlabelled = () if classes else None
         frames = []
         for index in self._videos.frame_indexes(workspace, key):
             label = labels.get(frame_name(key, index))
@@ -80,6 +83,7 @@ class BrowseVideosUseCase:
                 seconds=index / record.fps if record.fps else 0.0,
                 status=label.status if label else FrameStatus.PENDING,
                 has_boxes=label.has_boxes if label else False,
+                class_ids=label.class_ids if label else unlabelled,
             ))
         return frames
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft, ArrowRight, Ban, Check, CheckCheck, Copy, Film, LoaderCircle, Redo2, SquareDashed, Trash2, TriangleAlert, Undo2,
   WandSparkles,
@@ -15,12 +15,17 @@ import { EmptyState } from '../../shared/ui'
 import { useWorkbench } from '../workbench'
 import { BoxCanvas, type BoxCanvasHandle } from './BoxCanvas'
 import { ClassPicker } from './ClassPicker'
-import { FrameList, matches, type FrameFilter } from './FrameList'
+import { DELETE_BUSY, FrameList } from './FrameList'
+import { FrameSearch } from './FrameSearch'
 import { addBoxes, confirmSuggestion, replaceWithDetection, toggleSkipped, withBoxes, type Snapshot } from './editor'
+import {
+  byVideo, findFrames, frameId, imageName, isNarrowed, meetsQuery, neighbours, placeAfterDelete, rangeHas, sameFrame, toQuery,
+  videosInRange, type FrameFilter, type FrameRef, type VideoRange,
+} from './filter'
 import type { SaveState } from './saver'
 import { nextAfterDelete } from './selection'
 import { useAnnotationSession } from './useAnnotationSession'
-import { useFrames } from './useFrames'
+import { useFrameLists } from './useFrameLists'
 import '../../components/management.css'
 import './annotate.css'
 
@@ -50,7 +55,7 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
   /** The panel stays mounted on the other pages, but must not react to their keys. */
   visible: boolean
   place: FramePlace
-  /** Which frames the list shows and 上一帧 / 下一帧 stop at. */
+  /** Which frames the list shows and 上一帧 / 下一帧 stop at：名称、类型、状态和视频范围。 */
   filter: FrameFilter
   /** The model the 自动标注 page has open; null: the one auto-labelling used last. */
   modelPath: string | null
@@ -59,14 +64,22 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
   onImport: () => void
 }) {
   const { videos, classes, autoLabel, loaded, countFrame, setClasses, setVideo, refreshVideos } = useWorkbench()
-  const usable = videos.filter(video => video.frameCount > 0)
+  const usable = useMemo(() => videos.filter(video => video.frameCount > 0), [videos])
   const video = usable.find(entry => entry.key === place.videoKey) ?? usable[0] ?? null
   const key = video?.key ?? null
+  // 列表照着晚一拍的筛选条件画：几千行时重画要一会儿，这样能分几次画完，按钮和输入框不卡
+  const shownFilter = useDeferredValue(filter)
+  const query = useMemo(() => toQuery(shownFilter, classes), [shownFilter, classes])
+  /** 列表里的视频：范围里的，加上正在看的那个。 */
+  const ranged = useMemo(() => videosInRange(usable, shownFilter.range, key), [usable, shownFilter.range, key])
   const {
-    frames, error: framesError, retry: retryFrames, update: updateFrame, remove: removeFrames,
-  } = useFrames(key, video?.frameCount ?? 0, video?.suggestedCount ?? 0)
+    lists, waiting, error: framesError, retry: retryFrames, update: updateFrame, remove: removeFrames,
+  } = useFrameLists(ranged, query.classIds !== null)
+  const frames = key === null ? null : lists.get(key) ?? null
+  const busyKeys = useMemo(() => new Set(usable.filter(isExtracting).map(entry => entry.key)), [usable])
   /** Why no frame of this video can be deleted now; null when they can. */
-  const deleteBlocked = video && isExtracting(video) ? '正在抽帧，抽完才能删除图片' : null
+  const deleteBlocked = key !== null && busyKeys.has(key) ? DELETE_BUSY : null
+  const searchInput = useRef<HTMLInputElement>(null)
   const [chosenClass, setChosenClass] = useState<number | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -83,7 +96,7 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
   const detectingNow = useRef(false)
   const [detectError, setDetectError] = useState<string | null>(null)
   /** Frames to delete once the user agrees, in list order; the dialog is open while set. */
-  const [doomed, setDoomed] = useState<readonly number[] | null>(null)
+  const [doomed, setDoomed] = useState<readonly FrameRef[] | null>(null)
   const [deleting, setDeleting] = useState(false)
   /** 同上，立即生效：Shift+Delete 不弹框，第二下可能在页面显示出第一下之前就来了。 */
   const deletingNow = useRef(false)
@@ -93,8 +106,13 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
   // Where to start when no frame is given, or it does not exist: the first one still to annotate or confirm
   const wanted = place.videoKey === key ? place.index : null
   const frame = frames?.find(entry => entry.index === wanted)
-    ?? frames?.find(entry => isOpen(entry) && matches(entry, filter)) ?? frames?.find(isOpen) ?? frames?.[0] ?? null
+    ?? (video && frames?.find(entry => isOpen(entry) && meetsQuery(video, entry, query)))
+    ?? frames?.find(isOpen) ?? frames?.[0] ?? null
   const index = frame?.index ?? null
+  /** 正在看的帧。 */
+  const openAt = useMemo<FrameRef | null>(() => key !== null && index !== null ? { videoKey: key, index } : null, [key, index])
+  const results = useMemo(() => findFrames(ranged, lists, query, openAt), [ranged, lists, query, openAt])
+  const { before: preceding, after: following } = useMemo(() => neighbours(results.order, openAt), [results, openAt])
 
   const session = useAnnotationSession(key, index, (savedKey, savedIndex, now, before) => {
     updateFrame(savedKey, savedIndex, now)
@@ -149,22 +167,48 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
       movingTo.current = null
     }
   }, [flush, onPlace])
-  const openFrame = useCallback((next: number) => { void open({ videoKey: key, index: next }) }, [open, key])
+  const openFrame = useCallback((videoKey: string, next: number) => { void open({ videoKey, index: next }) }, [open])
 
-  const following = frames?.find(entry => entry.index > (index ?? -1) && matches(entry, filter)) ?? null
-  const preceding = frames?.findLast(entry => entry.index < (index ?? -1) && matches(entry, filter)) ?? null
-
-  function step(target: typeof following, end: string) {
-    if (target) openFrame(target.index)
-    else setNotice(filter === 'all' ? end : `${end}（当前筛选下）`)
+  /** 上一帧、下一帧按列表走：筛选过的只在符合的帧之间走，范围里有几个视频时也跨到下一个视频。 */
+  function step(target: FrameRef | null, end: string) {
+    if (target) void open(target)
+    else setNotice(isNarrowed(query) ? `${end}（当前筛选下）` : end)
   }
   const goNext = () => step(following, '已经是最后一帧')
   const goBack = () => step(preceding, '已经是第一帧')
 
   // The next image is usually in the browser's cache by the time it is needed
   useEffect(() => {
-    if (key !== null && snapshot && following) new Image().src = frameImageUrl(key, following.index)
-  }, [key, snapshot, following])
+    if (snapshot && following) new Image().src = frameImageUrl(following.videoKey, following.index)
+  }, [snapshot, following])
+
+  // -- searching ---------------------------------------------------------------------------------
+
+  /** 换了范围、而正在看的视频不在新范围里：读到那些视频的帧以后，跳到找到的第一张。 */
+  const jumpInto = useRef<VideoRange | null>(null)
+
+  function chooseRange(range: VideoRange) {
+    jumpInto.current = key !== null && !rangeHas(range, key) ? range : null
+    onFilter({ ...filter, range })
+  }
+
+  useEffect(() => {
+    const range = jumpInto.current
+    if (range === null) return
+    if (range !== filter.range) { jumpInto.current = null; return } // 范围又换了（比如从别的页面过来）
+    if (range !== shownFilter.range || waiting > 0) return // 列表还没按新范围画出来，或者帧还没读到
+    jumpInto.current = null
+    const first = results.found.find(ref => ref.videoKey !== key)
+    if (first) void open(first)
+  })
+
+  /** 搜索框里按回车：打开找到的第一张。按框里现在的字找，不等列表跟上。 */
+  function openFirstFound() {
+    const first = findFrames(ranged, lists, toQuery(filter, classes), openAt).found[0]
+    if (!first) { setNotice(waiting > 0 ? '还在读取帧，稍等再按回车' : '没有找到符合条件的图片'); return }
+    searchInput.current?.blur() // 接着就能用快捷键
+    if (!sameFrame(first, openAt)) void open(first)
+  }
 
   // -- editing ----------------------------------------------------------------------------------
 
@@ -235,10 +279,10 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
   // -- deleting frames ----------------------------------------------------------------------------
 
   /** 列表上的按钮：先弹框确认。 */
-  function askDelete(indexes: readonly number[]) {
-    if (indexes.length === 0 || movingTo.current || deletingNow.current) return
+  function askDelete(refs: readonly FrameRef[]) {
+    if (refs.length === 0 || movingTo.current || deletingNow.current) return
     setDeleteError(null)
-    setDoomed(indexes)
+    setDoomed(refs)
   }
 
   function closeDeleteDialog() {
@@ -251,14 +295,14 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
    * 不删，免得连按两下把下一张也删了。
    */
   function deleteShown() {
-    if (index === null || movingTo.current || deletingNow.current) return
+    if (openAt === null || movingTo.current || deletingNow.current) return
     if (deleteBlocked) { setNotice(deleteBlocked); return }
     const { videoKey, index: shownIndex } = shown.current
     if (videoKey !== key || shownIndex !== index) {
       setNotice('图片显示出来以后才能按 Shift+Delete 删除；显示不出来的请点左侧「删除当前图片」')
       return
     }
-    if (wasSeen()) void deleteNow([index])
+    if (wasSeen()) void deleteNow([openAt])
   }
 
   /** 对话框里点了「删除」。 */
@@ -267,40 +311,53 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
   }
 
   /**
-   * 删掉这些帧，返回是否删成。正在看的那张在其中时，它没保存的框也一起不要，删完到下一张：删的过程中
-   * 算作正在去下一张（movingTo），按键和点别的帧都先不理。
+   * 删掉这些帧，返回是否都删成。它们可以来自几个视频，一个视频发一次。正在看的那张在其中时，它没保存的框也
+   * 一起不要，删完到列表里的下一张：删的过程中算作正在去下一张（movingTo），按键和点别的帧都先不理。
    */
-  async function deleteNow(indexes: readonly number[]): Promise<boolean> {
-    if (key === null || deletingNow.current) return false
-    const gone = new Set(indexes)
-    const openGone = index !== null && gone.has(index)
-    const remaining = (frames ?? []).filter(entry => !gone.has(entry.index))
-    const next = openGone
-      ? nextAfterDelete(remaining.filter(entry => matches(entry, filter)).map(entry => entry.index), index)
-        ?? nextAfterDelete(remaining.map(entry => entry.index), index)
-      : null
-    const target: FramePlace = { videoKey: key, index: next }
+  async function deleteNow(refs: readonly FrameRef[]): Promise<boolean> {
+    if (deletingNow.current) return false
+    const gone = new Set(refs.map(frameId))
+    const openGone = openAt !== null && gone.has(frameId(openAt))
+    let target: FramePlace | null = null
+    if (openAt !== null && openGone) {
+      // 列表里的下一张；列表里没有了，就是这个视频里剩下的下一帧
+      const remaining = (frames ?? []).filter(entry => !gone.has(frameId({ videoKey: openAt.videoKey, index: entry.index })))
+      target = placeAfterDelete(results.order, gone, openAt)
+        ?? { videoKey: openAt.videoKey, index: nextAfterDelete(remaining.map(entry => entry.index), openAt.index) }
+    }
+    const leave = () => {
+      if (!target) return
+      setSelectedId(null)
+      setDetectError(null)
+      onPlace(target)
+    }
     deletingNow.current = true
     if (openGone) movingTo.current = target
     setDeleting(true)
     setDeleteError(null)
+    let deleted = 0
+    let missing = 0
+    let openDeleted = false
     try {
       if (openGone) await session.abandon() // nothing of it may be written after it is gone
-      const { deleted, video: changed } = await deleteFrames(key, indexes)
-      setVideo(changed)
-      removeFrames(key, gone)
-      if (openGone) {
-        setSelectedId(null)
-        setDetectError(null)
-        onPlace(target)
+      for (const [videoKey, indexes] of byVideo(refs)) {
+        const { deleted: count, video: changed } = await deleteFrames(videoKey, indexes)
+        const asked = new Set(indexes)
+        setVideo(changed)
+        removeFrames(videoKey, asked)
+        deleted += count
+        missing += asked.size - count
+        if (openGone && videoKey === openAt?.videoKey) openDeleted = true
       }
-      const missing = gone.size - deleted
+      leave()
       setNotice(`已删除 ${deleted} 张图片${missing > 0 ? `；另外 ${missing} 张之前已经不在了` : ''}`)
       return true
     } catch (error) {
       setDeleteError(errorMessage(error))
       if (copyWhenLoaded.current === target) copyWhenLoaded.current = null // 期间按的 C：没有去那一帧
-      if (openGone) session.reload() // show what is on disk: some frames may be gone, the open one too
+      if (openDeleted) leave() // 正在看的那张已经删掉了，照样去下一张
+      else if (openGone) session.reload() // show what is on disk: some frames may be gone, the open one too
+      if (deleted > 0) setNotice(`已删除 ${deleted} 张图片，其余的没有删成`)
       void refreshVideos()
       return false
     } finally {
@@ -383,6 +440,7 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
     else if (name === 'n') run(markEmpty)
     else if (name === 'x') run(skip)
     else if (name === 'f') run(() => canvas.current?.fit())
+    else if (name === '/') run(() => searchInput.current?.focus())
     else if (/^[1-9]$/.test(name) && classes[Number(name) - 1]) run(() => pickClass(Number(name) - 1))
   }
   const keyHandler = useRef(onKey)
@@ -411,6 +469,13 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
   const skipped = frames?.filter(entry => entry.status === 'skipped').length ?? video.skippedCount
   const total = frames?.length ?? video.frameCount
   const atWork = isExtracting(video) ? '，还在抽帧' : isLabelling(autoLabel?.job) && autoLabel!.job!.videoKeys.includes(video.key) ? '，正在自动标注' : ''
+  const nameOf = (videoKey: string) => usable.find(entry => entry.key === videoKey)?.name ?? videoKey
+  // 什么都没找到时代替列表；还有视频的帧没读到时先不下结论
+  const empty = results.found.length > 0 || waiting > 0 ? null : <div className="an-note an-empty">
+    没有符合筛选条件的图片。
+    {filter.range.kind === 'current' && usable.length > 1 && <button type="button" className="mg-text-button"
+      onClick={() => chooseRange({ kind: 'all' })}>在全部视频里找</button>}
+  </div>
 
   return <div className="an-layout">
     <section className="mg-panel an-side" aria-label="视频与帧">
@@ -421,15 +486,23 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
         <progress className="mg-progress" aria-label="标注进度" value={done + skipped} max={Math.max(total, 1)} />
         <small>已标注 {done}{suggested > 0 && ` · 待确认 ${suggested}`}{skipped > 0 && ` · 跳过 ${skipped}`} · 共 {total} 帧{atWork}</small>
       </div>
-      {framesError && !frames && <div className="an-note" role="alert">{framesError}<button type="button" className="mg-text-button" onClick={retryFrames}>重试</button></div>}
-      {frames && <FrameList key={video.key} videoKey={video.key} frames={frames} currentIndex={index} filter={filter} onFilter={onFilter}
-        onOpen={openFrame} deleteBlocked={deleteBlocked} onDelete={askDelete} />}
+      <FrameSearch filter={filter} classes={classes} videos={usable} openKey={video.key} inputRef={searchInput}
+        onFilter={onFilter} onRange={chooseRange} onSubmit={openFirstFound} />
+      {framesError && <div className="an-note" role="alert">{framesError}<button type="button" className="mg-text-button" onClick={retryFrames}>重试</button></div>}
+      {waiting > 0 && !framesError && (ranged.length > 1 || query.classIds !== null) && <p className="an-note an-reading" role="status">
+        <LoaderCircle size={13} className="spin" />{query.classIds !== null ? '正在读取各帧的类别' : '正在读取帧列表'}，还有 {waiting} 个视频…
+      </p>}
+      {frames && <FrameList key={filter.range.kind === 'current' ? video.key : 'range'} groups={results.groups} grouped={ranged.length > 1}
+        current={openAt} status={filter.status} counts={results.counts} onStatus={status => onFilter({ ...filter, status })}
+        onOpen={openFrame} busyKeys={busyKeys} onDelete={askDelete} empty={empty} />}
     </section>
 
     <section className="mg-panel an-main" aria-label="标注">
       <div className="an-toolbar">
         <button type="button" className="icon-button" aria-label="上一帧" title="上一帧（Q / ←）" onClick={goBack}><ArrowLeft size={16} /></button>
-        <span className="an-place">{frame ? <><b>{formatDuration(frame.seconds, true)}</b> / {formatDuration(video.durationSeconds)}</> : '—'}</span>
+        <span className="an-place" title={openAt ? imageName(openAt) : undefined}>
+          {frame ? <><b>{formatDuration(frame.seconds, true)}</b> / {formatDuration(video.durationSeconds)}</> : '—'}
+        </span>
         <button type="button" className="icon-button" aria-label="下一帧" title="下一帧（W / →）" onClick={goNext}><ArrowRight size={16} /></button>
         <span className="an-divider" />
         <button type="button" className="icon-button" aria-label="撤销" title="撤销（Ctrl+Z）" disabled={!session.canUndo} onClick={session.undo}><Undo2 size={16} /></button>
@@ -471,8 +544,10 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
       <div className="dialog-content">
         <p>
           {doomed.length === 1
-            ? <>「{video.name}」的第 {doomed[0]} 帧</>
-            : <>「{video.name}」里选中的 <strong>{doomed.length} 张</strong>图片</>}
+            ? <>「{nameOf(doomed[0].videoKey)}」的第 {doomed[0].index} 帧</>
+            : byVideo(doomed).size === 1
+              ? <>「{nameOf(doomed[0].videoKey)}」里选中的 <strong>{doomed.length} 张</strong>图片</>
+              : <>{byVideo(doomed).size} 个视频里选中的 <strong>{doomed.length} 张</strong>图片</>}
           连同标注（包括跳过标记和待确认的框）会从保存位置删除，<strong>不能恢复</strong>。以后再导入同一个视频也不会再抽出这些帧。
         </p>
         {deleteError && <p className="mg-field-error" role="alert">{deleteError}</p>}

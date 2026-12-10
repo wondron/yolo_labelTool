@@ -17,6 +17,10 @@ export interface Frame {
   seconds: number
   status: FrameStatus
   hasBoxes: boolean
+  /**
+   * 框用到的类别，升序；待确认的帧是模型建议里的，未标注的为空。null：读帧列表时没要类别，不知道。
+   */
+  classIds: readonly number[] | null
 }
 
 /** Corners as fractions of the image size: (x1, y1) top left, (x2, y2) bottom right. */
@@ -61,6 +65,19 @@ export function isOpen({ status }: Pick<Frame, 'status'>): boolean {
   return status === 'pending' || status === 'suggested'
 }
 
+/**
+ * 帧的图片文件名，不含 .jpg：images/<key>/<key>_000123.jpg。后端就是这样命名的（frame_name），保存位置和
+ * 生成的数据集里看到的也是这个名字。
+ */
+export function frameFileName(key: string, index: number): string {
+  return `${key}_${String(index).padStart(6, '0')}`
+}
+
+/** 这些框用到的类别，升序、不重复，和帧列表里的 classIds 一样。 */
+export function classesOf(boxes: readonly Pick<Box, 'classId'>[]): number[] {
+  return [...new Set(boxes.map(box => box.classId))].sort((a, b) => a - b)
+}
+
 export function toFrames(value: unknown): Frame[] | null {
   const body = untrusted<FrameListResponseWire>(value)
   if (!Array.isArray(body?.frames)) return null
@@ -70,7 +87,8 @@ export function toFrames(value: unknown): Frame[] | null {
     const index = asCount(item?.index)
     const status = asOneOf(item?.status, STATUSES)
     if (!item || index === null || !status) return null
-    frames.push({ index, seconds: asFiniteNumber(item.seconds) ?? 0, status, hasBoxes: item.has_boxes === true })
+    const classIds = Array.isArray(item.class_ids) ? item.class_ids.flatMap(id => asCount(id) ?? []) : null
+    frames.push({ index, seconds: asFiniteNumber(item.seconds) ?? 0, status, hasBoxes: item.has_boxes === true, classIds })
   }
   return frames
 }

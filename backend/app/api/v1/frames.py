@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from typing import Annotated
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from fastapi.responses import FileResponse
 
 from app.api.deps import FrameIndex, StateDep, VideoKey, WorkspaceDep
@@ -41,11 +42,19 @@ def _annotation(annotation: Annotation) -> AnnotationResponse:
     "",
     response_model=FrameListResponse,
     summary="List the frames of a video",
-    description="按时间顺序返回全部帧和标注状态（不分页）。",
+    description=(
+        "按时间顺序返回全部帧和标注状态（不分页）。classes=true 时同时返回每一帧的框用到的类别（class_ids），"
+        "供标注工作台按类别筛选；这要逐个读标注文件，比只列目录慢得多，不筛选类别时不要带。"
+    ),
     responses=error_statuses(404, 503),
 )
-def list_frames(state: StateDep, workspace: WorkspaceDep, key: VideoKey) -> FrameListResponse:
-    frames = state.browse_videos.frames(workspace, key)
+def list_frames(
+    state: StateDep,
+    workspace: WorkspaceDep,
+    key: VideoKey,
+    classes: Annotated[bool, Query(description="同时返回每一帧的框用到的类别")] = False,
+) -> FrameListResponse:
+    frames = state.browse_videos.frames(workspace, key, classes=classes)
     return FrameListResponse(frames=[FrameItem(**asdict(frame)) for frame in frames])
 
 

@@ -39,6 +39,8 @@ export class FakeBackend {
   readonly uploads: { name: string; interval: string; bytes: number }[] = []
   /** How often the list of frames was read: with thousands of frames the page must not do that for every key press. */
   frameListReads = 0
+  /** 其中带 classes=true 的：真后端要为它读每个标注文件，只有按类型筛选时才该要。 */
+  classListReads = 0
   datasetRequest: BuildDatasetRequestWire | null = null
   /** The classes of the one model there is, at MODEL_PATH. */
   modelClasses: string[] = ['person', 'cup', 'bottle']
@@ -298,7 +300,14 @@ export class FakeBackend {
       if (!frames) { await fail(404, 'NOT_FOUND', path); return }
       if (index === undefined) {
         this.frameListReads++
-        await ok({ frames: [...frames].map(([number, frame]) => ({ index: number, seconds: number / 10, status: frame.status, has_boxes: frame.boxes.length > 0 })) })
+        const withClasses = url.searchParams.get('classes') === 'true'
+        if (withClasses) this.classListReads++
+        await ok({
+          frames: [...frames].map(([number, frame]) => ({
+            index: number, seconds: number / 10, status: frame.status, has_boxes: frame.boxes.length > 0,
+            class_ids: withClasses ? [...new Set(frame.boxes.map(box => box.class_id))].sort((a, b) => a - b) : null,
+          })),
+        })
         return
       }
       if (resource === 'detect') {

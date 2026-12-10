@@ -91,6 +91,11 @@ export interface FrameItemWire {
   seconds: number
   status: FrameStatusWire
   has_boxes: boolean
+  /**
+   * 框用到的类别 id，升序、不重复；待确认的帧是模型建议里的。只有请求带 ?classes=true 才有（后端要逐个读标注
+   * 文件），否则为 null。
+   */
+  class_ids: number[] | null
 }
 
 export interface FrameListResponseWire {

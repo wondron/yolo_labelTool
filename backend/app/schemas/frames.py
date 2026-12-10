@@ -16,6 +16,13 @@ class FrameItem(BaseModel):
     seconds: float = Field(..., description="在视频里的时间；由帧号和帧率算出，仅供显示")
     status: FrameStatus
     has_boxes: bool
+    class_ids: list[int] | None = Field(
+        None,
+        description=(
+            "框用到的类别 id，升序、不重复：已标注和跳过的帧来自它的标注，待确认的来自模型的建议，未标注的为空列表。"
+            "只有请求带 classes=true 时才有，否则为 null"
+        ),
+    )
 
 
 class FrameListResponse(BaseModel):

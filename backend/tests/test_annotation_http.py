@@ -82,6 +82,31 @@ class AnnotationTest(AppCase):
         self.assertIn("第 1 行", body["detail"])
         self.assertEqual(self.label.read_text("utf-8"), polygon)
 
+    def test_frame_list_tells_the_classes_of_each_frame_on_request(self):
+        url = f"/api/videos/{self.key}/frames"
+        self.annotate(self.key, 0, [box(1), box(0), box(1)])
+        suggestion = self.label.with_suffix(".auto")
+        suggestion.parent.mkdir(parents=True, exist_ok=True)
+        suggestion.write_text("1 0.5 0.5 0.2 0.2 0.9\n", "utf-8")  # 自动标注的建议，还没人看过
+
+        def listed(**params):
+            return [(frame["status"], frame["class_ids"]) for frame in self.client.get(url, params=params).json()["frames"]]
+
+        self.assertEqual(listed(classes="true"), [("done", [0, 1]), ("suggested", [1]), ("pending", [])])
+        self.assertEqual(listed(), [("done", None), ("suggested", None), ("pending", None)])  # 不要就不读标注文件
+
+        # 跳过的帧的框还在；有人决定过的帧，建议不算数
+        self.annotate(self.key, 0, [box(1), box(0)], status="skipped")
+        self.annotate(self.key, 10, [], status="skipped")
+        suggestion.write_text("1 0.5 0.5 0.2 0.2 0.9\n", "utf-8")
+        self.assertEqual(listed(classes="true"), [("skipped", [0, 1]), ("skipped", []), ("pending", [])])
+
+        # 别的工具写坏的文件：读得懂的行照算，帧列表照样能读；打开这一帧时仍会报出来
+        bad = self.save_dir / "labels" / self.key / f"{self.key}_000020.txt"
+        bad.write_text("﻿1 0.5 0.5 0.2 0.2\nx 0.1 0.1 0.1 0.1\n-1 0.5 0.5 0.1 0.1\n0.5 0.5 0.5 0.1 0.1\n", "utf-8")
+        self.assertEqual(listed(classes="true")[2], ("done", [1]))
+        self.assertFails(self.client.get(f"{url}/20/annotation"), 409, "LABEL_FILE_INVALID")
+
 
 class LabelTextTest(unittest.TestCase):
     def test_round_trip_is_stable(self):

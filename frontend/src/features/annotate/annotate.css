@@ -13,8 +13,8 @@
 .an-filter button { flex-direction: column; gap: 0; min-height: 38px; padding: 3px 0; font-size: 12px; line-height: 1.35; }
 .an-filter small { font-size: 11px; font-variant-numeric: tabular-nums; }
 .an-frames { flex: 1; min-height: 0; margin: 0; padding: 0 8px 8px; overflow-y: auto; overscroll-behavior: contain; list-style: none; }
-/* Thousands of frames: rows outside the view cost nothing */
-.an-frames li { content-visibility: auto; contain-intrinsic-size: auto 70px; }
+/* Thousands of frames: rows outside the view cost nothing。按块而不是按行（见 FrameList 的 CHUNK）；占位高度写在块上 */
+.an-chunk { content-visibility: auto; }
 .an-frame { display: flex; align-items: center; gap: 9px; width: 100%; padding: 5px; border: 1px solid transparent; border-radius: 8px; text-align: left; }
 .an-frame:hover { background: var(--hover); }
 .an-frame[aria-current='true'] { border-color: #b7cdec; background: var(--primary-soft); }
@@ -40,6 +40,48 @@
 .an-frame.is-picked { background: var(--active); }
 .an-check { display: grid; flex-shrink: 0; place-items: center; width: 16px; height: 16px; border: 1.5px solid #b6c2d3; border-radius: 4px; background: #fff; color: #fff; }
 .an-frame.is-picked .an-check { border-color: var(--primary); background: var(--primary); }
+/* 范围里有几个视频：每段前面是视频名，滚动时停在顶上，直到下一段的顶上来 */
+.an-group-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 6px; padding: 7px 4px 4px; background: #fff; color: #334155; font-size: 12px; font-weight: 700; }
+.an-group-head span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.an-group-head small { flex-shrink: 0; padding: 0 6px; border-radius: 99px; background: #eef2f6; color: #64748b; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.an-frames.is-grouped .an-frame { scroll-margin-top: 32px; }
+
+/* -- search ------------------------------------------------------------------------------ */
+.an-search { padding: 8px 8px 0; }
+.an-search-row { display: flex; align-items: center; gap: 5px; }
+.an-search-box { display: flex; flex: 1; align-items: center; gap: 5px; min-width: 0; height: 30px; padding: 0 5px 0 8px; border: 1px solid #d7e0ee; border-radius: 8px; background: #fff; color: var(--muted); cursor: text; }
+.an-search-box:focus-within { border-color: #9ab4dc; box-shadow: 0 0 0 3px rgba(59, 130, 246, .1); }
+.an-search-box svg { flex-shrink: 0; }
+.an-search-box input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text); font-size: 13px; }
+.an-search-box button { display: grid; flex-shrink: 0; place-items: center; width: 20px; height: 20px; border-radius: 4px; color: var(--muted); }
+.an-search-box button:hover { background: var(--hover); color: var(--text); }
+.an-filter-toggle { position: relative; width: 30px; height: 30px; border: 1px solid #d7e0ee; border-radius: 8px; background: #fff; }
+.an-filter-toggle[aria-expanded='true'], .an-filter-toggle.is-active { border-color: #b7cdec; background: var(--primary-soft); color: var(--primary); }
+.an-filter-toggle small { position: absolute; top: -6px; right: -6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--primary); color: #fff; font-size: 10px; font-weight: 700; line-height: 16px; text-align: center; }
+.an-filter-panel { display: flex; flex-direction: column; gap: 9px; margin-top: 6px; padding: 7px 6px; border: 1px solid #e1e6ee; border-radius: 8px; background: #f9fafc; }
+.an-filter-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.an-filter-label { padding: 0 2px; color: #475569; font-size: 12px; font-weight: 600; }
+.an-range { padding: 2px; background: #fff; }
+.an-range button { min-height: 26px; padding: 3px 0; font-size: 12px; }
+.an-filter-note { display: flex; align-items: center; gap: 6px; margin: 0; padding: 0 2px; color: var(--muted); font-size: 12px; }
+.an-filter-note .mg-text-button, .an-filter-clear, .an-filter-summary .mg-text-button { font-size: 12px; }
+.an-chips { display: flex; flex-wrap: wrap; gap: 4px; max-height: 116px; overflow-y: auto; }
+.an-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-width: 0; height: 24px; padding: 0 8px; border: 1px solid #d7e0ee; border-radius: 99px; background: #fff; color: #334155; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.an-chip:hover { border-color: #b7cdec; }
+.an-chip .mg-swatch { width: 9px; height: 9px; border-radius: 50%; }
+.an-chip[aria-pressed='true'] { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.an-filter-clear { align-self: flex-start; padding-left: 2px; }
+.an-filter-summary { display: flex; align-items: center; gap: 6px; margin: 5px 2px 0; font-size: 12px; }
+.an-filter-summary-text { flex: 1; min-width: 0; overflow: hidden; color: var(--primary); text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.an-reading { display: flex; align-items: center; gap: 6px; padding-bottom: 0; }
+.an-empty .mg-text-button { display: flex; margin: 2px 0 0; font-size: 12px; }
+/* 指定视频范围 */
+.an-range-dialog .mg-search { max-width: none; }
+.an-range-intro { margin: 0 0 12px; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.an-range-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0 6px; }
+.an-range-count { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.an-range-list { max-height: min(420px, 48dvh); margin: 0 -20px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.an-range-list label { padding: 7px 20px; }
 
 /* -- canvas ------------------------------------------------------------------------------ */
 .an-toolbar { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; gap: 5px; padding: 7px 10px; border-bottom: 1px solid var(--border); }
@@ -94,7 +136,7 @@
 @media (max-width: 1100px) {
   .an-layout { grid-template-columns: 196px minmax(0, 1fr) 200px; gap: 8px; }
   .an-frame img { width: 74px; height: 48px; }
-  .an-filter button { font-size: 11px; }
+  .an-filter button, .an-range button { font-size: 11px; }
 }
 @media (max-width: 760px) {
   .an-layout { display: flex; flex: none; flex-direction: column; }

@@ -54,6 +54,8 @@ class FrameLabel:
 
     status: FrameStatus
     has_boxes: bool
+    # 它的框用到的类别 id，升序、不重复；这要读标注文件，只有 overview(classes=True) 才有，否则为 None
+    class_ids: tuple[int, ...] | None = None
 
 
 def format_label(boxes: Iterable[Box], *, suggestion: bool = False) -> str:
@@ -103,6 +105,23 @@ def _parse_line(parts: list[str], columns: tuple[int, ...]) -> Box | None:
     if x1 >= x2 or y1 >= y2:
         return None
     return Box(int(class_number), x1, y1, x2, y2, confidence)
+
+
+def class_ids_in(label: bytes) -> tuple[int, ...]:
+    """标注文件里出现的类别 id，升序、不重复。只看每行的第一列，看不懂的行略过：这只用于按类别
+    筛选，一个坏文件不能让整个帧列表读不出来；打开这一帧时 parse_label 仍会严格检查。"""
+    found: set[int] = set()
+    for line in label.decode("utf-8-sig", errors="replace").splitlines():
+        parts = line.split(maxsplit=1)
+        if not parts:
+            continue
+        try:
+            number = float(parts[0])
+        except ValueError:
+            continue
+        if number >= 0 and number.is_integer():
+            found.add(int(number))
+    return tuple(sorted(found))
 
 
 def _version(label: bytes | None, skipped: bool) -> str:
@@ -194,13 +213,17 @@ class LabelsRepository:
 
     # -- 整个文件夹 --------------------------------------------------------------------
 
-    def overview(self, workspace: Workspace, key: str) -> dict[str, FrameLabel]:
-        """帧名 -> 标注状态，来自一次目录列表。不在其中的帧为 pending。"""
+    def overview(self, workspace: Workspace, key: str, *, classes: bool = False) -> dict[str, FrameLabel]:
+        """帧名 -> 标注状态，来自一次目录列表。不在其中的帧为 pending。
+
+        classes：同时给出每一帧的框用到的类别（已标注和跳过的帧看 .txt，待确认的看 .auto）。这要逐个
+        读标注文件，几千个文件第一次读要几秒，所以只在按类别筛选时才要。"""
+        directory = workspace.labels_dir / key
         sizes: dict[str, int] = {}
         skipped: set[str] = set()
         suggested: set[str] = set()
         try:
-            with os.scandir(workspace.labels_dir / key) as entries:
+            with os.scandir(directory) as entries:
                 for entry in entries:
                     if entry.name.endswith(".txt"):
                         sizes[entry.name[:-4]] = entry.stat().st_size
@@ -210,14 +233,30 @@ class LabelsRepository:
                         suggested.add(entry.name[:-5])
         except FileNotFoundError:
             return {}
+        def used(file_name: str) -> tuple[int, ...] | None:
+            return self._class_ids(directory / file_name) if classes else None
+
         found = {
             name: FrameLabel(
                 status=FrameStatus.SKIPPED if name in skipped else FrameStatus.DONE,
                 has_boxes=sizes.get(name, 0) > 0,
+                # 跳过的帧的框留在 .txt 里；没有 .txt 的是没画过框就跳过的
+                class_ids=used(f"{name}.txt") if name in sizes else (() if classes else None),
             )
             for name in sizes.keys() | skipped
         }
-        return {name: FrameLabel(FrameStatus.SUGGESTED, has_boxes=True) for name in suggested} | found
+        waiting = {
+            name: FrameLabel(FrameStatus.SUGGESTED, has_boxes=True, class_ids=used(f"{name}.auto"))
+            for name in suggested - found.keys()  # 有人决定过的帧，建议不算数
+        }
+        return waiting | found
+
+    @staticmethod
+    def _class_ids(path: Path) -> tuple[int, ...]:
+        try:
+            return class_ids_in(path.read_bytes())
+        except FileNotFoundError:  # 列目录之后被删掉或改名了
+            return ()
 
     def class_usage(self, workspace: Workspace) -> Counter[int]:
         """所有标注文件中每个类别 id 的框数，包括被跳过的帧。"""

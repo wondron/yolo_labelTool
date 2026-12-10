@@ -1,2 +1,2 @@
 export { AnnotatePanel, type FramePlace } from './AnnotatePanel'
-export type { FrameFilter } from './FrameList'
+export { NO_FILTER, type FrameFilter } from './filter'

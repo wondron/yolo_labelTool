@@ -3,7 +3,7 @@ import { EMPTY_SELECTION, nextAfterDelete, pickedShown, toggle, toggleAll, type 
 
 const SHOWN = [0, 10, 20, 30, 40, 50]
 
-function picked(selection: Selection): number[] {
+function picked(selection: Selection<number>): number[] {
   return [...selection.picked].sort((a, b) => a - b)
 }
 

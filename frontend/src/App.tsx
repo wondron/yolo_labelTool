@@ -9,7 +9,7 @@ import { isLabelling } from './entities/auto-label'
 import { isTrainExportActive } from './entities/train-export'
 import { isVideoDetectActive } from './entities/video-detect'
 import { isWhackActive } from './entities/whack'
-import { AnnotatePanel, type FrameFilter, type FramePlace } from './features/annotate'
+import { AnnotatePanel, NO_FILTER, type FrameFilter, type FramePlace } from './features/annotate'
 import { AutoLabelPanel } from './features/auto-label'
 import { BackgroundJobs } from './features/background-jobs'
 import { ClassConfigPanel } from './features/class-config'
@@ -58,6 +58,7 @@ const SHORTCUTS: readonly { keys: readonly string[]; action: string }[] = [
   { keys: ['X'], action: '跳过这一帧，不放进数据集' },
   { keys: ['Delete'], action: '删除选中的框' },
   { keys: ['Shift', 'Delete'], action: '直接删除这张图片和它的标注，不再确认、不能恢复；多张一起删在左侧列表点「选择」' },
+  { keys: ['/'], action: '搜索图片名称（可以粘贴文件名或路径），回车打开找到的第一张；旁边的按钮按类型和视频范围筛选' },
   { keys: ['Ctrl', 'Z'], action: '撤销；Ctrl+Y 重做' },
   { keys: ['滚轮'], action: '缩放；右下角可填写倍率；按住空格或中键拖动画面，F 适应窗口' },
   { keys: ['全屏'], action: '右下角按钮把画布全屏，Esc 退出' },
@@ -79,7 +80,7 @@ export default function App() {
   const [locationOpen, setLocationOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [interval, setInterval] = useState<string | null>(null)
-  const [filter, setFilter] = useState<FrameFilter>('all')
+  const [filter, setFilter] = useState<FrameFilter>(NO_FILTER)
   // The model auto labelling shows next: the one picked there last, or one just exported on the dataset page
   const [autoModelPath, setAutoModelPath] = useState<string | null>(null)
   // A piece of time picked on the statistics, on its way to the records page to be taken out
@@ -110,8 +111,9 @@ export default function App() {
     navigate('annotate')
   }
 
+  /** 检查一个视频里模型标的框：只看这个视频的待确认帧，之前的名称、类型和范围不留。 */
   function review(videoKey: string) {
-    setFilter('suggested')
+    setFilter({ ...NO_FILTER, status: 'suggested' })
     setPlace({ videoKey, index: null })
     navigate('annotate')
   }
@@ -122,7 +124,7 @@ export default function App() {
       annotate(videoKey)
       return
     }
-    setFilter('all')
+    setFilter(NO_FILTER)
     setPlace({ videoKey, index })
     navigate('annotate')
   }
@@ -205,7 +207,7 @@ export default function App() {
     </div>
 
     {locationOpen && workspace && <SaveLocationDialog workspace={workspace} onClose={() => setLocationOpen(false)}
-      onChosen={next => { adoptWorkspace(next); setPlace({ videoKey: null, index: null }); setFilter('all'); setAutoModelPath(null) }} />}
+      onChosen={next => { adoptWorkspace(next); setPlace({ videoKey: null, index: null }); setFilter(NO_FILTER); setAutoModelPath(null) }} />}
     {helpOpen && <Dialog title="标注快捷键" onClose={() => setHelpOpen(false)}>
       <div className="dialog-content"><dl className="shortcuts">{SHORTCUTS.map(({ keys, action }) => <div key={action} style={{ display: 'contents' }}>
         <dt>{keys.map(key => key === '…' ? key : <kbd key={key}>{key}</kbd>)}</dt><dd>{action}</dd>
