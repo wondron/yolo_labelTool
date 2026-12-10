@@ -155,6 +155,7 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
   const open = useCallback(async (next: FramePlace) => {
     if (movingTo.current) return
     movingTo.current = next
+    let leaving = false
     try {
       if (await flush()) {
         setSelectedId(null)
@@ -162,11 +163,16 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
         setDetectError(null)
         setDeleteError(null)
         onPlace(next)
+        leaving = true
       }
     } finally {
-      movingTo.current = null
+      if (!leaving) movingTo.current = null // 去成了的话等页面真的换过去再放开，见下面
     }
   }, [flush, onPlace])
+
+  // 页面换到了新的位置才不算「正在去」：同一批 effect 里 keyHandler 也换成了新这一帧的，中间插不进按键。
+  // 在 onPlace 之后马上放开的话，页面重画之前按下的键（比如 W 之后紧跟着的 X）会落在刚离开的那一帧上
+  useEffect(() => { movingTo.current = null }, [place])
   const openFrame = useCallback((videoKey: string, next: number) => { void open({ videoKey, index: next }) }, [open])
 
   /** 上一帧、下一帧按列表走：筛选过的只在符合的帧之间走，范围里有几个视频时也跨到下一个视频。 */
@@ -325,11 +331,13 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
       target = placeAfterDelete(results.order, gone, openAt)
         ?? { videoKey: openAt.videoKey, index: nextAfterDelete(remaining.map(entry => entry.index), openAt.index) }
     }
+    let left = false
     const leave = () => {
       if (!target) return
       setSelectedId(null)
       setDetectError(null)
       onPlace(target)
+      left = true
     }
     deletingNow.current = true
     if (openGone) movingTo.current = target
@@ -361,7 +369,7 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
       void refreshVideos()
       return false
     } finally {
-      if (openGone) movingTo.current = null
+      if (openGone && !left) movingTo.current = null // 去了下一张的话，和 open 一样等页面换过去再放开
       deletingNow.current = false
       setDeleting(false)
     }
