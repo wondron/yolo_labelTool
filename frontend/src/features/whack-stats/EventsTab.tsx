@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { LoaderCircle, X } from 'lucide-react'
 import {
-  KINDS, KIND_LABELS, RESULTS, RESULT_LABELS, evidenceNote, getWhackEvents, reasonLabel, slotLabel, type WhackClassStats,
-  type WhackEvent, type WhackKind, type WhackRegion, type WhackResult,
+  KINDS, KIND_LABELS, RESULTS, RESULT_LABELS, evidenceNote, getWhackEvents, payoutNote, reasonLabel, slotLabel,
+  type WhackClassStats, type WhackEvent, type WhackKind, type WhackRegion, type WhackResult,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { EventDialog } from './EventDialog'
@@ -13,8 +13,9 @@ import type { TrendWindow } from './trend'
 const PAGE = 50
 
 function eventNote(event: WhackEvent): string {
-  if (event.result === 'uncertain') return reasonLabel(event.reason)
-  return evidenceNote(event.result, event.effectClass)
+  const note = event.result === 'uncertain' ? reasonLabel(event.reason) : evidenceNote(event.result, event.effectClass)
+  // 我们打掉的大怪：赢了多少、是多少倍
+  return [note, payoutNote(event)].filter(Boolean).join(' · ')
 }
 
 function clockOf(text: string): string {

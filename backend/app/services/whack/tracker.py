@@ -65,7 +65,9 @@ _STOOD_UP_S 的大怪并没有被打倒，或者它那个类型的另一只立�
 棋盘回来。白熊和龙龟的奖励后面没有结算（NO_SETTLEMENT）：奖励一消失棋盘就回来。我们点过的大怪
 被打倒（或可能正在倒下）之后、它的结果出来之前，什么都不点（reward_due）：奖励页随时会出来，
 尽管棋盘还亮着（「龙龟打掉」和「龙龟奖励」之间有将近 1 s 是这样）。没点过的大怪不算：打倒它的
-不是我们，奖励不会来。
+不是我们，奖励不会来。从一只大怪的奖励出来到这一页结束，屏幕上是它的奖励页（paying）：结算牌子
+（settlement）上写着的金币是它赢的，引擎凭这个把读到的数记到它头上（app.services.whack.payout）。
+钥匙后面的结算是宝库的，单独出来的结算也不属于谁。
 
 奖励页（遮挡）。屏幕上有奖励（大怪的「X奖励」、像「钥匙奖励」这样的额外奖励，或它们后面的
 「奖励结算」）时，屏幕不接受点击，被它遮住的东西与已经消失的东西无法区分：什么都不点，期间没有
@@ -457,6 +459,10 @@ class Tracker:
         self._reward_seen = -math.inf  # 奖励最后一次被认出的时间
         self._board_seen = -math.inf  # 棋盘上最后一次看到动物的时间
         self._given: dict[int, float] = {}  # 奖励或被抢类别的类别 -> 上次看到一个已分配出去的时间
+        # 屏幕上的奖励页是我们打掉的哪只大怪的：(它的 uid, 它的奖励的类别, 这个奖励最后被看到的时间)
+        self._paying: tuple[int, int, float] | None = None
+        self._bonus_seen = -math.inf  # 额外奖励（钥匙）最后被看到的时间：它后面的结算是宝库的，不是大怪的
+        self._settlement: Box | None = None  # 最新一帧里「奖励结算」的框
         # 「龙」：这一次第一次、最后一次被看到的时间和帧数；它的倒计时从 _rush_from 到 _rush_until，
         # 其间场上的动物（和新出来的）最晚在 _rush_until 离场
         self._dragon_first = self._dragon_last = -math.inf
@@ -636,6 +642,7 @@ class Tracker:
         self._pending, self._effects, self._ends = [], [], []
         self._given.clear()
         self._cover = self._hold = None
+        self._paying, self._settlement, self._bonus_seen = None, None, -math.inf
         self._reward_until = self._settle_by = self._reward_seen = self._board_seen = self._hold_until = -math.inf
         self._dragon_first = self._dragon_last = self._rush_from = self._rush_until = -math.inf
         self._dragon_frames = 0
@@ -686,6 +693,19 @@ class Tracker:
         """奖励页（大怪的奖励、奖励道具，或它们后面的「奖励结算」）在屏幕上，或刚才还在：屏幕不接受
         点击。奖励和它的结算之间什么都认不出的那一小段也算。"""
         return self._last_t is not None and self._last_t <= max(self._reward_until, self._settle_by)
+
+    @property
+    def paying(self) -> int | None:
+        """屏幕上的奖励页（「X奖励」到它后面的「奖励结算」）是我们打掉的哪只大怪的：它的 uid。None：现在
+        没有奖励页，或者它不是哪只大怪的（钥匙的宝库：钥匙比大怪的奖励出现得晚）。"""
+        if self._paying is None or self._cover is None:
+            return None
+        return self._paying[0] if self._paying[2] >= self._bonus_seen else None
+
+    @property
+    def settlement(self) -> Box | None:
+        """最新一帧里「奖励结算」的框（牌子上写着赢了多少）；那一帧没认出它时为 None。"""
+        return self._settlement
 
     @property
     def reward_due(self) -> bool:
@@ -778,6 +798,14 @@ class Tracker:
         if anything:
             self._board_seen = t
         rewards = [effect for effect in self._effects if effect.role in COVER_ROLES and effect.t_last == t]
+        self._settlement = None
+        for effect in rewards:  # 这一页是谁的（paying）
+            if effect.class_id in self._settlements:
+                self._settlement = effect.box
+            elif effect.role is ClassRole.BONUS:
+                self._bonus_seen = t
+            elif self._paying is not None and effect.class_id == self._paying[1]:
+                self._paying = (self._paying[0], effect.class_id, t)
         if rewards:
             self._reward_until = t + _REWARD_GRACE_S
             self._reward_seen = t
@@ -800,7 +828,7 @@ class Tracker:
             self._cover.end = t
             self._lower_floor(self._cover.start, t + self._appear_s)
         else:
-            self._cover = None
+            self._cover = self._paying = None
         held = self._hold is not None and t <= self._hold_until
         if held:
             assert self._hold is not None
@@ -1317,6 +1345,8 @@ class Tracker:
         effect.owner = boss.uid
         boss.effect = effect
         boss.verdict = ClassRole.KILL_SELF if effect.role is ClassRole.BOSS_REWARD else ClassRole.KILL_OTHER
+        if effect.role is ClassRole.BOSS_REWARD:
+            self._paying = (boss.uid, effect.class_id, t)  # 从现在到奖励页结束，屏幕上是它的奖励
         slot = self._slots.get(boss.slot)
         if slot is not None and slot.mole is boss:
             self._end(slot, boss, t, vanished_at=None)

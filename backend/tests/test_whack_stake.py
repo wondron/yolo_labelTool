@@ -24,8 +24,10 @@ from tests.whack_support import (
     MOLE,
     MOUSE,
     NAMES,
+    SETTLED_NAMES,
     TABLE_HUD,
     FakeGame,
+    GameDetector,
     Spawn,
     Table,
 )
@@ -451,11 +453,14 @@ class RecordCase(unittest.TestCase):
         store.close()
         path = self.directory / "whack.db"
         connection = sqlite3.connect(path)
-        try:  # 像旧版本留下的那样：没有倍率，没有余额
+        try:  # 像旧版本留下的那样：没有倍率，没有余额，大怪也没有赢了多少和倍数
             connection.execute("ALTER TABLE clicks DROP COLUMN stake")
             connection.execute("ALTER TABLE clicks DROP COLUMN balance")
+            for column in ("reward", "reward_stake", "payout"):
+                connection.execute(f"ALTER TABLE mole_events DROP COLUMN {column}")
             connection.commit()
             self.assertNotIn("stake", {row[1] for row in connection.execute("PRAGMA table_info(clicks)")})
+            self.assertNotIn("payout", {row[1] for row in connection.execute("PRAGMA table_info(mole_events)")})
         finally:
             connection.close()
 
@@ -469,6 +474,104 @@ class RecordCase(unittest.TestCase):
         self.assertTrue(store.flush())
         self.assertEqual([(item["stake"], item["balance"]) for item in store.event(new)["taps"]], [(1000, 500_000)])
         self.assertEqual(len(store.event(old)["taps"]), 2)
+        self.assertEqual((store.event(old)["reward"], store.event(old)["payout"]), (None, None))
+        store.reward(new, 90_000, 1000, 90.0)
+        self.assertTrue(store.flush())
+        self.assertEqual((store.event(new)["reward"], store.event(new)["payout"]), (90_000, 90.0))
+
+    def test_what_a_boss_paid_is_kept_with_it(self) -> None:
+        """大怪赢了多少，在它的结算牌子读完之后补到记录上；没有结算页的在记下时就带着默认倍数。"""
+        store = WhackStore(self.directory)
+        self.addCleanup(store.close)
+        session = store.begin_session(INFO, 0.5)
+        lion = store.record(settled(session, "狮子", 40, slot=-2), keyframes=False, stake=1000)
+        bear = store.record(settled(session, "白熊", 30, slot=-3, uid=2), keyframes=False, stake=100, payout=85.0)
+        mouse = store.record(settled(session, "老鼠", 2, uid=3), keyframes=False)
+        self.assertTrue(store.flush())
+
+        def paid(mole_id: int) -> tuple[int | None, int | None, float | None]:
+            event = store.event(mole_id)
+            return event["reward"], event["reward_stake"], event["payout"]
+
+        self.assertEqual([paid(lion), paid(bear), paid(mouse)],
+                         [(None, 1000, None), (None, 100, 85.0), (None, None, None)])
+        store.reward(lion, 123_400, 1000, 123.4)
+        self.assertTrue(store.flush())
+        self.assertEqual(paid(lion), (123_400, 1000, 123.4))
+        self.assertEqual({event["id"]: event["payout"] for event in store.events(session_id=session)},
+                         {lion: 123.4, bear: 85.0, mouse: None})
+        by_name = {item["class_name"]: item["payout"] for item in store.stats()["classes"]}
+        self.assertEqual(by_name["狮子"], {"samples": 1, "read": 1, "mean": 123.4, "median": 123.4, "min": 123.4,
+                                         "max": 123.4})
+        self.assertEqual((by_name["白熊"]["samples"], by_name["白熊"]["read"], by_name["白熊"]["mean"]), (1, 0, 85.0))
+        self.assertIsNone(by_name["老鼠"])
+        # 再来两只狮子：平均、中位数和范围
+        for uid, amount in ((4, 60_000), (5, 150_000)):
+            another = store.record(settled(session, "狮子", 20, slot=-2, uid=uid, at=10.0 * uid), keyframes=False,
+                                   stake=1000)
+            store.reward(another, amount, 1000, amount / 1000)
+        self.assertTrue(store.flush())
+        lions = next(item["payout"] for item in store.stats(session_id=session)["classes"]
+                     if item["class_name"] == "狮子")
+        self.assertEqual(lions, {"samples": 3, "read": 3, "mean": 111.13, "median": 123.4, "min": 60.0, "max": 150.0})
+
+
+class PayoutCase(StakeCase):
+    """大怪的倍数，端到端：打倒 → 奖励 → 结算牌子上的数从 0 滚到头停住 → 读出来，除以打倒它时的倍率，
+    记到它的记录上。游戏（tests.whack_support.FakeGame）把牌子画进每一帧。"""
+
+    def play(self, script: list[Spawn], *, stake: int = 1000, settlements: dict[int, int] | None = None,
+             **config) -> tuple[FakeGame, int]:
+        game = self.game(script, stake=stake)
+        game.settlements = dict(settlements or {})
+        response = self.client.put("/api/whack/config", json={**FAST_CONFIG, **config})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.connect(game, GameDetector(game, names=SETTLED_NAMES))
+        return game, self.begin()
+
+    def test_what_the_settlement_shows_over_the_stake(self) -> None:
+        game, session = self.play([Spawn(0.3, -2, LION, 4), Spawn(0.3, 9, DOG, 999, lifetime=LONG)],
+                                  settlements={LION: 123_400})
+        status = self.wait_for(lambda status: any(item["reward"] is not None for item in status["recent"]), timeout=15)
+        [recent] = [item for item in status["recent"] if item["class_name"] == "狮子"]
+        self.assertEqual((recent["reward"], recent["reward_stake"], recent["payout"]), (123_400, 1000, 123.4))
+        self.client.post("/api/whack/stop")
+        lion = next(event for event in self.events(session) if event["class_name"] == "狮子")
+        self.assertEqual((lion["outcome"], lion["effect_class"], lion["clicks"]), ("killed", "狮子奖励", 4))
+        self.assertEqual((lion["reward"], lion["reward_stake"], lion["payout"]), (123_400, 1000, 123.4))
+        stats = self.client.get("/api/whack/stats", params={"session_id": session}).json()
+        by_name = {item["class_name"]: item["payout"] for item in stats["classes"]}
+        self.assertEqual(by_name["狮子"], {"samples": 1, "read": 1, "mean": 123.4, "median": 123.4, "min": 123.4,
+                                         "max": 123.4})
+        self.assertIsNone(by_name["小狗"])
+        detail = self.client.get(f"/api/whack/events/{lion['id']}").json()["event"]
+        self.assertEqual((detail["reward"], detail["payout"]), (123_400, 123.4))
+
+    def test_the_stake_is_the_one_the_boss_was_knocked_down_at(self) -> None:
+        """打倒之后倍率变了（奖励页出来之前还来得及调）：倍数按打倒它的那一下的倍率算。"""
+        game, session = self.play([Spawn(0.3, -2, LION, 4)], stake=100, settlements={LION: 12_300})
+        self.wait_for(lambda status: len(game.kills) == 1)
+        game.table.stake = 1000
+        status = self.wait_for(lambda status: any(item["reward"] is not None for item in status["recent"]), timeout=15)
+        [recent] = [item for item in status["recent"] if item["class_name"] == "狮子"]
+        self.assertEqual((recent["reward"], recent["reward_stake"], recent["payout"]), (12_300, 100, 123.0))
+
+    def test_a_boss_without_a_settlement_page_is_counted_at_the_default(self) -> None:
+        game, session = self.play([Spawn(0.3, -3, BEAR, 4)], stake=100)
+        self.settle(game)
+        self.client.post("/api/whack/stop")
+        [bear] = self.events(session)
+        self.assertEqual((bear["effect_class"], bear["reward"], bear["reward_stake"], bear["payout"]),
+                         ("白熊奖励", None, 100, 85.0))
+
+    def test_the_default_can_be_changed_or_left_out(self) -> None:
+        game, session = self.play([Spawn(0.3, -3, BEAR, 4), Spawn(3.5, -3, BEAR, 4)], stake=100, plain_payout=60)
+        self.wait_for(lambda status: any(item["class_name"] == "白熊" for item in status["recent"]), timeout=15)
+        changed = self.client.put("/api/whack/config", json={"plain_payout": 0})
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.settle(game)
+        self.client.post("/api/whack/stop")
+        self.assertEqual([event["payout"] for event in self.events(session)], [60.0, None])
 
 
 if __name__ == "__main__":

@@ -55,7 +55,7 @@ from app.core.enums import ClassRole, MoleOutcome, WhackState
 from app.services.whack.calibrate import cluster_holes
 from app.services.whack.cleanup import Cleanup, Selection
 from app.services.whack.clip import ClipBuffer, ClipFrame
-from app.services.whack.config import DEFAULT_HOLES, ConfigFiles, Holes, WhackConfig
+from app.services.whack.config import DEFAULT_HOLES, NO_SETTLEMENT, ConfigFiles, Holes, WhackConfig
 from app.services.whack.flows import SURE_S, Flow, FlowStep, FlowWatcher, Sighting, Table, Trigger, met
 from app.services.whack.hud import (
     BOSSES,
@@ -75,6 +75,7 @@ from app.services.whack.hud import (
     wanted,
 )
 from app.services.whack.lowconf import HardFrame, HardFrameKeeper, UnsurePicker
+from app.services.whack.payout import Amounts, PayoutWatch, payout_of
 from app.services.whack.render import encode_jpeg, render
 from app.services.whack.scheduler import Scheduler
 from app.services.whack.store import SessionInfo, WhackStore
@@ -214,6 +215,18 @@ class _StakeJob:
     fell_back: bool = False  # 面板没能完成：改用箭头
 
 
+@dataclass(frozen=True, slots=True)
+class _Paid:
+    """我们打掉的一只有结算页的大怪：它的记录，和打倒它时的倍率。结算牌子上的数读完后补到记录上。"""
+
+    mole_id: int
+    stake: int | None
+    class_name: str | None
+
+
+_PAID_KEPT = 8  # 最多记着这么多只还没读到结算的大怪：更早的，它们的奖励页早就过去了
+
+
 @dataclass(eq=False, slots=True)
 class _Run:
     """一个连接：它的设备、它的模型、它的线程。"""
@@ -250,6 +263,10 @@ class _Run:
     stake_failures: int = 0  # 连续失败的更改次数
     stake_retry_at: float = -math.inf
     stake_changes: int = 0  # 这个连接上完成的更改次数
+    # 大怪的倍数（app.services.whack.payout）：我们打掉、结算还没读完的大怪，按它在跟踪器里的 uid；
+    # 以及屏幕上是其中某一只的奖励页时，到目前为止在它的结算牌子上读到的数
+    paid: dict[int, _Paid] = field(default_factory=dict)
+    payout: PayoutWatch | None = None
     frames: int = 0
     fps: float = 0.0
     detect_ms: float = 0.0
@@ -349,6 +366,12 @@ class WhackEngine:
             self._digits = Digits.load()
         except (OSError, ValueError, KeyError, TypeError) as exc:
             logger.error("the digits for reading the game's controls could not be loaded: %s", exc)
+        # 读结算牌子上的数的对象（None：它的数字无法加载，或者读取出过错：不读，大怪没有倍数）
+        self._amounts: Amounts | None = None
+        try:
+            self._amounts = Amounts.load()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            logger.error("the digits for reading the settlement could not be loaded: %s", exc)
         self._stake_log: deque[dict[str, Any]] = deque(maxlen=20)
         # 数据管理 正在进行："records"（移出或移回：不允许开始场次）或 "trash"
         self._tidying: str | None = None
@@ -603,11 +626,28 @@ class WhackEngine:
     def _record(self, settled: Settled) -> None:
         mode = self.config.keyframes
         keep = mode == "all" or (mode == "uncertain" and settled.outcome is MoleOutcome.UNCERTAIN)
+        # 我们打掉的大怪：打倒它时的倍率，和它的倍数。没有结算页的（白熊、龙龟）按默认倍数记；有的等它的
+        # 结算牌子读完再补（_pay）
+        run = self._run
+        ours = settled.slot < 0 and settled.effect_role is ClassRole.KILL_SELF
+        plain = settled.class_name in NO_SETTLEMENT
+        stake: int | None = None
+        payout: float | None = None
+        if ours:
+            stake = next((click.stake for click in reversed(settled.clicks) if click.stake is not None), None)
+            if stake is None and run is not None and run.hud_fits:
+                stake = run.hud.stake
+            if plain and self.config.plain_payout > 0:
+                payout = self.config.plain_payout
         mole_id = None
         try:
-            mole_id = self.store.record(settled, keyframes=keep)
+            mole_id = self.store.record(settled, keyframes=keep, stake=stake, payout=payout)
         except errors.AppError as exc:
             self.store.error = exc.detail
+        if ours and not plain and mole_id is not None and run is not None:
+            run.paid[settled.uid] = _Paid(mole_id, stake, settled.class_name)
+            while len(run.paid) > _PAID_KEPT:
+                del run.paid[next(iter(run.paid))]
         for session in (self._session, self._ended):
             if session is not None and session.id == settled.session_id:
                 if settled.outcome is MoleOutcome.KILLED and settled.effect_role is ClassRole.KILL_OTHER:
@@ -624,7 +664,56 @@ class WhackEngine:
             "class_name": settled.class_name, "outcome": settled.outcome.value, "reason": settled.reason,
             "clicks": len(settled.clicks), "effect_class": settled.effect_class,
             "effect_role": settled.effect_role.value if settled.effect_role else None, "at": _now(),
+            "reward": None, "reward_stake": stake, "payout": payout,
         })
+
+    def _follow_payout(self, run: _Run, frame: Frame) -> None:
+        """持锁，跟踪器看过这一帧之后。屏幕上是我们打掉的某只大怪的奖励页时，读它的结算牌子上的数；
+        这一页过去之后，把它赢了多少记到它的记录上。"""
+        owner = run.tracker.paying
+        watch = run.payout
+        if watch is not None and watch.uid != owner:  # 它的奖励页结束了，或者换成了另一只的
+            run.payout = None
+            self._pay(run, watch)
+        if owner is None or owner not in run.paid:
+            return
+        if run.payout is None:
+            run.payout = PayoutWatch(owner)
+        box, amounts = run.tracker.settlement, self._amounts
+        if box is None or amounts is None:
+            return
+        try:
+            value = amounts.read(frame.image, box)
+        except Exception:  # noqa: BLE001 - 一个读数不值得赔上这个连接
+            logger.exception("reading the settlement failed: not read again")
+            self._amounts = None
+            return
+        if value is not None:
+            run.payout.see(frame.t, value)
+
+    def _pay(self, run: _Run, watch: PayoutWatch) -> None:
+        """持锁：一只大怪的奖励页结束了。它的结算牌子上停住过的数里最大的那个就是它赢的；
+        除以打倒它时的倍率是它的倍数。"""
+        paid = run.paid.pop(watch.uid, None)
+        if paid is None:
+            return
+        amount = watch.amount
+        if amount is None:
+            logger.info("the settlement of %s (mole %d) was not read: %d readings, none of them held",
+                        paid.class_name, paid.mole_id, watch.reads)
+            return
+        payout = payout_of(amount, paid.stake)
+        try:
+            self.store.reward(paid.mole_id, amount, paid.stake, payout)
+        except errors.AppError as exc:
+            self.store.error = exc.detail
+            return
+        for item in self._recent:
+            if item["id"] == paid.mole_id:
+                item.update(reward=amount, reward_stake=paid.stake, payout=payout)
+                break
+        logger.info("%s (mole %d) paid %d at stake %s: payout %s", paid.class_name, paid.mole_id, amount,
+                    paid.stake, payout)
 
     # -- 线程 --------------------------------------------------------------------------
 
@@ -713,6 +802,7 @@ class WhackEngine:
                 for settled in run.tracker.update(t=frame.t, width=frame.width, height=frame.height,
                                                   detections=found, image=frame.image):
                     self._record(settled)
+                self._follow_payout(run, frame)
             self._gather(run, frame, found, now)
             self._latest = _Latest(frame, found, run.tracker.view(now), run.tracker.reward_showing,
                                    run.tracker.reward_due)
@@ -914,6 +1004,7 @@ class WhackEngine:
             if flow.leaves_board:  # 棋盘上的动物不会再被看到
                 for settled in run.tracker.leave(t):
                     self._record(settled)
+                run.payout = None  # 读到一半的结算也一样：不知道它最后停在多少，不记
             else:
                 run.tracker.hold(t)
         status, error, device_error = "done", None, None

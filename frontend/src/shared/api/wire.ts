@@ -441,6 +441,8 @@ export type WhackConfigWire = {
   effect_lead_ms: number
   effect_margin: number
   reward_wait_ms: number
+  /** 白熊、龙龟的奖励后面没有结算页：我们打掉的这两种按这个倍数记；0：不记。 */
+  plain_payout: number
   /** Gone no earlier than this before its lifetime is up, and no kill effect: timed out. */
   life_tolerance_ms: number
   /** 「龙」（强敌来袭）出现后，场上的动物最多再停留这么久；本来剩得更少的照旧。 */
@@ -654,6 +656,12 @@ export type WhackRecentWire = {
   effect_class: string | null
   effect_role: WhackEffectRoleWire | null
   at: string
+  /** 我们打掉的大怪：结算页上读到的赢得的金币；还没读到、或没有结算页时为 null。这三项旧后端没有。 */
+  reward?: number | null
+  /** 打倒它时的倍率。 */
+  reward_stake?: number | null
+  /** 倍数：reward ÷ reward_stake；白熊、龙龟按默认倍数。 */
+  payout?: number | null
 }
 
 export type WhackCalibrationWire = {
@@ -970,6 +978,18 @@ export type WhackForecastWire = {
   p_value: number | null
 }
 
+/** 一类大怪的倍数：赢得的金币 ÷ 打倒它时的倍率；白熊、龙龟没有结算页，按默认倍数记。 */
+export type WhackPayoutStatsWire = {
+  /** 有倍数的只数。 */
+  samples: number
+  /** 其中从结算页读出来的只数；其余是按默认倍数记的。 */
+  read: number
+  mean: number
+  median: number
+  min: number
+  max: number
+}
+
 export type WhackClassStatsWire = {
   class_name: string
   kind: WhackKindWire
@@ -995,6 +1015,8 @@ export type WhackClassStatsWire = {
   kill_other: number
   escaped: number
   uncertain: number
+  /** 我们打掉的这一类大怪的倍数；一只都没有时为 null（旧后端没有这一项）。 */
+  payout?: WhackPayoutStatsWire | null
 }
 
 export type WhackStatsResponseWire = {
@@ -1135,6 +1157,12 @@ export type WhackEventWire = {
   effect_ms: number | null
   decided_ms: number | null
   keyframes: WhackKeyframesWire
+  /** 我们打掉的大怪：结算页上读到的赢得的金币；没读到、或没有结算页时为 null。这三项旧后端没有。 */
+  reward?: number | null
+  /** 打倒它时的倍率。 */
+  reward_stake?: number | null
+  /** 倍数：reward ÷ reward_stake；白熊、龙龟按默认倍数。 */
+  payout?: number | null
 }
 
 export type WhackTapWire = {

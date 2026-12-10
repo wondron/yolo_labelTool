@@ -2,8 +2,8 @@ import { Fragment, useRef, type KeyboardEvent } from 'react'
 import { ChartLine, ChevronRight, List, Minus, TrendingDown, TrendingUp } from 'lucide-react'
 import {
   EFFECT_FILTER_LABELS, KIND_LABELS, RESULTS, RESULT_LABELS, forecastComparison, forecastSpread, forecastText,
-  forecastTitle, percent, signed, tapsRange, trendChange, type WhackClassStats, type WhackEffectFilter,
-  type WhackForecast, type WhackStats,
+  forecastTitle, payoutText, percent, signed, tapsRange, trendChange, type WhackClassStats, type WhackEffectFilter,
+  type WhackForecast, type WhackPayoutStats, type WhackStats,
 } from '../../entities/whack'
 import { count, decimal, sharePercent } from './format'
 import { Histogram, columnLabel, columnsOf } from './Histogram'
@@ -107,10 +107,23 @@ function MolesCell({ counts, label }: { counts: OutcomeCounts; label: string }) 
   )
 }
 
-function ClassRow({ entry, layout, open, onToggle }: {
+/** 一类大怪的倍数怎么来的：几只、其中几只是按默认倍数记的、范围。 */
+function payoutBasis(payout: WhackPayoutStats): string {
+  const plain = payout.samples - payout.read
+  return [
+    `我们打掉的 ${count(payout.samples)} 只`,
+    `中位数 ${payoutText(payout.median)}`,
+    `范围 ${payoutText(payout.min)}–${payoutText(payout.max)}`,
+    plain > 0 ? `其中 ${count(plain)} 只没有结算页，按默认倍数记` : null,
+  ].filter(Boolean).join(' · ')
+}
+
+function ClassRow({ entry, layout, open, paid, onToggle }: {
   entry: WhackClassStats
   layout: Layout
   open: boolean
+  /** 表里有「平均倍数」一列（范围里有大怪带着倍数）。 */
+  paid: boolean
   onToggle: () => void
 }) {
   const few = entry.samples < FEW_SAMPLES
@@ -133,6 +146,11 @@ function ClassRow({ entry, layout, open, onToggle }: {
       {layout.dist && <td className="ws-fade"><Histogram bins={entry.histogram} mode={entry.mode} size="mini" /></td>}
       <td><MolesCell counts={outcomesOf(entry)} label={entry.className} /></td>
       <td className="mg-number">{count(entry.taps)}</td>
+      {paid && (
+        <td className="mg-number" title={entry.payout ? payoutBasis(entry.payout) : undefined}>
+          {entry.payout ? payoutText(entry.payout.mean) : '—'}
+        </td>
+      )}
     </tr>
   )
 }
@@ -245,6 +263,14 @@ function ClassDetail({ entry, effect, totalTaps, layout, onShowEvents, onShowTre
           {split && entry.taps > 0 ? ` · 点在打掉的上 ${sharePercent(split.killed / entry.taps)}` : ''}
           {entry.killSeconds !== null ? ` · 被打掉的那些在场 ${decimal(entry.killSeconds)} 秒（中位数）` : ''}
         </p>
+        {entry.payout && (
+          <>
+            <h3>平均 {payoutText(entry.payout.mean)}</h3>
+            <p className="ws-subtitle">
+              {payoutBasis(entry.payout)}。倍数 = 结算页上赢得的金币 ÷ 打倒它时的倍率。
+            </p>
+          </>
+        )}
         <div className="ws-detail-actions">
           <button type="button" className="mg-btn mg-small mg-secondary" onClick={onShowEvents}>
             <List size={14} />看它的每一只
@@ -276,6 +302,8 @@ export function ClassTable({ stats, effect, selected, onSelect, onShowEvents, on
   const leading = leadingColumns(layout)
   const groups = stats ? groupsOf(stats.classes) : []
   const totalTaps = groups.reduce((sum, group) => sum + group.taps, 0)
+  // 有大怪带着倍数时才多出「平均倍数」一列
+  const paid = stats?.classes.some(entry => entry.payout !== null) ?? false
   return (
     <section ref={ref} className="mg-panel">
       <div className="mg-panel-heading">
@@ -306,6 +334,12 @@ export function ClassTable({ stats, effect, selected, onSelect, onShowEvents, on
                 {layout.dist && <th scope="col">分布（范围）</th>}
                 <th scope="col" title="出现了几只，条是打掉、被抢、超时、不确定各占多少">出现 · 结果</th>
                 <th scope="col" className="mg-number" title="点在这一类上的总下数：打掉、被抢、超时、不确定都算">点击</th>
+                {paid && (
+                  <th scope="col" className="mg-number"
+                    title="我们打掉的大怪：结算页上赢得的金币 ÷ 打倒它时的倍率，取平均；白熊、龙龟没有结算页，按默认倍数记">
+                    平均倍数
+                  </th>
+                )}
               </tr>
             </thead>
             {groups.map(group => (
@@ -319,16 +353,17 @@ export function ClassTable({ stats, effect, selected, onSelect, onShowEvents, on
                   </th>
                   <td><MolesCell counts={group.outcomes} label={KIND_LABELS[group.kind]} /></td>
                   <td className="mg-number">{count(group.taps)}</td>
+                  {paid && <td />}
                 </tr>
                 {group.classes.map(entry => {
                   const open = entry.className === selected
                   return (
                     <Fragment key={entry.className}>
-                      <ClassRow entry={entry} layout={layout} open={open}
+                      <ClassRow entry={entry} layout={layout} open={open} paid={paid}
                         onToggle={() => onSelect(open ? null : entry.className)} />
                       {open && (
                         <tr className="ws-detail-row">
-                          <td colSpan={leading + 2}>
+                          <td colSpan={leading + 2 + (paid ? 1 : 0)}>
                             <ClassDetail entry={entry} effect={effect} totalTaps={totalTaps} layout={layout}
                               onShowEvents={onShowEvents} onShowTrend={onShowTrend} />
                           </td>

@@ -90,6 +90,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "effect_lead_ms": (0, 5000),
     "effect_margin": (0.0, 2.0),
     "reward_wait_ms": (500, 30000),
+    "plain_payout": (0, 100_000),
     "life_tolerance_ms": (100, 10000),
     "dragon_stay_ms": (1000, 60000),
     "min_vote_share": (0.0, 1.0),
@@ -138,6 +139,9 @@ class WhackConfig:
     # 被打倒的大怪，若在关于它的最后一个迹象（它自己，或它飘走的
     # 「X打掉」）之后这么久奖励还没来，就算被抢；没有被打倒就消失的，过同样久算超时
     reward_wait_ms: int = 3000
+    # 我们打掉的大怪的倍数（赔率）：结算牌子上读到的赢得的金币 ÷ 打倒它时的倍率（app.services.whack.payout）。
+    # 白熊和龙龟的奖励后面没有「奖励结算」，读不到赢了多少：这两种按这个倍数记（0：不记）
+    plain_payout: float = 85.0
     # 每只动物在场上停留的时间与同类型的其他动物相同（class_life_ms，按名字；0：未知）
     # 除非它被打掉。消失时间不早于那之前 life_tolerance_ms 且没有击杀特效：超时。
     # 早得多就消失且没有特效：未被看到就被打掉，不计入

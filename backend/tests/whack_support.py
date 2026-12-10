@@ -31,6 +31,7 @@ from app.clients.controller import Controller, ControllerError, Frame, FrameSlot
 from app.clients.detector import Detection
 from app.services.whack.config import DEFAULT_HOLES, Holes
 from app.services.whack.hud import DIGITS_FILE, STAKES, Hud, Rect
+from app.services.whack.payout import PAYOUT_DIGITS_FILE
 
 # 与真实模型中一样
 NAMES = {0: "老鼠", 1: "鼹鼠", 2: "小狗", 8: "白熊", 10: "狮子", 14: "龙", 15: "小怪打掉", 16: "小怪被抢",
@@ -43,7 +44,7 @@ KEY = 30  # 随机出现的奖励道具
 TURTLE, TURTLE_HIT, TURTLE_REWARD, SETTLEMENT = 9, 21, 22, 31
 SETTLED_NAMES = {**NAMES, TURTLE: "龙龟", TURTLE_HIT: "龙龟打掉", TURTLE_REWARD: "龙龟奖励", SETTLEMENT: "奖励结算"}
 BOSS_EFFECTS = {LION: (LION_HIT, LION_REWARD), BEAR: (BEAR_HIT, BEAR_REWARD)}
-COVERS = (LION_REWARD, BEAR_REWARD, KEY)  # 在屏幕上：它是暗的，不接受点击
+COVERS = (LION_REWARD, BEAR_REWARD, KEY, SETTLEMENT)  # 在屏幕上：它是暗的，不接受点击
 FRAME = (1280, 592)
 
 # DEFAULT_HOLES 的每个位置上站着的大怪（左：洞 1·4·5，中：2·5·6，右：3·6·7），按槽位
@@ -53,6 +54,7 @@ BOSS_BOXES = {
     -4: (0.57, 0.22, 0.79, 0.58),
 }
 REWARD_BOX = (0.25, 0.30, 0.75, 0.95)  # 大，在中间，无论大怪站在哪里
+SETTLE_BOX = (0.27, 0.20, 0.73, 0.72)  # 「奖励结算」的牌子：标题在上，写着赢了多少的底板在下
 LIFETIME = 4.0  # 没人打掉时动物在场上停留多久
 
 
@@ -123,6 +125,65 @@ def draw_number(image: np.ndarray, rect: Rect, text: str, *, tall: float = 0.56,
             continue
         if digit not in skip:
             image[top:top + size, x:x + piece.shape[1]][piece] = bright
+        digit += 1
+        x += piece.shape[1] + gap
+
+
+_AMOUNT_GLYPHS: dict[str, tuple[float, np.ndarray]] | None = None
+GOLD = (60, 200, 255)  # 蓝、绿、红：结算牌子上数字的颜色
+PLATES = {"red": (30, 20, 150), "blue": (200, 110, 40), "green": (40, 120, 30), "black": (14, 14, 14)}
+
+
+def amount_rect(box: Rect) -> Rect:
+    """「奖励结算」的框里写着数的那块底板：框的下面一半，两边各缩进一点。"""
+    x1, y1, x2, y2 = box
+    return (x1 + 0.06 * (x2 - x1), y1 + 0.5 * (y2 - y1), x2 - 0.06 * (x2 - x1), y2 - 0.04 * (y2 - y1))
+
+
+def draw_amount(image: np.ndarray, box: Rect, amount: int | str, *, plate: str = "red", tall: float = 0.2,
+                shift: float = 0.0, skip: Sequence[int] = (), title: bool = False) -> None:
+    """像游戏那样在 box（「奖励结算」的框）里画出结算牌子：下半部分是一块底板，中间是金色的 amount
+    （带千位的逗号），数位高为框高的 `tall`。amount 也可以是写好的文字（数字和逗号）。shift：数字向右
+    偏离正中多少（框宽的比例）；skip：被挡住的数位（从 0 开始数），不画；title：底板上方再画一行
+    标题那样的金色方块。"""
+    global _AMOUNT_GLYPHS
+    if _AMOUNT_GLYPHS is None:
+        _AMOUNT_GLYPHS = {}
+        for entry in json.loads(PAYOUT_DIGITS_FILE.read_text(encoding="utf-8"))["templates"]:
+            picture = np.array([[int(char) for char in row] for row in entry["rows"]], np.float32) / 9.0
+            _AMOUNT_GLYPHS.setdefault(str(entry["digit"]), (float(entry["aspect"]), picture))
+    height, width = image.shape[:2]
+    x1, y1, x2, y2 = box
+    px1, py1, px2, py2 = amount_rect(box)
+    image[round(py1 * height):round(py2 * height), round(px1 * width):round(px2 * width)] = PLATES[plate]
+    size = max(12, round((y2 - y1) * height * tall))
+    if title:  # 四个方块：大小和数位差不多，但不是数字
+        side, top = size, round(y1 * height + 0.12 * (y2 - y1) * height)
+        left = round((x1 + x2) / 2 * width - 2.3 * side)
+        for index in range(4):
+            x = left + round(index * 1.2 * side)
+            image[top:top + side, x:x + side] = GOLD
+            image[top + side // 3:top + 2 * side // 3, x + side // 3:x + 2 * side // 3] = (0, 0, 0)
+    text = f"{amount:,}" if isinstance(amount, int) else amount
+    gap, comma = max(1, round(size * 0.1)), (max(2, round(size * 0.14)), max(3, round(size * 0.28)))
+    pieces: list[np.ndarray | None] = []  # None：逗号
+    for char in text:
+        if char == ",":
+            pieces.append(None)
+        else:
+            aspect, picture = _AMOUNT_GLYPHS[char]
+            pieces.append(cv2.resize(picture, (max(2, round(size * aspect)), size), interpolation=cv2.INTER_LINEAR) > 0.5)
+    total = sum(comma[0] if piece is None else piece.shape[1] for piece in pieces) + gap * (len(pieces) - 1)
+    x = round((px1 + px2) / 2 * width - total / 2 + shift * (x2 - x1) * width)
+    top = round((py1 + py2) / 2 * height - size / 2)
+    digit = 0
+    for piece in pieces:
+        if piece is None:
+            image[top + size - comma[1] + 2:top + size + 2, x:x + comma[0]] = GOLD
+            x += comma[0] + gap
+            continue
+        if digit not in skip:
+            image[top:top + size, x:x + piece.shape[1]][piece] = GOLD
         digit += 1
         x += piece.shape[1] + gap
 
@@ -248,6 +309,13 @@ class _Effect:
     box: tuple[float, float, float, float]
     start: float
     end: float
+    amount: int | None = None  # 结算牌子：最后停在多少（前面一段从 0 滚上来）
+
+    def written(self, now: float) -> int:
+        """结算牌子现在写着的数：前四成的时间从 0 滚到 amount，之后停住。"""
+        assert self.amount is not None
+        share = (now - self.start) / (0.4 * (self.end - self.start))
+        return self.amount if share >= 1 else int(self.amount * max(share, 0.0))
 
 
 @dataclass(slots=True)
@@ -267,6 +335,11 @@ class FakeGame(Controller):
     hit_length: float = 0.5  # 大怪的「X打掉」在它所站的位置
     reward_delay: float = 0.3  # 然后这么长时间什么都没有
     reward_length: float = 0.8
+    # 奖励后面有「奖励结算」的大怪：类别 → 牌子上最后停在多少金币。奖励消失后隔 settle_delay 出来，
+    # 显示 settle_length（没列出的大怪没有结算页，像白熊）
+    settlements: dict[int, int] = field(default_factory=dict)
+    settle_delay: float = 0.1
+    settle_length: float = 1.5
     door: tuple[float, float, float, float] | None = None  # 这里的点击会进入下一个房间
     next_room: list[Spawn] = field(default_factory=list)  # 它的脚本，从它加载完成起
     loading: float = 0.2
@@ -346,6 +419,9 @@ class FakeGame(Controller):
                 image = np.zeros((height, width, 3), np.uint8)
                 if self.table is not None:
                     self.table.draw(image, now, dim=self._covered(now))
+                for effect in self._effects:
+                    if effect.amount is not None and effect.start <= now:
+                        draw_amount(image, effect.box, effect.written(now))
             image[0, 0] = (number & 0xFF, (number >> 8) & 0xFF, (number >> 16) & 0xFF)
             self._slot.publish(image, lambda raw: raw)
             self._stop.wait(period)
@@ -389,6 +465,10 @@ class FakeGame(Controller):
                             at = now + self.hit_length + self.reward_delay
                             self._effects.append(_Effect(hit, animal.box, now, now + self.hit_length))
                             self._effects.append(_Effect(reward, REWARD_BOX, at, at + self.reward_length))
+                            amount = self.settlements.get(animal.spawn.class_id)
+                            if amount is not None:
+                                at += self.reward_length + self.settle_delay
+                                self._effects.append(_Effect(SETTLEMENT, SETTLE_BOX, at, at + self.settle_length, amount))
                     break
         if press_s > 0:
             (abort or self._stop).wait(press_s)

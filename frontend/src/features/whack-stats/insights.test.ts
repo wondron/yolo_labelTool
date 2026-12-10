@@ -24,7 +24,7 @@ function classStats(
     className, kind: 'small', taps: tapSplit.killed + tapSplit.stolen + tapSplit.escaped + tapSplit.uncertain,
     tapSplit, forecast: null, killSeconds: null, samples: killed + stolen, mode: null, modeShare: null,
     shareOfSamples: null, mean: null, median: null, min: null, max: null, histogram: [], killed: killed + stolen,
-    killSelf: killed, killOther: stolen, escaped, uncertain, ...over,
+    killSelf: killed, killOther: stolen, escaped, uncertain, payout: null, ...over,
   }
 }
 

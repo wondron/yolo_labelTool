@@ -11,7 +11,7 @@ function classStats(over: Partial<WhackClassStats> = {}): WhackClassStats {
   return {
     className: '老鼠', kind: 'small', taps: 0, tapSplit: null, forecast: null, killSeconds: null, samples: 0,
     mode: null, modeShare: null, shareOfSamples: null, mean: null, median: null, min: null, max: null, histogram: [],
-    killed: 0, killSelf: 0, killOther: 0, escaped: 0, uncertain: 0, ...over,
+    killed: 0, killSelf: 0, killOther: 0, escaped: 0, uncertain: 0, payout: null, ...over,
   }
 }
 

@@ -110,6 +110,9 @@ CREATE TABLE IF NOT EXISTS mole_events (
     keyframe_last TEXT,
     keyframe_effect TEXT,
     created_at TEXT NOT NULL,
+    reward INTEGER,                      -- 大怪：结算页上读到的赢得的金币；NULL：没有结算页，或没读出来
+    reward_stake INTEGER,                -- 大怪：打倒它时的倍率；NULL：没读到
+    payout REAL,                         -- 大怪：倍数 = reward ÷ reward_stake；reward 为空而它有值：按默认倍数记的
     CHECK ((outcome = 'uncertain') = (reason IS NOT NULL)),
     CHECK (outcome != 'killed' OR effect_role IS NOT NULL)
 );
@@ -154,7 +157,9 @@ CREATE TABLE IF NOT EXISTS meta (
 """
 SCHEMA = "PRAGMA journal_mode = WAL;" + TABLES
 # 在最早的数据库写出之后才出现的列：缺少某列的表会补上它
-ADDED_COLUMNS = (("clicks", "stake", "INTEGER"), ("clicks", "balance", "INTEGER"))
+ADDED_COLUMNS = (("clicks", "stake", "INTEGER"), ("clicks", "balance", "INTEGER"),
+                 ("mole_events", "reward", "INTEGER"), ("mole_events", "reward_stake", "INTEGER"),
+                 ("mole_events", "payout", "REAL"))
 # meta key → 它记录其 id 的表
 ID_KEYS = (("last_session", "sessions"), ("last_mole", "mole_events"))
 
@@ -203,6 +208,18 @@ class _Mole:
     settled: Settled
     keyframes: bool
     created_at: str
+    stake: int | None = None  # 我们打掉的大怪：打倒它时的倍率
+    payout: float | None = None  # 没有结算页的大怪：按默认倍数记的倍数
+
+
+@dataclass(frozen=True, slots=True)
+class _Reward:
+    """一只大怪的结算页读完了：它赢了多少，以及由此得出的倍数。"""
+
+    mole_id: int
+    amount: int
+    stake: int | None
+    payout: float | None
 
 
 _STOP = object()
@@ -287,6 +304,17 @@ def forecast(samples: Sequence[int]) -> dict[str, Any] | None:
 
 
 # -- 随时间 --------------------------------------------------------------------------------
+
+
+def payout_stats(values: Sequence[float], read: int) -> dict[str, Any] | None:
+    """一类大怪的倍数：有倍数的只数、其中从结算页读出来的只数（其余是按默认倍数记的）、平均、中位数和
+    范围。一只都没有时为 None。"""
+    if not values:
+        return None
+    return {
+        "samples": len(values), "read": read, "mean": round(statistics.fmean(values), 2),
+        "median": round(statistics.median(values), 2), "min": round(min(values), 2), "max": round(max(values), 2),
+    }
 
 
 def _result(outcome: str, effect_role: str | None) -> str:
@@ -521,13 +549,21 @@ class WhackStore:
     def end_session(self, session_id: int, t_end: float) -> None:
         self._queue.put(_End(session_id, t_end, _now()))
 
-    def record(self, settled: Settled, *, keyframes: bool) -> int:
+    def record(self, settled: Settled, *, keyframes: bool, stake: int | None = None,
+               payout: float | None = None) -> int:
+        """stake、payout：我们打掉的大怪，打倒它时的倍率，以及（没有结算页的那些）按默认倍数记的倍数。"""
         with self._lock:
             self._open_locked()
             self._next_mole += 1
             mole_id = self._next_mole
-        self._queue.put(_Mole(mole_id, settled, keyframes, _now()))
+        self._queue.put(_Mole(mole_id, settled, keyframes, _now(), stake, payout))
         return mole_id
+
+    def reward(self, mole_id: int, amount: int, stake: int | None, payout: float | None) -> None:
+        """一只已经记下的大怪赢了多少（结算页上读到的金币）、打倒它时的倍率和倍数。"""
+        with self._lock:
+            self._open_locked()
+        self._queue.put(_Reward(mole_id, amount, stake, payout))
 
     def flush(self, timeout: float = 10.0) -> bool:
         """等待到目前为止交出的一切都已写入。"""
@@ -594,6 +630,9 @@ class WhackStore:
             elif isinstance(item, _End):
                 connection.execute("UPDATE sessions SET ended_at = ?, t_end = ? WHERE id = ?",
                                    (item.ended_at, item.t_end, item.session_id))
+            elif isinstance(item, _Reward):
+                connection.execute("UPDATE mole_events SET reward = ?, reward_stake = ?, payout = ? WHERE id = ?",
+                                   (item.amount, item.stake, item.payout, item.mole_id))
             elif isinstance(item, _Mole):
                 if item.settled.session_id in self._gone:
                     logger.info("a late record of session %d is dropped: the session was taken out",
@@ -637,15 +676,16 @@ class WhackStore:
                 "INSERT INTO mole_events (id, session_id, slot, class_id, class_name, vote_share, votes, frames,"
                 " outcome, reason, effect_class, effect_role, clicks, t_appear, t_confirm, t_first_click,"
                 " t_last_click, t_last_seen, t_vanish, t_effect, t_decided, x1, y1, x2, y2,"
-                " keyframe_appear, keyframe_last, keyframe_effect, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " keyframe_appear, keyframe_last, keyframe_effect, created_at, reward_stake, payout)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (item.mole_id, settled.session_id, settled.slot, settled.class_id, settled.class_name,
                  round(settled.vote_share, 4), json.dumps(settled.votes, ensure_ascii=False), settled.frames,
                  settled.outcome.value, settled.reason, settled.effect_class,
                  settled.effect_role.value if settled.effect_role else None, len(settled.clicks),
                  settled.t_appear, settled.t_confirm, min(downs) if downs else None, max(downs) if downs else None,
                  settled.t_last_seen, settled.t_vanish, settled.t_effect, settled.t_decided, *settled.box,
-                 keyframes["appear"], keyframes["last"], keyframes["effect"], item.created_at),
+                 keyframes["appear"], keyframes["last"], keyframes["effect"], item.created_at, item.stake,
+                 item.payout),
             )
             connection.executemany(
                 "INSERT INTO clicks (session_id, mole_id, n, slot, x, y, frame_width, frame_height, frame_seq,"
@@ -714,6 +754,9 @@ class WhackStore:
                 f"SELECT t_first_click - t_appear FROM mole_events WHERE {where} AND outcome != 'uncertain'"
                 f" AND t_first_click IS NOT NULL", params,
             ).fetchall()
+            paid = connection.execute(
+                f"SELECT class_name, payout, reward FROM mole_events WHERE {where} AND payout IS NOT NULL", params,
+            ).fetchall()
         finally:
             connection.close()
         classes: dict[str, dict[str, Any]] = {}
@@ -724,6 +767,7 @@ class WhackStore:
                 "class_name": key, "samples": [], "ups": [], "killed": 0, "escaped": 0, "uncertain": 0,
                 "kill_self": 0, "kill_other": 0, "taps": 0, "bosses": 0,
                 "tap_split": {"killed": 0, "stolen": 0, "escaped": 0, "uncertain": 0},
+                "payouts": [], "payouts_read": 0,
             })
 
         for row in outcomes:
@@ -740,6 +784,10 @@ class WhackStore:
             item = entry(row["class_name"])
             item["samples"].append(row["clicks"])
             item["ups"].append(row["up"])
+        for row in paid:  # 我们打掉的大怪的倍数：不看 effect_role 的筛选，也不管下数算不算样本
+            item = entry(row["class_name"])
+            item["payouts"].append(row["payout"])
+            item["payouts_read"] += row["reward"] is not None
         total = sum(len(item["samples"]) for item in classes.values())
         out = []
         for item in classes.values():
@@ -768,6 +816,7 @@ class WhackStore:
                 "kill_seconds": round(statistics.median(item["ups"]), 2) if item["ups"] else None,
                 "killed": item["killed"], "kill_self": item["kill_self"], "kill_other": item["kill_other"],
                 "escaped": item["escaped"], "uncertain": item["uncertain"],
+                "payout": payout_stats(item["payouts"], item["payouts_read"]),
             })
         out.sort(key=lambda item: (-item["samples"], item["class_name"]))
         # 点击持续了多久：每个场次按它持续的时长，减去从中移出的时间段
@@ -1032,6 +1081,8 @@ class WhackStore:
             "vanish_ms": since(row["t_vanish"]), "effect_ms": since(row["t_effect"]),
             "decided_ms": since(row["t_decided"]),
             "keyframes": {kind: url(row[f"keyframe_{kind}"]) for kind in ("appear", "last", "effect")},
+            # 我们打掉的大怪：赢得的金币、打倒它时的倍率、倍数
+            "reward": row["reward"], "reward_stake": row["reward_stake"], "payout": row["payout"],
         }
 
     def keyframe(self, session_id: int, name: str) -> Path:

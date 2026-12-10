@@ -6,7 +6,8 @@ import type {
   WhackDevicesResponseWire, WhackEffectFilterWire, WhackEffectRoleWire, WhackEngineStateWire, WhackEventDetailWire, WhackEventWire,
   WhackEventsResponseWire, WhackFrameSizeWire, WhackHistogramBinWire, WhackHoleStateWire, WhackHolesResponseWire,
   WhackHolesWire, WhackKeyframeModeWire, WhackKeyframesWire, WhackLayoutWire, WhackLoopInfoWire,
-  WhackKindWire, WhackModelInfoWire, WhackOutcomeWire, WhackRecentWire, WhackRegionWire, WhackResultWire,
+  WhackKindWire, WhackModelInfoWire, WhackOutcomeWire, WhackPayoutStatsWire, WhackRecentWire, WhackRegionWire,
+  WhackResultWire,
   WhackScrcpyServerWire, WhackSessionRowWire, WhackSessionsResponseWire, WhackSessionWire, WhackSlotWire,
   WhackStakeValueWire, WhackStatsResponseWire, WhackStatusWire, WhackTapWire, WhackTrendAxisWire, WhackTrendBucketWire,
   WhackTrendCellWire, WhackTrendResponseWire, WhackTrendSeriesWire,
@@ -151,6 +152,22 @@ export function evidenceNote(result: WhackResult, effectClass: string | null): s
   return result === 'stolen' ? STOLEN_UNSEEN : ''
 }
 
+/** 「120 倍」「57.6 倍」：一只大怪的倍数，最多一位小数。 */
+export function payoutText(payout: number): string {
+  return `${Math.round(payout * 10) / 10} 倍`
+}
+
+/**
+ * 我们打掉的一只大怪赢了多少：「赢 12,000 ÷ 倍率 100 = 120 倍」；结算页读出了金币、倍率却不知道（或算出来不像话）
+ * 时只写「赢 12,000」；没有结算页的（白熊、龙龟）「按 85 倍记」。都没有时为 ''。
+ */
+export function payoutNote(entry: { reward: number | null; rewardStake: number | null; payout: number | null }): string {
+  if (entry.reward === null) return entry.payout === null ? '' : `按 ${payoutText(entry.payout)}记`
+  const won = `赢 ${entry.reward.toLocaleString('zh-CN')}`
+  if (entry.payout === null || entry.rewardStake === null) return won
+  return `${won} ÷ 倍率 ${entry.rewardStake.toLocaleString('zh-CN')} = ${payoutText(entry.payout)}`
+}
+
 /** The holes of a boss place as the page numbers them (from 1): 「1·4·5」. */
 export function regionHoles(holes: readonly number[]): string {
   return holes.map(hole => hole + 1).join('·')
@@ -248,6 +265,12 @@ export interface WhackRecent {
   clicks: number
   effectClass: string | null
   at: string
+  /** 我们打掉的大怪：结算页上读到的赢得的金币；还没读到、或没有结算页时为 null。 */
+  reward: number | null
+  /** 打倒它时的倍率。 */
+  rewardStake: number | null
+  /** 倍数：reward ÷ rewardStake；白熊、龙龟按默认倍数。 */
+  payout: number | null
 }
 
 /** What the board is drawn from: where each hole is (fractions of the frame; the index is the hole) and the boss places. */
@@ -456,6 +479,9 @@ function toRecent(value: unknown): WhackRecent | null {
     className: asText(body.class_name),
     reason: asText(body.reason),
     effectClass: asText(body.effect_class),
+    reward: asCount(body.reward),
+    rewardStake: asCount(body.reward_stake),
+    payout: asFiniteNumber(body.payout),
   }
 }
 
@@ -684,6 +710,8 @@ export interface WhackConfig {
   effectLeadMs: number
   effectMargin: number
   rewardWaitMs: number
+  /** 白熊、龙龟的奖励后面没有结算页：我们打掉的这两种按这个倍数记；0：不记。 */
+  plainPayout: number
   /** Gone no earlier than this before its lifetime is up, and no kill effect: timed out. */
   lifeToleranceMs: number
   /** 「龙」（强敌来袭）出现后，场上的动物最多再停留这么久；本来剩得更少的照旧。 */
@@ -762,6 +790,7 @@ export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>
   effectLeadMs: 'effect_lead_ms',
   effectMargin: 'effect_margin',
   rewardWaitMs: 'reward_wait_ms',
+  plainPayout: 'plain_payout',
   lifeToleranceMs: 'life_tolerance_ms',
   dragonStayMs: 'dragon_stay_ms',
   minVoteShare: 'min_vote_share',
@@ -1032,6 +1061,20 @@ export interface WhackClassStats {
   killOther: number
   escaped: number
   uncertain: number
+  /** 我们打掉的这一类大怪的倍数；一只都没有（或后端没给）时为 null。 */
+  payout: WhackPayoutStats | null
+}
+
+/** 一类大怪的倍数：结算页上赢得的金币 ÷ 打倒它时的倍率；白熊、龙龟没有结算页，按默认倍数记。 */
+export interface WhackPayoutStats {
+  /** 有倍数的只数。 */
+  samples: number
+  /** 其中从结算页读出来的只数；其余是按默认倍数记的。 */
+  read: number
+  mean: number
+  median: number
+  min: number
+  max: number
 }
 
 export interface WhackStatsSummary {
@@ -1100,6 +1143,20 @@ function toHistogramBin(value: unknown): WhackHistogramBin | null {
   return { clicks, count }
 }
 
+function toPayoutStats(value: unknown): WhackPayoutStats | null {
+  const body = untrusted<WhackPayoutStatsWire>(value)
+  const samples = asCount(body?.samples)
+  const read = asCount(body?.read)
+  const mean = asFiniteNumber(body?.mean)
+  const median = asFiniteNumber(body?.median)
+  const min = asFiniteNumber(body?.min)
+  const max = asFiniteNumber(body?.max)
+  if (!body || !samples || read === null || mean === null || median === null || min === null || max === null) {
+    return null
+  }
+  return { samples, read, mean, median, min, max }
+}
+
 function toClassStats(value: unknown): WhackClassStats | null {
   const body = untrusted<WhackClassStatsWire>(value)
   const className = asText(body?.class_name)
@@ -1130,6 +1187,7 @@ function toClassStats(value: unknown): WhackClassStats | null {
     median: asFiniteNumber(body.median),
     min: asCount(body.min),
     max: asCount(body.max),
+    payout: toPayoutStats(body.payout),
   }
 }
 
@@ -1362,6 +1420,12 @@ export interface WhackEvent {
   effectMs: number | null
   decidedMs: number | null
   keyframes: WhackKeyframes
+  /** 我们打掉的大怪：结算页上读到的赢得的金币；没读到、或没有结算页时为 null。 */
+  reward: number | null
+  /** 打倒它时的倍率。 */
+  rewardStake: number | null
+  /** 倍数：reward ÷ rewardStake；白熊、龙龟按默认倍数。 */
+  payout: number | null
 }
 
 export interface WhackTap {
@@ -1444,6 +1508,9 @@ export function toWhackEvent(value: unknown): WhackEvent | null {
     effectMs: asFiniteNumber(body.effect_ms),
     decidedMs: asFiniteNumber(body.decided_ms),
     keyframes: toKeyframes(body.keyframes),
+    reward: asCount(body.reward),
+    rewardStake: asCount(body.reward_stake),
+    payout: asFiniteNumber(body.payout),
   }
 }
 

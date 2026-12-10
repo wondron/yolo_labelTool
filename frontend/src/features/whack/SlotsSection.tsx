@@ -1,7 +1,8 @@
 import type { CSSProperties } from 'react'
 import { ChartColumn, Gift } from 'lucide-react'
 import {
-  HOLE_STATE_LABELS, RESULT_LABELS, evidenceNote, forecastTitle, forecastText, reasonLabel, slotLabel, tapsText,
+  HOLE_STATE_LABELS, RESULT_LABELS, evidenceNote, forecastTitle, forecastText, payoutNote, reasonLabel, slotLabel,
+  tapsText,
   type WhackForecast,
   type WhackHoleState, type WhackRecent, type WhackRegion, type WhackSlot, type WhackStatus,
 } from '../../entities/whack'
@@ -203,8 +204,9 @@ function BossPlaces({ places, geometry, regions, forecasts }: {
 }
 
 function resultNote(entry: WhackRecent): string {
-  if (entry.result === 'uncertain') return reasonLabel(entry.reason)
-  return evidenceNote(entry.result, entry.effectClass)
+  const note = entry.result === 'uncertain' ? reasonLabel(entry.reason) : evidenceNote(entry.result, entry.effectClass)
+  // 我们打掉的大怪：赢了多少、是多少倍（结算页读完后才有）
+  return [note, payoutNote(entry)].filter(Boolean).join(' · ')
 }
 
 /**

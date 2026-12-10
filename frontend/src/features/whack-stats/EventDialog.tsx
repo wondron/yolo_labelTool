@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import { Dialog } from '../../components/Dialog'
 import {
-  RESULT_LABELS, STOLEN_UNSEEN, getWhackEvent, reasonLabel, slotLabel, stakeText, whackKeyframeUrl,
+  RESULT_LABELS, STOLEN_UNSEEN, getWhackEvent, payoutNote, reasonLabel, slotLabel, stakeText, whackKeyframeUrl,
   type WhackEventDetail,
   type WhackRegion,
 } from '../../entities/whack'
@@ -62,6 +62,16 @@ export function EventDialog({ id, regions, onClose }: {
               <div><dt>特效</dt><dd>
                 {event.effectClass ?? (event.result === 'stolen' ? `没有（${STOLEN_UNSEEN}）` : '—')}
               </dd></div>
+              {(event.reward !== null || event.payout !== null) && (
+                <div><dt>倍数</dt><dd>
+                  {payoutNote(event)}
+                  <small>
+                    {event.reward !== null
+                      ? '（结算页上赢得的金币 ÷ 打倒它时的倍率）'
+                      : '（它的奖励后面没有结算页，按「参数 → 判定」里的默认倍数记）'}
+                  </small>
+                </dd></div>
+              )}
               <div><dt>类型投票</dt><dd>
                 {event.votes.map(vote => `${vote.name} ${vote.frames} 帧`).join(' · ') || '—'}
                 <small>（{event.className ?? '未知'} 占 {Math.round(event.voteShare * 100)}%，共 {event.frames} 帧）</small>

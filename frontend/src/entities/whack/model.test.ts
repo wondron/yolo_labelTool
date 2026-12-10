@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackConfigWire, WhackStakeWire, WhackStatusWire } from '../../shared/api'
 import {
-  clampTunable, evidenceNote, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, reasonLabel,
-  resultOf,
+  clampTunable, evidenceNote, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, payoutNote,
+  payoutText, reasonLabel, resultOf,
   slotLabel, statusTitle,
   toConfigPatch, toHolesBody, toWhackConfigState, toWhackEventDetail, toWhackHolesState, toWhackSessions,
   toWhackKeptClip, toWhackStats, toWhackStatus, toWhackTrend,
@@ -51,6 +51,9 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
         effect_class: null, effect_role: null, at: '2026-12-06T10:00:11+08:00' },
       { id: 8, session_id: 3, slot: -2, class_name: '狮子', outcome: 'killed', reason: null, clicks: 12,
         effect_class: '狮子打掉', effect_role: 'kill_other', at: '2026-12-06T10:00:15+08:00' },
+      { id: 9, session_id: 3, slot: -4, class_name: '牛魔王', outcome: 'killed', reason: null, clicks: 40,
+        effect_class: '牛魔王奖励', effect_role: 'kill_self', at: '2026-12-06T10:00:21+08:00',
+        reward: 12000, reward_stake: 100, payout: 120 },
     ],
     calibration: null,
     clip: { frames: 98, seconds: 9.8, bytes: 5_200_000, keep_seconds: 10, fps: 10 },
@@ -69,7 +72,7 @@ const CONFIG: WhackConfigWire = {
   confidence: 0.35, effect_confidence: 0.3, tap_interval_ms: 150, hole_interval_ms: 350, press_ms: 40,
   max_clicks_per_mole: 80, max_clicks_per_boss: 200, appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
   switch_ms: 800, cooldown_ms: 300, effect_wait_ms: 1500, effect_lead_ms: 600, effect_margin: 0.25,
-  reward_wait_ms: 3000, life_tolerance_ms: 1000, dragon_stay_ms: 5000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
+  reward_wait_ms: 3000, plain_payout: 85, life_tolerance_ms: 1000, dragon_stay_ms: 5000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
   scene_change_ms: 400, keyframes: 'all', preview_fps: 12, clip_seconds: 10, clip_fps: 10,
   lowconf: true, lowconf_min: 0.15, lowconf_max: 0.5, lowconf_gap_s: 2, lowconf_max_frames: 500,
   stake_auto: false, stake_low: 100, stake_boss: 1000, stake_bankroll: 500, stake_method: 'arrows',
@@ -89,7 +92,12 @@ describe('whack status', () => {
     expect(mapped.slots[1].state).toBe('beaten')
     expect(mapped.slots[1].lastResult).toBe('stolen')
     expect(mapped.recent[0].reason).toBe('frame_gap')
-    expect(mapped.recent.map(entry => entry.result)).toEqual(['uncertain', 'stolen'])
+    expect(mapped.recent.map(entry => entry.result)).toEqual(['uncertain', 'stolen', 'killed'])
+    // 我们打掉的大怪带着赢了多少和倍数；别的（和旧后端的）没有
+    expect(mapped.recent.map(entry => [entry.reward, entry.rewardStake, entry.payout])).toEqual([
+      [null, null, null], [null, null, null], [12000, 100, 120],
+    ])
+    expect(mapped.recent.map(payoutNote)).toEqual(['', '', '赢 12,000 ÷ 倍率 100 = 120 倍'])
     expect(mapped.rewardShowing).toBe(false)
     expect(mapped.rewardDue).toBe(true)
     expect(mapped.layout?.points).toHaveLength(2)
@@ -338,6 +346,7 @@ describe('whack records', () => {
       summary: { sessions: 1, seconds: 60, first_tap_ms: null },
     })!
     expect([few.classes[0].forecast, few.classes[0].killSeconds, few.summary?.firstTapMs]).toEqual([null, null, null])
+    expect(few.classes[0].payout).toBeNull()
     const old = toWhackStats({
       ok: true, session_id: 3, effect: 'kill_self', total_samples: 2, total_moles: 2, reasons: {}, classes: [entry],
     })!
@@ -406,6 +415,42 @@ describe('whack records', () => {
     expect([before.lastedS, before.purgedS]).toEqual([300, 0])
   })
 
+  it('reads what the bosses we killed paid', () => {
+    const entry = {
+      class_name: '狮子', kind: 'boss', taps: 300, samples: 3, mode: 60, mode_share: 0.3333, share_of_samples: 1,
+      mean: 80, median: 62, min: 60, max: 118, histogram: [{ clicks: 60, count: 1 }], killed: 3, kill_self: 3,
+      kill_other: 0, escaped: 0, uncertain: 0, tap_split: { killed: 300, stolen: 0, escaped: 0, uncertain: 0 },
+      forecast: null, kill_seconds: 30,
+    }
+    const stats = toWhackStats({
+      ok: true, session_id: 3, effect: 'all', total_samples: 3, total_moles: 5, reasons: {},
+      classes: [
+        { ...entry, payout: { samples: 3, read: 3, mean: 111.13, median: 123.4, min: 60, max: 150 } },
+        { ...entry, class_name: '白熊', payout: { samples: 2, read: 0, mean: 85, median: 85, min: 85, max: 85 } },
+        { ...entry, class_name: '腾蛇', payout: null },
+        { ...entry, class_name: '火焰鸟', payout: { samples: 0, read: 0, mean: 0, median: 0, min: 0, max: 0 } },
+        { ...entry, class_name: '牛魔王', payout: { samples: 1, read: 1, mean: 'many' } },
+      ],
+      summary: { sessions: 1, seconds: 600, first_tap_ms: 250 },
+    })!
+    expect(stats.classes[0].payout).toEqual({ samples: 3, read: 3, mean: 111.13, median: 123.4, min: 60, max: 150 })
+    expect(stats.classes[1].payout?.read).toBe(0)
+    // 没有、一只都没有、或者不是那么回事：都当作没有
+    expect(stats.classes.slice(2).map(item => item.payout)).toEqual([null, null, null])
+    expect([payoutText(111.13), payoutText(85), payoutText(57.6)]).toEqual(['111.1 倍', '85 倍', '57.6 倍'])
+  })
+
+  it('says what a boss paid', () => {
+    expect(payoutNote({ reward: 5760, rewardStake: 100, payout: 57.6 })).toBe('赢 5,760 ÷ 倍率 100 = 57.6 倍')
+    expect(payoutNote({ reward: 123_400, rewardStake: 1000, payout: 123.4 })).toBe('赢 123,400 ÷ 倍率 1,000 = 123.4 倍')
+    // 结算页读出了金币，倍率不知道（或算出来的倍数不像话）：只说赢了多少
+    expect(payoutNote({ reward: 12000, rewardStake: null, payout: null })).toBe('赢 12,000')
+    expect(payoutNote({ reward: 12000, rewardStake: 100000, payout: null })).toBe('赢 12,000')
+    // 白熊、龙龟：没有结算页，按默认倍数
+    expect(payoutNote({ reward: null, rewardStake: 100, payout: 85 })).toBe('按 85 倍记')
+    expect(payoutNote({ reward: null, rewardStake: 100, payout: null })).toBe('')
+  })
+
   it('keeps keyframe links on our own API only', () => {
     const event = toWhackEventDetail({
       id: 12, session_id: 3, slot: 2, class_name: '老鼠', vote_share: 0.9, votes: { 鼹鼠: 1, 老鼠: 9 }, frames: 10,
@@ -426,5 +471,15 @@ describe('whack records', () => {
     expect(event.taps[0].tDown).toBe(1.021)
     expect(event.taps.map(tap => [tap.stake, tap.balance])).toEqual([[1000, 2_350_000], [null, null]])
     expect(event.result).toBe('killed')
+    expect([event.reward, event.rewardStake, event.payout]).toEqual([null, null, null])  // 小怪没有
+    const boss = toWhackEventDetail({
+      id: 13, session_id: 3, slot: -2, class_name: '火焰鸟', vote_share: 1, votes: { 火焰鸟: 900 }, frames: 900,
+      outcome: 'killed', reason: null, effect_class: '火焰鸟奖励', effect_role: 'kill_self', clicks: 79,
+      created_at: '2026-12-06T10:05:11+08:00', confirm_ms: 120, first_click_ms: 150, last_click_ms: 30000,
+      last_seen_ms: 30500, vanish_ms: 30550, effect_ms: 33700, decided_ms: 33700,
+      keyframes: { appear: null, last: null, effect: null }, taps: [],
+      reward: 5760, reward_stake: 100, payout: 57.6,
+    })!
+    expect([boss.reward, boss.rewardStake, boss.payout]).toEqual([5760, 100, 57.6])
   })
 })

@@ -1636,6 +1636,117 @@ class SettlementCase(_Lifetimes):
                           ("小狗", MoleOutcome.KILLED, ClassRole.KILL_SELF, None)])
 
 
+    # -- 奖励页是谁的（结算牌子上的数记给谁） ---------------------------------------------------
+
+    def knock_down(self, place: int = RIGHT) -> int:
+        """点过的狮子被打倒（它的「狮子打掉」显示了半秒）：它的 uid。"""
+        feed = self.feed
+        feed.frames(10, boss(place))
+        feed.tap(place)
+        [lion] = self.tracker.targets()
+        feed.frames(3, boss(place))
+        feed.seconds(0.5, hit(place))
+        return lion.uid
+
+    def test_the_reward_page_of_a_boss_we_knocked_down_is_its_own(self) -> None:
+        """从它的奖励出来到结算消失，屏幕上是这只大怪的奖励页：结算牌子上的数是它赢的。"""
+        feed = self.feed
+        lion = self.knock_down()
+        self.assertEqual((self.tracker.paying, self.tracker.settlement), (None, None))
+        feed.seconds(1.0, reward())
+        self.assertEqual((self.tracker.paying, self.tracker.settlement), (lion, None))
+        feed.seconds(0.4)  # 奖励和结算之间暗着的那一下
+        self.assertEqual((self.tracker.paying, self.tracker.settlement), (lion, None))
+        feed.seconds(1.0, settlement())
+        self.assertEqual((self.tracker.paying, self.tracker.settlement), (lion, (0.27, 0.20, 0.73, 0.72)))
+        feed.frame()  # 这一帧没认出结算：没有框，页还是它的
+        self.assertEqual((self.tracker.paying, self.tracker.settlement), (lion, None))
+        feed.seconds(1.0)
+        self.assertEqual((self.tracker.paying, self.tracker.settlement), (None, None))
+
+    def test_the_page_after_a_key_is_nobodys(self) -> None:
+        """钥匙后面的结算是宝库的，不是哪只大怪的。"""
+        feed = self.feed
+        feed.frames(10, mouse(0))
+        feed.seconds(1.0, key())
+        self.assertIsNone(self.tracker.paying)
+        feed.seconds(1.0, settlement())
+        self.assertIsNone(self.tracker.paying)
+        self.assertIsNotNone(self.tracker.settlement)
+
+    def test_a_key_after_a_boss_reward_ends_its_page(self) -> None:
+        feed = self.feed
+        lion = self.knock_down()
+        feed.seconds(1.0, reward())
+        self.assertEqual(self.tracker.paying, lion)
+        feed.seconds(0.5, key())
+        self.assertIsNone(self.tracker.paying)
+        feed.seconds(1.0, settlement())  # 这是宝库的结算
+        self.assertIsNone(self.tracker.paying)
+
+    def test_a_settlement_on_its_own_later_is_nobodys(self) -> None:
+        """大怪的奖励页过去之后，单独再出来的结算（比如「强敌来袭」的那种）不是它的。"""
+        feed = self.feed
+        self.knock_down()
+        feed.seconds(1.0, reward())
+        feed.seconds(1.0, settlement())
+        feed.seconds(2.0)
+        feed.seconds(1.0, settlement())
+        self.assertIsNone(self.tracker.paying)
+        self.assertIsNotNone(self.tracker.settlement)
+
+    def test_a_key_flying_by_during_the_reward_does_not_take_the_page(self) -> None:
+        """奖励还在屏幕上时飞过一把钥匙：奖励接着被看到，页还是这只大怪的。"""
+        feed = self.feed
+        lion = self.knock_down()
+        feed.seconds(0.5, reward())
+        feed.seconds(0.3, reward(), key())
+        self.assertEqual(self.tracker.paying, lion)
+        feed.seconds(0.5, reward())
+        self.assertEqual(self.tracker.paying, lion)
+        feed.seconds(1.0, settlement())
+        self.assertEqual(self.tracker.paying, lion)
+
+    def test_the_next_boss_reward_takes_the_page_over(self) -> None:
+        """两只大怪前后脚被打倒：第二只的奖励一出来，页就是它的了。"""
+        feed = self.feed
+        feed.frames(10, boss(LEFT), boss(RIGHT))
+        feed.tap(LEFT)
+        feed.tap(RIGHT)
+        uids = {target.slot: target.uid for target in self.tracker.targets()}
+        feed.frames(3, boss(LEFT), boss(RIGHT))
+        feed.seconds(0.5, hit(LEFT), boss(RIGHT))
+        feed.seconds(1.0, reward())
+        self.assertEqual(self.tracker.paying, uids[LEFT])
+        feed.seconds(1.0, settlement())
+        self.assertEqual(self.tracker.paying, uids[LEFT])
+        feed.seconds(0.4, boss(RIGHT))  # 棋盘回来了一下
+        self.assertIsNone(self.tracker.paying)
+        feed.seconds(0.5, hit(RIGHT))
+        feed.seconds(1.0, reward())
+        self.assertEqual(self.tracker.paying, uids[RIGHT])
+
+    def test_a_reward_that_flickers_keeps_the_page(self) -> None:
+        """奖励中间有大半秒没认出来，再认出来时是「同一个奖励又看到了」：页还是那只大怪的。"""
+        feed = self.feed
+        lion = self.knock_down()
+        feed.seconds(1.0, reward())
+        feed.seconds(0.7)
+        self.assertEqual(self.tracker.paying, lion)
+        feed.seconds(1.0, reward())
+        self.assertEqual(self.tracker.paying, lion)
+        feed.seconds(1.0, settlement())
+        self.assertEqual(self.tracker.paying, lion)
+
+    def test_leaving_the_board_ends_the_page(self) -> None:
+        feed = self.feed
+        self.knock_down()
+        feed.seconds(1.0, reward())
+        feed.frames(3, settlement())
+        self.tracker.leave(feed.t)
+        self.assertEqual((self.tracker.paying, self.tracker.settlement), (None, None))
+
+
 class FlowCase(unittest.TestCase):
     """切换房间的流程离开棋盘（leave）；在屏幕上做别的事的流程遮住
     它一会儿（hold, release）。默认存活时长。"""
@@ -1788,6 +1899,15 @@ class ConfigCase(unittest.TestCase):
         self.assertIs(WhackConfig().role("奖励结算"), ClassRole.BONUS)
         saved = config_from_json({"class_roles": {"钥匙奖励": "bonus"}})  # 在有这个类别之前保存的作用
         self.assertIs(saved.role("奖励结算"), ClassRole.BONUS)
+
+    def test_the_payout_of_bosses_without_a_settlement(self) -> None:
+        """白熊、龙龟按多少倍记：默认 85，可以改，0 是不记；不像话的值保持原样。"""
+        self.assertEqual(WhackConfig().plain_payout, 85.0)
+        self.assertEqual(config_from_json({"plain_payout": 60}).plain_payout, 60.0)
+        self.assertEqual(config_from_json({"plain_payout": 0}).plain_payout, 0.0)
+        self.assertEqual(config_from_json({"plain_payout": -5}).plain_payout, 85.0)
+        self.assertEqual(config_from_json({"plain_payout": "很多"}).plain_payout, 85.0)
+        self.assertEqual(config_from_json(WhackConfig(plain_payout=120.5).to_json()).plain_payout, 120.5)
 
     def test_the_dragon_countdown(self) -> None:
         self.assertEqual(config_from_json({"dragon_stay_ms": 3000}).dragon_stay_ms, 3000)

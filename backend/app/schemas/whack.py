@@ -66,6 +66,7 @@ class WhackConfigItem(BaseModel):
     effect_lead_ms: int
     effect_margin: float
     reward_wait_ms: int
+    plain_payout: float = Field(description="白熊、龙龟的奖励后面没有结算页：我们打掉的这两种按多少倍记；0：不记")
     life_tolerance_ms: int = Field(description="出场时长的容差：比出场时长早不到这么多就不见了算超时")
     dragon_stay_ms: int = Field(description="「龙」（强敌来袭）出现后，场上的动物最多再停留多久；本来剩得更少的照旧")
     min_vote_share: float
@@ -118,6 +119,7 @@ class WhackConfigPatch(BaseModel):
     effect_lead_ms: _limited("effect_lead_ms", int) = None
     effect_margin: _limited("effect_margin", float) = None
     reward_wait_ms: _limited("reward_wait_ms", int) = None
+    plain_payout: _limited("plain_payout", float) = None
     life_tolerance_ms: _limited("life_tolerance_ms", int) = None
     dragon_stay_ms: _limited("dragon_stay_ms", int) = None
     min_vote_share: _limited("min_vote_share", float) = None
@@ -434,6 +436,9 @@ class WhackRecentItem(BaseModel):
     effect_class: str | None
     effect_role: EffectRoleWire | None
     at: str
+    reward: int | None = Field(None, description="我们打掉的大怪：结算页上读到的赢得的金币；还没读到或没有结算页时为 null")
+    reward_stake: int | None = Field(None, description="打倒它时的倍率")
+    payout: float | None = Field(None, description="倍数：reward ÷ reward_stake；白熊、龙龟按默认倍数")
 
 
 class WhackCalibrationItem(BaseModel):
@@ -635,6 +640,17 @@ class WhackForecast(BaseModel):
     p_value: float | None = Field(description="秩和检验的双侧 p 值；没比较时为 null")
 
 
+class WhackPayoutStats(BaseModel):
+    """倍数 = 结算页上读到的赢得的金币 ÷ 打倒它时的倍率；白熊、龙龟没有结算页，按默认倍数记。"""
+
+    samples: int = Field(description="有倍数的只数")
+    read: int = Field(description="其中从结算页读出来的只数；其余是按默认倍数记的")
+    mean: float
+    median: float
+    min: float
+    max: float
+
+
 class WhackClassStats(BaseModel):
     class_name: str
     kind: KindWire = Field(description="small：小怪（记在洞里）；boss：大怪（记在大怪位置上）")
@@ -656,6 +672,7 @@ class WhackClassStats(BaseModel):
     kill_other: int
     escaped: int = Field(description="超时")
     uncertain: int
+    payout: WhackPayoutStats | None = Field(None, description="我们打掉的这一类大怪的倍数；一只都没有时为 null")
 
 
 class WhackStatsSummary(BaseModel):
@@ -773,6 +790,9 @@ class WhackEventItem(BaseModel):
     effect_ms: float | None
     decided_ms: float | None
     keyframes: WhackKeyframes
+    reward: int | None = Field(None, description="我们打掉的大怪：结算页上读到的赢得的金币；没读到或没有结算页时为 null")
+    reward_stake: int | None = Field(None, description="打倒它时的倍率")
+    payout: float | None = Field(None, description="倍数：reward ÷ reward_stake；白熊、龙龟按默认倍数")
 
 
 class WhackTapItem(BaseModel):
