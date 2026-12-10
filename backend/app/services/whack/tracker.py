@@ -93,8 +93,8 @@ _STOOD_UP_S 的大怪并没有被打倒，或者它那个类型的另一只立�
 
 不确定，附带原因：帧缺失（frame_gap）、几个洞同时变空且没有回来
 （scene_change）、证据介于两只动物之间（contested_effect）、没有明确的类型（type_unclear）、没有我们的点击
-就被打掉（no_clicks）、点击失败（tap_failed）、我们的一次点击落在奖励上并且之后还有更多点击
-（tap_blocked）、只在达到点击上限且点击停止之后才被打掉，因此不知道
+就被打掉（no_clicks）、点击失败（tap_failed）、小怪的一次点击落在奖励上并且之后还有更多点击
+（tap_blocked；大怪要挨几十下，差这一下不要紧，照常记）、只在达到点击上限且点击停止之后才被打掉，因此不知道
 需要多少次点击（max_clicks；在上限处超时的那只就是超时）、在场次开始之前就在那里
 （started_midway；流程来到的棋盘上也一样）、场次结束时仍在那里（stopped；之前已经消失、
 结束后又回来的也一样）、在存活时长到之前没有击杀特效就消失
@@ -1412,7 +1412,7 @@ class Tracker:
 
     def _tap_lost(self, mole: Mole) -> bool:
         """它的一次点击落在了奖励上（那时屏幕不接受点击），之后又有更多点击：它用了
-        多少次因此偏差了那一次。它的最后一次点击可能在奖励出现之前就打掉了它。"""
+        多少次因此偏差了那一次。它的最后一次点击可能在奖励出现之前就打掉了它。只对小怪用。"""
         for click in mole.clicks[:-1]:
             at = click.t_down if click.t_down is not None else click.t_sent
             if any(span.blocking and span.start - _BLOCK_LEAD_S <= at <= span.end for span in self._unseen):
@@ -1432,8 +1432,8 @@ class Tracker:
                 reason = MAX_CLICKS  # 点击停止之后才被打掉：它需要多少次未知
             elif outcome is MoleOutcome.KILLED and not mole.clicks:
                 reason = NO_CLICKS
-            elif outcome is MoleOutcome.KILLED and self._tap_lost(mole):
-                reason = TAP_BLOCKED
+            elif outcome is MoleOutcome.KILLED and not mole.boss and self._tap_lost(mole):
+                reason = TAP_BLOCKED  # 大怪要挨几十下，差这一下不要紧：照常记打掉，下数照常算
         final = MoleOutcome.UNCERTAIN if reason is not None else outcome
         slot = self._slots.get(mole.slot)
         if slot is not None:

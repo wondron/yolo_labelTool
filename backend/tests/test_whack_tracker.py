@@ -1167,6 +1167,22 @@ class LifetimeCase(_Lifetimes):
         self.kill_after(0)
         self.assertEqual(self.outcomes(), [(0, MoleOutcome.UNCERTAIN, TAP_BLOCKED)])
 
+    def test_a_boss_tap_that_fell_on_a_key_still_counts(self) -> None:
+        """大怪要挨几十下，差一下不要紧：有一下点在钥匙上，它照常记打掉，下数照常算（第 21 次的腾蛇）。"""
+        feed = self.feed
+        feed.frames(10, boss(RIGHT))
+        feed.tap(RIGHT)
+        feed.frame(boss(RIGHT))  # 钥匙已经在屏幕上：显示它的帧接下来才到
+        feed.seconds(1.0, key())
+        feed.frames(12, boss(RIGHT))  # 钥匙过去，还是那只
+        feed.tap(RIGHT)
+        feed.frames(3, boss(RIGHT))
+        feed.seconds(0.5, hit(RIGHT))
+        feed.seconds(1.0, reward())
+        [settled] = feed.settled
+        self.assertEqual((settled.outcome, settled.effect_role, settled.reason, len(settled.clicks)),
+                         (MoleOutcome.KILLED, ClassRole.KILL_SELF, None, 2))
+
     def test_no_taps_while_a_key_shows(self) -> None:
         feed = self.feed
         feed.frames(10, mouse(0))
