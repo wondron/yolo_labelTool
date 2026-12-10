@@ -277,3 +277,30 @@ test('删除图片：删掉当前帧就到下一张，多选时按住 Shift 选�
   await settled(page, 1) // the open frame was not one of them
   await expect(page.locator('.an-video small')).toContainText('共 1 帧')
 })
+
+test('Shift+Delete 不弹框直接删掉当前帧；连按两下、按住不放都只删一张', async ({ page }) => {
+  await page.goto('/')
+  await settled(page, 0)
+  await drag(page, [0.25, 0.25], [0.5, 0.75]) // 还没保存的框跟着这一帧一起不要
+  await page.waitForTimeout(300)
+  await page.keyboard.press('Shift+Delete')
+  await page.keyboard.press('Shift+Delete') // 第二下：下一张还没看清，不删
+  await settled(page, 1)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  expect(backend.deleteRequests).toEqual([[0]])
+  expect(backend.frames.get('kitchen')!.has(0)).toBe(false)
+  await expect(page.locator('.an-notice')).toHaveText('已删除 1 张图片')
+
+  await page.waitForTimeout(300)
+  await page.keyboard.down('Shift')
+  await page.keyboard.down('Delete')
+  await settled(page, 2)
+  await page.waitForTimeout(300)
+  await page.keyboard.down('Delete') // 还按着：按键重复，不再删
+  await page.keyboard.up('Delete')
+  await page.keyboard.up('Shift')
+  await page.waitForTimeout(300)
+  expect(backend.deleteRequests).toEqual([[0], [1]])
+  await settled(page, 2)
+  await expect(page.locator('.an-video small')).toContainText('共 3 帧')
+})

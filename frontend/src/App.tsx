@@ -57,7 +57,7 @@ const SHORTCUTS: readonly { keys: readonly string[]; action: string }[] = [
   { keys: ['N'], action: '画面里没有目标（负样本），并到下一帧' },
   { keys: ['X'], action: '跳过这一帧，不放进数据集' },
   { keys: ['Delete'], action: '删除选中的框' },
-  { keys: ['Shift', 'Delete'], action: '删除这张图片和它的标注（会先确认）；多张一起删在左侧列表点「选择」' },
+  { keys: ['Shift', 'Delete'], action: '直接删除这张图片和它的标注，不再确认、不能恢复；多张一起删在左侧列表点「选择」' },
   { keys: ['Ctrl', 'Z'], action: '撤销；Ctrl+Y 重做' },
   { keys: ['滚轮'], action: '缩放；右下角可填写倍率；按住空格或中键拖动画面，F 适应窗口' },
   { keys: ['全屏'], action: '右下角按钮把画布全屏，Esc 退出' },

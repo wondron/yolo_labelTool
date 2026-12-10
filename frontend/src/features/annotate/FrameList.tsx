@@ -111,7 +111,7 @@ export function FrameList({ videoKey, frames, currentIndex, filter, onFilter, on
         <button type="button" className="mg-text-button" onClick={stopPicking}>完成</button>
       </> : <>
         <button type="button" className="mg-text-button an-delete-open" disabled={currentIndex === null || deleteBlocked !== null}
-          title={deleteBlocked ?? '删除正在看的这张图片和它的标注（Shift+Delete）'}
+          title={deleteBlocked ?? '删除正在看的这张图片和它的标注，会先确认；按 Shift+Delete 不确认直接删'}
           onClick={() => { if (currentIndex !== null) onDelete([currentIndex]) }}>
           <ImageMinus size={14} />删除当前图片
         </button>

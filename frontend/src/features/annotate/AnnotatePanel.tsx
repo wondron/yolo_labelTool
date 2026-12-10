@@ -85,6 +85,9 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
   /** Frames to delete once the user agrees, in list order; the dialog is open while set. */
   const [doomed, setDoomed] = useState<readonly number[] | null>(null)
   const [deleting, setDeleting] = useState(false)
+  /** 同上，立即生效：Shift+Delete 不弹框，第二下可能在页面显示出第一下之前就来了。 */
+  const deletingNow = useRef(false)
+  /** 删除失败的原因：对话框开着时写在框里，Shift+Delete 删的写在画面上方。 */
   const [deleteError, setDeleteError] = useState<string | null>(null)
 
   // Where to start when no frame is given, or it does not exist: the first one still to annotate or confirm
@@ -139,6 +142,7 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
         setSelectedId(null)
         setNotice(null)
         setDetectError(null)
+        setDeleteError(null)
         onPlace(next)
       }
     } finally {
@@ -230,40 +234,78 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
 
   // -- deleting frames ----------------------------------------------------------------------------
 
+  /** 列表上的按钮：先弹框确认。 */
   function askDelete(indexes: readonly number[]) {
-    if (indexes.length === 0 || movingTo.current) return
+    if (indexes.length === 0 || movingTo.current || deletingNow.current) return
     setDeleteError(null)
     setDoomed(indexes)
   }
 
-  /** Deletes the frames the dialog names. When the open one is among them, its unsaved boxes go with it. */
+  function closeDeleteDialog() {
+    setDoomed(null)
+    setDeleteError(null)
+  }
+
+  /**
+   * Shift+Delete：不弹框，直接删掉正在看的这张，删完到下一张。和 S / N / X 一样，刚换过来、还没让人看清的
+   * 不删，免得连按两下把下一张也删了。
+   */
+  function deleteShown() {
+    if (index === null || movingTo.current || deletingNow.current) return
+    if (deleteBlocked) { setNotice(deleteBlocked); return }
+    const { videoKey, index: shownIndex } = shown.current
+    if (videoKey !== key || shownIndex !== index) {
+      setNotice('图片显示出来以后才能按 Shift+Delete 删除；显示不出来的请点左侧「删除当前图片」')
+      return
+    }
+    if (wasSeen()) void deleteNow([index])
+  }
+
+  /** 对话框里点了「删除」。 */
   async function deleteDoomed() {
-    if (!doomed || key === null || deleting) return
-    const gone = new Set(doomed)
+    if (doomed && await deleteNow(doomed)) setDoomed(null)
+  }
+
+  /**
+   * 删掉这些帧，返回是否删成。正在看的那张在其中时，它没保存的框也一起不要，删完到下一张：删的过程中
+   * 算作正在去下一张（movingTo），按键和点别的帧都先不理。
+   */
+  async function deleteNow(indexes: readonly number[]): Promise<boolean> {
+    if (key === null || deletingNow.current) return false
+    const gone = new Set(indexes)
     const openGone = index !== null && gone.has(index)
+    const remaining = (frames ?? []).filter(entry => !gone.has(entry.index))
+    const next = openGone
+      ? nextAfterDelete(remaining.filter(entry => matches(entry, filter)).map(entry => entry.index), index)
+        ?? nextAfterDelete(remaining.map(entry => entry.index), index)
+      : null
+    const target: FramePlace = { videoKey: key, index: next }
+    deletingNow.current = true
+    if (openGone) movingTo.current = target
     setDeleting(true)
     setDeleteError(null)
     try {
       if (openGone) await session.abandon() // nothing of it may be written after it is gone
-      const { deleted, video: changed } = await deleteFrames(key, doomed)
+      const { deleted, video: changed } = await deleteFrames(key, indexes)
       setVideo(changed)
       removeFrames(key, gone)
       if (openGone) {
-        const remaining = (frames ?? []).filter(entry => !gone.has(entry.index))
-        const next = nextAfterDelete(remaining.filter(entry => matches(entry, filter)).map(entry => entry.index), index)
-          ?? nextAfterDelete(remaining.map(entry => entry.index), index)
         setSelectedId(null)
         setDetectError(null)
-        onPlace({ videoKey: key, index: next })
+        onPlace(target)
       }
-      setDoomed(null)
       const missing = gone.size - deleted
       setNotice(`已删除 ${deleted} 张图片${missing > 0 ? `；另外 ${missing} 张之前已经不在了` : ''}`)
+      return true
     } catch (error) {
       setDeleteError(errorMessage(error))
+      if (copyWhenLoaded.current === target) copyWhenLoaded.current = null // 期间按的 C：没有去那一帧
       if (openGone) session.reload() // show what is on disk: some frames may be gone, the open one too
       void refreshVideos()
+      return false
     } finally {
+      if (openGone) movingTo.current = null
+      deletingNow.current = false
       setDeleting(false)
     }
   }
@@ -331,7 +373,7 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
     if (event.altKey) return
     if (name === 'arrowright' || name === 'w') run(goNext)
     else if (name === 'arrowleft' || name === 'q') run(goBack)
-    else if (name === 'delete' && event.shiftKey) run(() => { if (index !== null && !deleteBlocked) askDelete([index]) })
+    else if (name === 'delete' && event.shiftKey) run(() => { if (!event.repeat) deleteShown() }) // 按住不放不连着删
     else if (name === 'delete' || name === 'backspace') run(() => remove(selectedId))
     else if (name === 'escape') setSelectedId(null)
     else if (event.repeat) return // held down, the keys below would run through the video
@@ -412,6 +454,7 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
       </MessageBanner>}
       {session.loadError && <MessageBanner kind="error">{session.loadError} <button type="button" className="mg-text-button" onClick={session.reload}>重试</button></MessageBanner>}
       {detectError && <MessageBanner kind="error" onClose={() => setDetectError(null)}>{detectError}</MessageBanner>}
+      {deleteError && !doomed && <MessageBanner kind="error" onClose={() => setDeleteError(null)}>删除失败：{deleteError}</MessageBanner>}
       {index !== null && <BoxCanvas
         ref={canvas} imageUrl={frameImageUrl(video.key, index)} boxes={boxes} suggested={snapshot?.status === 'suggested'}
         classes={classes} selectedId={selectedId}
@@ -424,7 +467,7 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
     </section>
 
     {doomed && <Dialog title={doomed.length === 1 ? '删除这张图片？' : `删除 ${doomed.length} 张图片？`} dismissDisabled={deleting}
-      onClose={() => setDoomed(null)}>
+      onClose={closeDeleteDialog}>
       <div className="dialog-content">
         <p>
           {doomed.length === 1
@@ -434,7 +477,7 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
         </p>
         {deleteError && <p className="mg-field-error" role="alert">{deleteError}</p>}
         <div className="dialog-actions">
-          <button type="button" className="mg-btn mg-secondary" data-dialog-initial-focus disabled={deleting} onClick={() => setDoomed(null)}>取消</button>
+          <button type="button" className="mg-btn mg-secondary" data-dialog-initial-focus disabled={deleting} onClick={closeDeleteDialog}>取消</button>
           <button type="button" className="mg-btn mg-danger" disabled={deleting} onClick={() => void deleteDoomed()}>
             {deleting ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={15} />}删除
           </button>
