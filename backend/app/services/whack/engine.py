@@ -83,6 +83,7 @@ from app.services.whack.tracker import (
     EFFECT_ROLES,
     TARGET_ROLES,
     Bonus,
+    Box,
     Click,
     Settled,
     SlotView,
@@ -226,13 +227,13 @@ class _StakeJob:
 
 @dataclass(frozen=True, slots=True)
 class _Paid:
-    """我们打掉的一只有结算页的大怪，或者一次随机奖励（钥匙）：它的记录，和那时的倍率。结算牌子上的数读完后
-    补到记录上。"""
+    """我们打掉的一只大怪，或者一次随机奖励（钥匙）：它的记录，和那时的倍率。结算牌子上的数读完后补到记录上。"""
 
     record_id: int  # 大怪：mole_events 的 id；随机奖励：bonus_events 的 id
     stake: int | None
     class_name: str | None
     bonus: bool = False  # 随机奖励：牌子上是宝库开出的
+    plaque: bool = False  # 白熊、龙龟：赢了多少写在奖励之后左下角的「白熊龙龟结算」上，不在结算页上
 
 
 _PAID_KEPT = 8  # 最多记着这么多个还没读到结算的：更早的，它们的奖励页早就过去了
@@ -278,9 +279,11 @@ class _Run:
     stake_retry_at: float = -math.inf
     stake_changes: int = 0  # 这个连接上完成的更改次数
     # 大怪的倍数（app.services.whack.payout）：我们打掉、结算还没读完的大怪和随机奖励，按它在跟踪器里的
-    # uid；以及屏幕上是其中某一个的奖励页时，到目前为止在它的结算牌子上读到的数
+    # uid；屏幕上是其中某一个的奖励页时，到目前为止在它的结算牌子上读到的数；左下角是其中某只白熊或龙龟
+    # 的「白熊龙龟结算」时，在那块牌子上读到的数
     paid: dict[int, _Paid] = field(default_factory=dict)
     payout: PayoutWatch | None = None
+    plaque: PayoutWatch | None = None
     tap_stake: int | None = None  # 最后一下点在动物上的点击的倍率：随机奖励是那一下攻击带来的，按它记
     frames: int = 0
     fps: float = 0.0
@@ -643,26 +646,27 @@ class WhackEngine:
     def _record(self, settled: Settled) -> None:
         mode = self.config.keyframes
         keep = mode == "all" or (mode == "uncertain" and settled.outcome is MoleOutcome.UNCERTAIN)
-        # 我们打掉的大怪：打倒它时的倍率，和它的倍数。没有结算页的（白熊、龙龟）按默认倍数记；有的等它的
-        # 结算牌子读完再补（_pay）
+        # 我们打掉的大怪：打倒它时的倍率，和它的倍数。有结算页的等它的结算牌子读完再补（_pay）；白熊、龙龟
+        # 没有结算页，等奖励之后左下角的「白熊龙龟结算」读完再补，模型不认识那一类时按默认倍数记
         run = self._run
         ours = settled.slot < 0 and settled.effect_role is ClassRole.KILL_SELF
         plain = settled.class_name in NO_SETTLEMENT
+        plaque = plain and run is not None and run.tracker.reads_plaques
         stake: int | None = None
         payout: float | None = None
         if ours:
             stake = next((click.stake for click in reversed(settled.clicks) if click.stake is not None), None)
             if stake is None and run is not None and run.hud_fits:
                 stake = run.hud.stake
-            if plain and self.config.plain_payout > 0:
+            if plain and not plaque and self.config.plain_payout > 0:
                 payout = self.config.plain_payout
         mole_id = None
         try:
             mole_id = self.store.record(settled, keyframes=keep, stake=stake, payout=payout)
         except errors.AppError as exc:
             self.store.error = exc.detail
-        if ours and not plain and mole_id is not None and run is not None:
-            self._await_payout(run, settled.uid, _Paid(mole_id, stake, settled.class_name))
+        if ours and (plaque or not plain) and mole_id is not None and run is not None:
+            self._await_payout(run, settled.uid, _Paid(mole_id, stake, settled.class_name, plaque=plaque))
         for session in (self._session, self._ended):
             if session is not None and session.id == settled.session_id:
                 if settled.outcome is MoleOutcome.KILLED and settled.effect_role is ClassRole.KILL_OTHER:
@@ -720,41 +724,53 @@ class WhackEngine:
 
     def _follow_payout(self, run: _Run, frame: Frame) -> None:
         """持锁，跟踪器看过这一帧之后。屏幕上是我们打掉的某只大怪的奖励页，或者某次随机奖励（钥匙）的宝库
-        开奖时，读结算牌子上的数；这一页过去之后，把赢了多少记到它的记录上。"""
-        owner = run.tracker.paying
+        开奖时，读结算牌子上的数；左下角是我们打掉的某只白熊或龙龟的「白熊龙龟结算」时，读那块牌子上的数。
+        这一页（这块牌子）过去之后，把赢了多少记到它的记录上。"""
+        tracker = run.tracker
+        owner = tracker.paying
         if owner is None:
-            owner = run.tracker.bonus_paying
-        watch = run.payout
-        if watch is not None and watch.uid != owner:  # 它的奖励页结束了，或者换成了另一只的
-            run.payout = None
+            owner = tracker.bonus_paying
+        run.payout = self._watch(run, frame, run.payout, owner, tracker.settlement, plaque=False)
+        run.plaque = self._watch(run, frame, run.plaque, tracker.plaque_paying, tracker.plaque, plaque=True)
+
+    def _watch(self, run: _Run, frame: Frame, watch: PayoutWatch | None, owner: int | None, box: Box | None, *,
+               plaque: bool) -> PayoutWatch | None:
+        """持锁：读 owner 的牌子（plaque：左下角的「白熊龙龟结算」，只认金色的字；否则结算页上的）在这一帧的
+        框 box 里写着的数。watch 是到目前为止读到的：它的主人变了（那一页、那块牌子过去了，或者换成了另一只
+        的），就把它读到的记下来（_pay）。返回现在的。只读等着这种牌子的：白熊、龙龟的奖励页上没有结算，
+        那一页过去时不能把它们记成没读到。"""
+        if watch is not None and watch.uid != owner:
             self._pay(run, watch)
-        if owner is None or owner not in run.paid:
-            return
-        if run.payout is None:
-            run.payout = PayoutWatch(owner)
-        box, amounts = run.tracker.settlement, self._amounts
+            watch = None
+        paid = run.paid.get(owner) if owner is not None else None
+        if paid is None or paid.plaque != plaque:
+            return None
+        if watch is None:
+            watch = PayoutWatch(owner)
+        amounts = self._amounts
         if box is None or amounts is None:
-            return
+            return watch
         try:
-            value = amounts.read(frame.image, box)
+            value = amounts.read(frame.image, box, gold=plaque)
         except Exception:  # noqa: BLE001 - 一个读数不值得赔上这个连接
             logger.exception("reading the settlement failed: not read again")
             self._amounts = None
-            return
+            return watch
         if value is not None:
-            run.payout.see(frame.t, value)
+            watch.see(frame.t, value)
+        return watch
 
     def _pay(self, run: _Run, watch: PayoutWatch) -> None:
-        """持锁：一只大怪的奖励页（或一次随机奖励的宝库开奖）结束了。它的结算牌子上停住过的数里最大的那个
-        就是赢的；除以那时的倍率是倍数。"""
+        """持锁：一只大怪的奖励页（或一次随机奖励的宝库开奖、一块「白熊龙龟结算」）结束了。牌子上停住过的数里
+        最大的那个就是赢的；除以那时的倍率是倍数。"""
         paid = run.paid.pop(watch.uid, None)
         if paid is None:
             return
         what = "bonus" if paid.bonus else "mole"
         amount = watch.amount
         if amount is None:
-            logger.info("the settlement of %s (%s %d) was not read: %d readings, none of them held",
-                        paid.class_name, what, paid.record_id, watch.reads)
+            logger.info("the %s of %s (%s %d) was not read: %d readings, none of them held",
+                        "plaque" if paid.plaque else "settlement", paid.class_name, what, paid.record_id, watch.reads)
             return
         try:
             if paid.bonus:
@@ -1074,6 +1090,9 @@ class WhackEngine:
                 for settled in run.tracker.leave(t):
                     self._record(settled)
                 run.payout = None  # 读到一半的结算也一样：不知道它最后停在多少，不记
+                if run.plaque is not None:  # 左下角的「白熊龙龟结算」上的数不滚：停住过的就是赢的
+                    self._pay(run, run.plaque)
+                    run.plaque = None
             else:
                 run.tracker.hold(t)
         status, error, device_error = "done", None, None

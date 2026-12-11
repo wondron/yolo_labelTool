@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 from app.services.whack.payout import PAYOUT_RANGE, Amounts, PayoutWatch, payout_of
-from tests.whack_support import FRAME, GOLD, PLATES, SETTLE_BOX, Table, draw_amount
+from tests.whack_support import CREAM, FRAME, GOLD, PLAQUE_BOX, PLATES, SETTLE_BOX, WHITE, Table, draw_amount
 
 LION_PLATE = (0.36, 0.66, 0.64, 0.80)  # 狮子的结算：一块小黑牌子，框就是牌子本身
 
@@ -105,6 +105,27 @@ class ReadCase(unittest.TestCase):
         self.assertEqual(self.amounts.read(image, SETTLE_BOX), 12_347)
         draw_amount(image, SETTLE_BOX, 9_900)  # 位数一样时，取字大的那个
         self.assertEqual(self.amounts.read(image, SETTLE_BOX), 9_900)
+
+    def test_only_gold_digits_on_the_plaque(self) -> None:
+        """头像旁的「白熊龙龟结算」就在余额旁边，框稍大一点、偏下一点就会框进余额的白字（12-11 的录制里读出过
+        29,439,700）。读它时只认金色的字：白的、奶白的都不是它。"""
+        for color, read in ((GOLD, 1_650_000), (WHITE, None), (CREAM, None)):
+            with self.subTest(color=color):
+                image = np.zeros((FRAME[1], FRAME[0], 3), np.uint8)
+                draw_amount(image, PLAQUE_BOX, 1_650_000, plate="black", color=color)
+                self.assertEqual(self.amounts.read(image, PLAQUE_BOX), 1_650_000)
+                self.assertEqual(self.amounts.read(image, PLAQUE_BOX, gold=True), read)
+
+    def test_the_gold_plaque_not_the_white_balance_below_it(self) -> None:
+        """框把牌子和它下面余额的白字都框进来了：余额位数多、字也大，但只认金色时读的是牌子。"""
+        image = np.zeros((FRAME[1], FRAME[0], 3), np.uint8)
+        x1, y1, x2, y2 = PLAQUE_BOX
+        below = (x1, y2, x2, y2 + (y2 - y1))
+        draw_amount(image, PLAQUE_BOX, 900_000, plate="black")
+        draw_amount(image, below, 94_873_900, plate="black", color=WHITE, tall=0.25)
+        both = (x1, y1, x2, below[3])
+        self.assertEqual(self.amounts.read(image, both), 94_873_900)
+        self.assertEqual(self.amounts.read(image, both, gold=True), 900_000)
 
     def test_a_box_that_fills_the_screen_is_not_read(self) -> None:
         """金币雨：框占满画面，牌子已经没了，框里却有游戏自己的数字（倍率、余额）。"""

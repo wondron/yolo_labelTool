@@ -57,6 +57,9 @@ from tests.whack_support import (
     MOLE,
     MOUSE,
     NAMES,
+    PLAQUE,
+    PLAQUE_BOX,
+    PLAQUE_NAMES,
     REWARD_BOX,
     SETTLED_NAMES,
     SETTLEMENT,
@@ -146,6 +149,11 @@ def dragon(confidence: float = 0.8):
 def settlement():
     """「奖励结算」：奖励页的最后一段，压暗的棋盘中间的一块牌子。"""
     return detection(SETTLEMENT, (0.27, 0.20, 0.73, 0.72), 0.9)
+
+
+def plaque(confidence: float = 0.8):
+    """「白熊龙龟结算」：白熊、龙龟的奖励过后，左下角头像旁边写着赢了多少的小牌子。"""
+    return detection(PLAQUE, PLAQUE_BOX, confidence)
 
 
 class TrackerCase(unittest.TestCase):
@@ -2009,6 +2017,139 @@ class SettlementCase(_Lifetimes):
         feed.seconds(0.4, mouse(9))
         feed.frames(10, boss(LEFT, LION), mouse(9))
         self.assertEqual([target.slot for target in self.tracker.targets() if target.slot < 0], [LEFT])
+
+
+class PlaqueCase(_Lifetimes):
+    """还认识「白熊龙龟结算」的模型：白熊、龙龟的奖励过去约 0.7 s 之后，左下角头像旁边冒出一块写着它赢了多少
+    的小牌子，停 1 s 左右。它不挡棋盘；它是等着它的那只白熊或龙龟的（plaque_paying）。"""
+
+    names = PLAQUE_NAMES
+    HITS = {BEAR: BEAR_HIT, TURTLE: TURTLE_HIT}
+
+    def down(self, place: int, kind: int = BEAR) -> int:
+        """点过的白熊（或龙龟）被打倒：它的「X打掉」在它所站的位置显示半秒，然后约 1 s 什么都认不出。
+        它的 uid。"""
+        feed = self.feed
+        feed.frames(10, boss(place, kind))
+        feed.tap(place)
+        [target] = [target for target in self.tracker.targets() if target.slot == place]
+        feed.frames(3, boss(place, kind))
+        feed.seconds(0.5, hit(place, self.HITS[kind]))
+        feed.seconds(1.0)
+        return target.uid
+
+    @staticmethod
+    def shown(place: int, kind: int = BEAR):
+        """它的奖励：白熊的在它站的地方跳起来砸三下，龙龟的在画面中间。"""
+        if kind == BEAR:
+            return detection(BEAR_REWARD, BOSS_BOXES[place], 0.8)
+        return reward(TURTLE_REWARD)
+
+    def test_the_plaque_after_a_white_bear_or_a_turtle_is_its_own(self) -> None:
+        """奖励过去之后冒出来的牌子是它的，牌子没了就不是谁的了。牌子在的时候棋盘照常亮着，照常点。"""
+        for kind in (BEAR, TURTLE):
+            with self.subTest(kind=PLAQUE_NAMES[kind]):
+                self.setUp()
+                feed = self.feed
+                self.assertTrue(self.tracker.reads_plaques)
+                uid = self.down(LEFT, kind)
+                feed.seconds(4.0, self.shown(LEFT, kind))  # 龙龟开水晶的那一页可以有好几秒
+                self.assertEqual((self.tracker.plaque_paying, self.tracker.plaque), (None, None))
+                feed.seconds(0.7, mouse(9))
+                self.assertEqual([settled.uid for settled in feed.settled], [uid])
+                feed.seconds(0.5, plaque(), mouse(9))
+                self.assertEqual((self.tracker.plaque_paying, self.tracker.plaque), (uid, PLAQUE_BOX))
+                self.assertIsNone(self.tracker.paying)  # 奖励页早就过去了
+                self.assertFalse(self.tracker.reward_showing)
+                self.assertEqual([target.slot for target in self.tracker.targets()], [9])
+                feed.tap(9)
+                feed.frame(mouse(9))  # 这一帧没认出牌子：没有框，还是它的
+                self.assertEqual((self.tracker.plaque_paying, self.tracker.plaque), (uid, None))
+                feed.seconds(0.5, plaque(), mouse(9))
+                self.assertEqual(self.tracker.plaque_paying, uid)
+                feed.seconds(0.6, mouse(9))
+                self.assertEqual((self.tracker.plaque_paying, self.tracker.plaque), (None, None))
+                feed.seconds(1.0, plaque(), mouse(9))  # 又一块：没有谁等着它
+                self.assertEqual((self.tracker.plaque_paying, self.tracker.plaque), (None, PLAQUE_BOX))
+
+    def test_each_plaque_goes_to_the_bear_it_came_after(self) -> None:
+        """左边那只的牌子还在时，右边那只被打倒了（牌子不挡棋盘）：牌子还是左边那只的。右边那只的奖励过去
+        之后冒出来的下一块才是它的。"""
+        feed = self.feed
+        first = self.down(LEFT)
+        feed.seconds(2.0, self.shown(LEFT))
+        feed.seconds(0.7)
+        feed.seconds(0.3, plaque())
+        self.assertEqual(self.tracker.plaque_paying, first)
+        feed.frames(10, plaque(), boss(RIGHT, BEAR))
+        feed.tap(RIGHT)
+        [second] = [target.uid for target in self.tracker.targets() if target.slot == RIGHT]
+        feed.frames(3, plaque(), boss(RIGHT, BEAR))
+        feed.seconds(0.4, plaque(), hit(RIGHT, BEAR_HIT))
+        self.assertEqual(self.tracker.plaque_paying, first)
+        feed.seconds(1.5, self.shown(RIGHT))
+        self.assertEqual([settled.uid for settled in feed.settled], [first, second])
+        feed.seconds(0.8)
+        self.assertIsNone(self.tracker.plaque_paying)
+        feed.seconds(1.0, plaque())
+        self.assertEqual(self.tracker.plaque_paying, second)
+
+    def test_a_plaque_there_before_the_reward_is_not_its(self) -> None:
+        """白熊的奖励出来时已经在的牌子（不知道是谁的）不是它的：它的在奖励过去之后才冒出来。"""
+        feed = self.feed
+        uid = self.down(LEFT)
+        feed.seconds(0.5, plaque())
+        feed.seconds(1.0, plaque(), self.shown(LEFT))
+        self.assertIsNone(self.tracker.plaque_paying)
+        feed.seconds(1.0, self.shown(LEFT))
+        feed.seconds(0.7)
+        feed.seconds(0.5, plaque())
+        self.assertEqual(self.tracker.plaque_paying, uid)
+
+    def test_a_plaque_too_long_after_the_reward_is_nobodys(self) -> None:
+        feed = self.feed
+        self.down(LEFT)
+        feed.seconds(2.0, self.shown(LEFT))
+        feed.seconds(3.2)
+        feed.seconds(0.5, plaque())
+        self.assertEqual((self.tracker.plaque_paying, self.tracker.plaque), (None, PLAQUE_BOX))
+
+    def test_no_plaque_is_waited_for_after_a_stolen_bear_or_a_lion(self) -> None:
+        """被抢的白熊不是我们赢的；狮子赢了多少在它的结算页上：之后冒出来的牌子都不是它们的。"""
+        feed = self.feed
+        self.down(LEFT)
+        feed.seconds(2.0, detection(BEAR_STOLEN, BOSS_BOXES[LEFT], 0.8))
+        feed.seconds(0.7)
+        feed.seconds(0.5, plaque())
+        self.assertIsNone(self.tracker.plaque_paying)
+        feed.seconds(1.0)
+        feed.frames(10, boss(RIGHT))
+        feed.tap(RIGHT)
+        feed.frames(3, boss(RIGHT))
+        feed.seconds(0.5, hit(RIGHT))
+        feed.seconds(1.0, reward())
+        feed.seconds(1.5, settlement())
+        feed.seconds(0.7)
+        feed.seconds(0.5, plaque())
+        self.assertEqual([(settled.class_name, settled.effect_role) for settled in feed.settled],
+                         [("白熊", ClassRole.KILL_OTHER), ("狮子", ClassRole.KILL_SELF)])
+        self.assertIsNone(self.tracker.plaque_paying)
+
+    def test_a_model_without_the_plaque_reads_none(self) -> None:
+        """不认识「白熊龙龟结算」的模型：白熊、龙龟按默认倍数记，没有牌子可读。"""
+        tracker = Tracker(self.config, DEFAULT_HOLES, SETTLED_NAMES)
+        self.assertFalse(tracker.reads_plaques)
+        tracker.update(t=1.0, width=WIDTH, height=HEIGHT, detections=[plaque()])
+        self.assertEqual((tracker.plaque, tracker.plaque_paying), (None, None))
+
+    def test_leaving_the_board_forgets_the_plaques(self) -> None:
+        feed = self.feed
+        self.down(LEFT)
+        feed.seconds(2.0, self.shown(LEFT))
+        self.tracker.leave(feed.t)
+        feed.seconds(0.7)
+        feed.seconds(0.5, plaque())
+        self.assertIsNone(self.tracker.plaque_paying)
 
 
 class FlowCase(unittest.TestCase):

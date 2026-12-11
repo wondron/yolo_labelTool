@@ -66,7 +66,10 @@ _STOOD_UP_S 的大怪并没有被打倒，或者它那个类型的另一只立�
 （压暗的棋盘上显示赢了多少；狮子、牛魔王、火焰鸟、腾蛇共用这一个类别，「钥匙奖励」后面也是它）→
 棋盘回来。白熊和龙龟的奖励后面没有结算（NO_SETTLEMENT）：奖励一消失棋盘就回来。白熊的奖励（被抢
 也一样）就在它站的地方演，跳起来砸三下；模型有时把开头那一跳读成白熊本身，那是它的奖励动画，不是
-新来的一只，不跟踪也不点（_encore）。我们点过的大怪
+新来的一只，不跟踪也不点（_encore）。白熊、龙龟的奖励过去约 0.7 s 之后，左下角头像旁边冒出一块小牌子
+（「白熊龙龟结算」），写着它赢了多少，停 1 s 左右；它不挡棋盘，照常点。牌子是等着它的那些里最早的那只的：
+我们打掉的白熊或龙龟，奖励在牌子冒出来之前 _PLAQUE_WAIT_S 以内最后被认出（plaque_paying），引擎凭这个把
+牌子上的数记到它头上。模型不认识这一类时，白熊、龙龟按默认倍数记（reads_plaques）。我们点过的大怪
 被打倒（或可能正在倒下）之后、它的结果出来之前，什么都不点（reward_due）：奖励页随时会出来，
 尽管棋盘还亮着（「龙龟打掉」和「龙龟奖励」之间有将近 1 s 是这样）。没点过的大怪不算：打倒它的
 不是我们，奖励不会来。从一只大怪的奖励出来到这一页结束，屏幕上是它的奖励页（paying）：结算牌子
@@ -128,7 +131,15 @@ import numpy as np
 
 from app.clients.detector import Detection
 from app.core.enums import ClassRole, HoleState, MoleOutcome
-from app.services.whack.config import BOSS_SUFFIXES, DRAGON, NO_SETTLEMENT, SETTLEMENT, Holes, WhackConfig
+from app.services.whack.config import (
+    BOSS_SUFFIXES,
+    DRAGON,
+    NO_SETTLEMENT,
+    PLAIN_SETTLEMENT,
+    SETTLEMENT,
+    Holes,
+    WhackConfig,
+)
 
 BOSS_SLOT = -1  # 洞没有大怪区域时，每只大怪
 Box = tuple[float, float, float, float]  # x1, y1, x2, y2，以帧的比例表示
@@ -197,6 +208,12 @@ _REPEAT_S = 5.0  # 间隔之后这么长时间之内再次看到的奖励或被�
 # 动画（_encore）。第 22–27 次里，被读成白熊的那一跳最晚在奖励最后被认出后 0.65 s 结束；而奖励动画结束
 # 后约 1 s，那个位置上就可能出来下一只大怪（别的类型，最早在奖励首次出现后 5.0 s）
 _ENCORE_S = 2.0
+# 白熊、龙龟的奖励最后被认出之后，「白熊龙龟结算」最晚这么久首次被认出，才是它的牌子。12-11 标注的录制里
+# 隔 0.7–0.8 s（中间的帧删掉了的片段最多 1.5 s）；牌子刚冒出来的那一两帧很小，模型可能认不出
+_PLAQUE_WAIT_S = 3.0
+# 「白熊龙龟结算」这么久没被认出，就是没了：再认出来的是下一块。一块牌子停 0.8–1.3 s（标注的录制），中间
+# 认不出一两帧还是这一块
+_PLAQUE_GAP_S = 0.5
 # 随机奖励（钥匙）在这么多帧中被认出才算来了一次：一两帧的误读不算。标注的录制里，钥匙光是飞过就有 2 s 以上
 _BONUS_FRAMES = 3
 # 随机奖励这么久没被认出之后再被认出，是又一次。同一次里中间会有一小会儿认不出：钥匙飞着时有 0.5 s 左右
@@ -304,6 +321,16 @@ class Effect:
     image: np.ndarray | None
     frames: int = 1
     owner: int | None = None  # 它被分给的动物的 uid；-1：不确定属于谁
+
+
+@dataclass(slots=True)
+class _PlaqueDue:
+    """我们打掉的一只白熊或龙龟，奖励出来了，等它的「白熊龙龟结算」（左下角写着它赢了多少的牌子）。"""
+
+    uid: int
+    reward_class: int  # 它的奖励的类别
+    t_first: float  # 它的奖励首次被认出的时间：之前就在的牌子不是它的
+    t_last: float  # 它的奖励最后被认出的时间：它的牌子在那之后不久冒出来
 
 
 @dataclass(slots=True)
@@ -501,6 +528,12 @@ class Tracker:
         self._bonus: Bonus | None = None  # 最近的一次随机奖励（钥匙）
         self._bonuses: list[Bonus] = []  # 场次中算来了一次、还没交给引擎的随机奖励（take_bonuses）
         self._settlement: Box | None = None  # 最新一帧里「奖励结算」的框
+        # 「白熊龙龟结算」（_follow_plaque）：等着它的白熊和龙龟（最早的在前）；最新一帧里它的框；现在这一块
+        # 首次、最后被认出的时间，和它是哪只大怪的（uid）
+        self._plaque_due: list[_PlaqueDue] = []
+        self._plaque: Box | None = None
+        self._plaque_first = self._plaque_seen = -math.inf
+        self._plaque_owner: int | None = None
         # 「龙」：这一次第一次、最后一次被看到的时间和帧数；它的倒计时从 _rush_from 到 _rush_until，
         # 其间场上的动物（和新出来的）最晚在 _rush_until 离场
         self._dragon_first = self._dragon_last = -math.inf
@@ -541,12 +574,14 @@ class Tracker:
                     self._stolen_shown.add(boss)
         # 「奖励结算」的类别，以及后面跟着它的奖励：大怪的奖励（NO_SETTLEMENT 的大怪除外）和额外奖励
         self._settlements = {class_id for class_id, name in self._names.items() if name == SETTLEMENT}
-        plain = {class_id for class_id, name in self._names.items() if name in NO_SETTLEMENT}
+        self._plain = {class_id for class_id, name in self._names.items() if name in NO_SETTLEMENT}
         self._settled = {
             class_id for class_id in self._names
             if self._roles[class_id] in COVER_ROLES and class_id not in self._settlements
-            and self._boss_of.get(class_id) not in plain
+            and self._boss_of.get(class_id) not in self._plain
         }
+        # 白熊、龙龟赢了多少写在「白熊龙龟结算」上；模型不认识这一类时为空，它们按默认倍数记
+        self._plaques = {class_id for class_id, name in self._names.items() if name == PLAIN_SETTLEMENT}
         # 类别 id -> 它在场上停留的秒数；没有的类型不列出
         self._life = {class_id: config.life_ms(name) / 1000 for class_id, name in self._names.items()
                       if config.life_ms(name) > 0}
@@ -682,6 +717,8 @@ class Tracker:
         self._decided_at.clear()
         self._cover = self._hold = None
         self._paying, self._settlement, self._bonus_seen, self._bonus = None, None, -math.inf, None
+        self._plaque_due, self._plaque, self._plaque_owner = [], None, None
+        self._plaque_first = self._plaque_seen = -math.inf
         self._reward_until = self._settle_by = self._reward_seen = self._board_seen = self._hold_until = -math.inf
         self._dragon_first = self._dragon_last = self._rush_from = self._rush_until = -math.inf
         self._dragon_frames = 0
@@ -722,6 +759,7 @@ class Tracker:
         self._rush(t)
         self._claim()
         self._claim_boss(t)
+        self._follow_plaque(t, found)
         self._stand_up(t)
         out: list[Settled] = []
         self._release(t, out)
@@ -759,6 +797,22 @@ class Tracker:
     def settlement(self) -> Box | None:
         """最新一帧里「奖励结算」的框（牌子上写着赢了多少）；那一帧没认出它时为 None。"""
         return self._settlement
+
+    @property
+    def reads_plaques(self) -> bool:
+        """模型认识「白熊龙龟结算」：白熊、龙龟赢了多少读那块牌子，不按默认倍数记。"""
+        return bool(self._plaques)
+
+    @property
+    def plaque(self) -> Box | None:
+        """最新一帧里「白熊龙龟结算」的框（左下角的牌子上写着白熊或龙龟赢了多少）；那一帧没认出它时为 None。"""
+        return self._plaque
+
+    @property
+    def plaque_paying(self) -> int | None:
+        """左下角现在这块「白熊龙龟结算」是我们打掉的哪只白熊或龙龟的：它的 uid。None：现在没有牌子（它这么久
+        没被认出：_PLAQUE_GAP_S），或者不知道是谁的。"""
+        return self._plaque_owner
 
     @property
     def reward_due(self) -> bool:
@@ -1345,6 +1399,7 @@ class Tracker:
                 continue
             if effect.role is not ClassRole.BOSS_HIT:
                 self._given[effect.class_id] = t
+                self._reward_still(effect, t)
                 continue
             boss = next((m for m in self._bosses() if m.uid == effect.owner), None)
             if boss is None:
@@ -1455,10 +1510,51 @@ class Tracker:
         self._decided_at[boss.slot] = effect.class_id  # 它的奖励动画可能就在这里演（_encore）
         if effect.role is ClassRole.BOSS_REWARD:
             self._paying = (boss.uid, effect.class_id, t)  # 从现在到奖励页结束，屏幕上是它的奖励
+            if self._plaques and boss.leading()[0] in self._plain:  # 白熊、龙龟：赢了多少写在之后的牌子上
+                self._plaque_due.append(_PlaqueDue(boss.uid, effect.class_id, effect.t_first, t))
         slot = self._slots.get(boss.slot)
         if slot is not None and slot.mole is boss:
             self._end(slot, boss, t, vanished_at=None)
             slot.quiet_until = t + self._cooldown_s
+
+    def _reward_still(self, effect: Effect, t: float) -> None:
+        """这一帧又认出了一只白熊或龙龟的奖励：它的牌子在奖励过去之后才冒出来。隔了一会儿又认出来的（owner
+        -1：已经分出去的那个）算最近领了这一类奖励的那只的。"""
+        due = next((due for due in self._plaque_due if due.uid == effect.owner), None)
+        if due is None and effect.owner == -1:
+            due = next((due for due in reversed(self._plaque_due) if due.reward_class == effect.class_id), None)
+        if due is not None:
+            due.t_last = max(due.t_last, t)
+
+    def _follow_plaque(self, t: float, detections: Sequence[Detection]) -> None:
+        """「白熊龙龟结算」：白熊、龙龟的奖励过去之后，左下角头像旁边冒出来、写着它赢了多少的牌子（同时余额
+        涨这么多）。_PLAQUE_GAP_S 没认出它就是没了，再认出来的是下一块。一块新的牌子是等着它的那些里最早
+        的那只的（_plaque_for）；没有谁等着的不属于谁（比如别的大怪的牌子被认成了这一类）。等着的那只的
+        奖励最后被认出之后 _PLAQUE_WAIT_S 还没等到，就不等了：它赢了多少没读到。"""
+        if not self._plaques:
+            return
+        sure = [found for found in detections
+                if found.class_id in self._plaques and found.confidence >= self.config.effect_confidence]
+        best = max(sure, key=lambda found: found.confidence, default=None)
+        self._plaque = None if best is None else _box_of(best)
+        if best is not None:
+            if t - self._plaque_seen > _PLAQUE_GAP_S:  # 新的一块
+                self._plaque_first, self._plaque_owner = t, None
+            self._plaque_seen = t
+            if self._plaque_owner is None:
+                self._plaque_owner = self._plaque_for()
+        elif t - self._plaque_seen > _PLAQUE_GAP_S:
+            self._plaque_owner = None
+        self._plaque_due = [due for due in self._plaque_due if t - due.t_last <= _PLAQUE_WAIT_S]
+
+    def _plaque_for(self) -> int | None:
+        """现在这块牌子是谁的：等着的那些里最早的、奖励在它冒出来之前出来，最后被认出不早于它冒出来之前
+        _PLAQUE_WAIT_S 的那只（它的 uid；它不再等着）。None：没有这样的。"""
+        for index, due in enumerate(self._plaque_due):
+            if due.t_first <= self._plaque_first and self._plaque_first - due.t_last <= _PLAQUE_WAIT_S:
+                del self._plaque_due[index]
+                return due.uid
+        return None
 
     # -- 结果 -----------------------------------------------------------------------------
 

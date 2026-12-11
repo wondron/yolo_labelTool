@@ -1,9 +1,9 @@
 import { Fragment, useRef, type KeyboardEvent } from 'react'
 import { ChartLine, ChevronRight, List, Minus, TrendingDown, TrendingUp } from 'lucide-react'
 import {
-  EFFECT_FILTER_LABELS, KIND_LABELS, RESULTS, RESULT_LABELS, forecastComparison, forecastSpread, forecastText,
-  forecastTitle, payoutText, percent, signed, tapsRange, trendChange, type WhackClassStats, type WhackEffectFilter,
-  type WhackForecast, type WhackPayoutStats, type WhackStats,
+  EFFECT_FILTER_LABELS, KIND_LABELS, PLAIN_BOSSES, RESULTS, RESULT_LABELS, forecastComparison, forecastSpread,
+  forecastText, forecastTitle, payoutText, percent, signed, tapsRange, trendChange, type WhackClassStats,
+  type WhackEffectFilter, type WhackForecast, type WhackPayoutStats, type WhackStats,
 } from '../../entities/whack'
 import { count, decimal, sharePercent } from './format'
 import { Histogram, columnLabel, columnsOf } from './Histogram'
@@ -107,15 +107,19 @@ function MolesCell({ counts, label }: { counts: OutcomeCounts; label: string }) 
   )
 }
 
-/** 一类的倍数怎么来的：小怪是固定的；大怪是我们打掉的那些的平均，几只、中位数、范围、其中几只按默认倍数记。 */
+/**
+ * 一类的倍数怎么来的：小怪是固定的；大怪是我们打掉的那些的平均，几只、中位数、范围。有从牌子上读出来的就只算读出来的，
+ * 按默认倍数记的（以前没读白熊、龙龟头像旁的牌子）另外说一句；一只都没读出来的，说都是按默认倍数记的。
+ */
 function payoutBasis(entry: WhackClassStats, payout: WhackPayoutStats): string {
   if (entry.kind === 'small') return `小怪的倍数是固定的 · 我们打掉的 ${count(payout.samples)} 只`
-  const plain = payout.samples - payout.read
+  const assumed = payout.samples - payout.read
   return [
     `我们打掉的 ${count(payout.samples)} 只的平均`,
     `中位数 ${payoutText(payout.median)}`,
     `范围 ${payoutText(payout.min)}–${payoutText(payout.max)}`,
-    plain > 0 ? `其中 ${count(plain)} 只没有结算页，按默认倍数记` : null,
+    assumed > 0 ? `其中 ${count(assumed)} 只没读牌子，按默认倍数记` : null,
+    payout.leftOut > 0 ? `另有 ${count(payout.leftOut)} 只按默认倍数记的没算进来` : null,
   ].filter(Boolean).join(' · ')
 }
 
@@ -271,7 +275,9 @@ function ClassDetail({ entry, effect, totalTaps, layout, onShowEvents, onShowTre
               {payoutBasis(entry, entry.payout)}。
               {entry.kind === 'small'
                 ? `打掉一只赢倍率的 ${payoutText(entry.payout.mean)} 倍（游戏规则）。`
-                : '倍数 = 结算页上赢得的金币 ÷ 打倒它时的倍率。'}
+                : PLAIN_BOSSES.includes(entry.className)
+                  ? '倍数 = 奖励之后头像旁的牌子（「白熊龙龟结算」）上赢得的金币 ÷ 打倒它时的倍率。'
+                  : '倍数 = 结算页上赢得的金币 ÷ 打倒它时的倍率。'}
             </p>
           </>
         )}
@@ -341,7 +347,7 @@ export function ClassTable({ stats, effect, selected, onSelect, onShowEvents, on
                 {paid && (
                   <th scope="col" className="mg-number"
                     title={'我们打掉一只赢倍率的几倍。小怪是固定的；大怪取我们打掉的那些的平均：结算页上赢得的金币 ÷ 打倒它时的倍率，'
-                      + '白熊、龙龟没有结算页，按默认倍数记'}>
+                      + '白熊、龙龟读奖励之后头像旁的牌子（模型不认识「白熊龙龟结算」时按默认倍数记）'}>
                     倍数
                   </th>
                 )}

@@ -441,7 +441,7 @@ export type WhackConfigWire = {
   effect_lead_ms: number
   effect_margin: number
   reward_wait_ms: number
-  /** 白熊、龙龟的奖励后面没有结算页：我们打掉的这两种按这个倍数记；0：不记。 */
+  /** 白熊、龙龟的奖励后面没有结算页，赢了多少写在头像旁的「白熊龙龟结算」上；模型不认识这一类时，我们打掉的这两种按这个倍数记；0：不记。 */
   plain_payout: number
   /** Gone no earlier than this before its lifetime is up, and no kill effect: timed out. */
   life_tolerance_ms: number
@@ -1001,12 +1001,17 @@ export type WhackForecastWire = {
   p_value: number | null
 }
 
-/** 一类的倍数：大怪是赢得的金币 ÷ 打倒它时的倍率，白熊、龙龟没有结算页，按默认倍数记；小怪是固定的。 */
+/**
+ * 一类的倍数：大怪是牌子上赢得的金币 ÷ 打倒它时的倍率（白熊、龙龟读头像旁的「白熊龙龟结算」，模型不认识它时按默认倍数记）；
+ * 小怪是固定的。有读出来的就只算读出来的。
+ */
 export type WhackPayoutStatsWire = {
-  /** 有倍数的只数。 */
+  /** 算进平均、中位数和范围的只数。 */
   samples: number
-  /** 其中从结算页读出来的只数；其余是按默认倍数记的（小怪全是）。 */
+  /** 其中从牌子上读出来的只数；一只都没有时，算进来的全是按默认倍数记的（小怪全是）。 */
   read: number
+  /** 按默认倍数记、因为这一类有读出来的而没算进来的只数（旧后端没有）。 */
+  left_out?: number
   mean: number
   median: number
   min: number

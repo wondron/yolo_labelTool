@@ -340,14 +340,18 @@ def forecast(samples: Sequence[int]) -> dict[str, Any] | None:
 # -- 随时间 --------------------------------------------------------------------------------
 
 
-def payout_stats(values: Sequence[float], read: int) -> dict[str, Any] | None:
-    """一类大怪的倍数：有倍数的只数、其中从结算页读出来的只数（其余是按默认倍数记的）、平均、中位数和
-    范围。一只都没有时为 None。"""
+def payout_stats(read: Sequence[float], assumed: Sequence[float]) -> dict[str, Any] | None:
+    """一类的倍数：算进来的只数、其中从牌子上读出来的只数、按默认倍数记而没算进来的只数，以及平均、中位数和
+    范围。read 是从牌子上读出来的（结算页上的，白熊、龙龟头像旁的「白熊龙龟结算」），assumed 是按默认或固定
+    倍数记的（模型还不认识「白熊龙龟结算」时的白熊、龙龟；小怪全是）。有读出来的就只算读出来的：默认的只是
+    个估计，混进去就看不出实际的倍数了。一只都没有时为 None。"""
+    values = read or assumed
     if not values:
         return None
     return {
-        "samples": len(values), "read": read, "mean": round(statistics.fmean(values), 2),
-        "median": round(statistics.median(values), 2), "min": round(min(values), 2), "max": round(max(values), 2),
+        "samples": len(values), "read": len(read), "left_out": len(assumed) if read else 0,
+        "mean": round(statistics.fmean(values), 2), "median": round(statistics.median(values), 2),
+        "min": round(min(values), 2), "max": round(max(values), 2),
     }
 
 
@@ -836,7 +840,7 @@ class WhackStore:
                 "class_name": key, "samples": [], "ups": [], "killed": 0, "escaped": 0, "uncertain": 0,
                 "kill_self": 0, "kill_other": 0, "taps": 0, "bosses": 0,
                 "tap_split": {"killed": 0, "stolen": 0, "escaped": 0, "uncertain": 0},
-                "payouts": [], "payouts_read": 0,
+                "payouts_read": [], "payouts_assumed": [],
             })
 
         for row in outcomes:
@@ -855,12 +859,12 @@ class WhackStore:
             item["ups"].append(row["up"])
         for row in paid:  # 我们打掉的大怪的倍数：不看 effect_role 的筛选，也不管下数算不算样本
             item = entry(row["class_name"])
-            item["payouts"].append(row["payout"])
-            item["payouts_read"] += row["reward"] is not None
+            # 赢了多少（reward）为空的是按默认倍数记的
+            item["payouts_read" if row["reward"] is not None else "payouts_assumed"].append(row["payout"])
         for row in fixed:
             odds = SMALL_PAYOUTS.get(row["class_name"] or "")
             if odds is not None:
-                entry(row["class_name"])["payouts"].extend([float(odds)] * row["n"])
+                entry(row["class_name"])["payouts_assumed"].extend([float(odds)] * row["n"])
         total = sum(len(item["samples"]) for item in classes.values())
         out = []
         for item in classes.values():
@@ -889,7 +893,7 @@ class WhackStore:
                 "kill_seconds": round(statistics.median(item["ups"]), 2) if item["ups"] else None,
                 "killed": item["killed"], "kill_self": item["kill_self"], "kill_other": item["kill_other"],
                 "escaped": item["escaped"], "uncertain": item["uncertain"],
-                "payout": payout_stats(item["payouts"], item["payouts_read"]),
+                "payout": payout_stats(item["payouts_read"], item["payouts_assumed"]),
             })
         out.sort(key=lambda item: (-item["samples"], item["class_name"]))
         # 点击持续了多久：每个场次按它持续的时长，减去从中移出的时间段

@@ -157,10 +157,15 @@ export function payoutText(payout: number): string {
   return payout.toLocaleString('zh-CN', { maximumFractionDigits: 1 })
 }
 
+/** 白熊、龙龟：奖励后面没有结算页，赢了多少写在之后头像旁的小牌子（「白熊龙龟结算」）上。和后端的 NO_SETTLEMENT 一致。 */
+export const PLAIN_BOSSES: readonly string[] = ['白熊', '龙龟']
+
 /** 最近判定和每一只里的一只：它的倍数写什么、从哪来，看这几项。 */
 export interface WhackPaid {
   /** 洞（小怪）从 0 起；大怪的位置是负数。 */
   slot: number
+  /** 类别名：白熊、龙龟赢了多少写在头像旁的牌子上，不在结算页上。 */
+  className?: string | null
   result: WhackResult
   reward: number | null
   rewardStake: number | null
@@ -175,7 +180,7 @@ export function payoutCell(entry: WhackPaid): string {
 
 /**
  * 一只的倍数从哪来，给鼠标停留的提示和单只的详情用：小怪「小怪的倍数是固定的」；大怪「结算页上赢 12,000 ÷ 倍率 100」，
- * 白熊、龙龟按默认倍数记。我们打掉的、倍数却没有的，说缺了什么；别的为 ''。
+ * 白熊、龙龟「头像旁的牌子上赢 …」，没读那块牌子的按默认倍数记。我们打掉的、倍数却没有的，说缺了什么；别的为 ''。
  */
 export function payoutSource(entry: WhackPaid): string {
   const { reward, rewardStake, payout } = entry
@@ -183,13 +188,15 @@ export function payoutSource(entry: WhackPaid): string {
     if (payout !== null) return '小怪的倍数是固定的'
     return entry.result === 'killed' ? '这一类没有固定的倍数' : ''
   }
+  const where = entry.className && PLAIN_BOSSES.includes(entry.className) ? '头像旁的牌子上' : '结算页上'
   if (reward !== null) {
-    const won = `结算页上赢 ${reward.toLocaleString('zh-CN')}`
+    const won = `${where}赢 ${reward.toLocaleString('zh-CN')}`
     if (payout !== null && rewardStake !== null) return `${won} ÷ 倍率 ${rewardStake.toLocaleString('zh-CN')}`
     return `${won}，倍率不知道，或者算出来的倍数不像话`
   }
-  if (payout !== null) return '它的奖励后面没有结算页，按「参数 → 判定」里的默认倍数记'
-  return entry.result === 'killed' ? '结算页上赢了多少还没读到，或者没读出来' : ''
+  // 只有白熊、龙龟会这样：没读它头像旁的牌子（模型不认识「白熊龙龟结算」），按默认倍数记
+  if (payout !== null) return '没读头像旁写着赢了多少的牌子（模型不认识「白熊龙龟结算」），按「参数 → 判定」里的默认倍数记'
+  return entry.result === 'killed' ? `${where}赢了多少还没读到，或者没读出来` : ''
 }
 
 /** 随机奖励（钥匙）的类别名：钥匙飞过，接着是宝库开奖，最后是写着开出多少的「奖励结算」。 */
@@ -320,11 +327,11 @@ export interface WhackRecent {
   clicks: number
   effectClass: string | null
   at: string
-  /** 我们打掉的大怪：结算页上读到的赢得的金币；还没读到、或没有结算页时为 null。 */
+  /** 我们打掉的大怪：牌子上读到的赢得的金币（结算页上的，白熊、龙龟头像旁的）；还没读到、或读不到时为 null。 */
   reward: number | null
   /** 打倒它时的倍率。 */
   rewardStake: number | null
-  /** 倍数：reward ÷ rewardStake；白熊、龙龟按默认倍数；我们打掉的小怪是它固定的倍数。 */
+  /** 倍数：reward ÷ rewardStake；白熊、龙龟的牌子读不到时按默认倍数；我们打掉的小怪是它固定的倍数。 */
   payout: number | null
 }
 
@@ -783,7 +790,7 @@ export interface WhackConfig {
   effectLeadMs: number
   effectMargin: number
   rewardWaitMs: number
-  /** 白熊、龙龟的奖励后面没有结算页：我们打掉的这两种按这个倍数记；0：不记。 */
+  /** 白熊、龙龟的奖励后面没有结算页，赢了多少写在头像旁的「白熊龙龟结算」上；模型不认识这一类时，我们打掉的这两种按这个倍数记；0：不记。 */
   plainPayout: number
   /** Gone no earlier than this before its lifetime is up, and no kill effect: timed out. */
   lifeToleranceMs: number
@@ -1138,12 +1145,17 @@ export interface WhackClassStats {
   payout: WhackPayoutStats | null
 }
 
-/** 一类的倍数：大怪是结算页上赢得的金币 ÷ 打倒它时的倍率，白熊、龙龟没有结算页，按默认倍数记；小怪是固定的。 */
+/**
+ * 一类的倍数：大怪是牌子上赢得的金币 ÷ 打倒它时的倍率（白熊、龙龟读头像旁的「白熊龙龟结算」，模型不认识它时按默认倍数记）；
+ * 小怪是固定的。有读出来的就只算读出来的。
+ */
 export interface WhackPayoutStats {
-  /** 有倍数的只数。 */
+  /** 算进平均、中位数和范围的只数。 */
   samples: number
-  /** 其中从结算页读出来的只数；其余是按默认倍数记的（小怪全是）。 */
+  /** 其中从牌子上读出来的只数；一只都没有时，算进来的全是按默认倍数记的（小怪全是）。 */
   read: number
+  /** 按默认倍数记、因为这一类有读出来的而没算进来的只数（旧后端不给：0）。 */
+  leftOut: number
   mean: number
   median: number
   min: number
@@ -1227,7 +1239,7 @@ function toPayoutStats(value: unknown): WhackPayoutStats | null {
   if (!body || !samples || read === null || mean === null || median === null || min === null || max === null) {
     return null
   }
-  return { samples, read, mean, median, min, max }
+  return { samples, read, leftOut: asCount(body.left_out) ?? 0, mean, median, min, max }
 }
 
 function toClassStats(value: unknown): WhackClassStats | null {
@@ -1493,11 +1505,11 @@ export interface WhackEvent {
   effectMs: number | null
   decidedMs: number | null
   keyframes: WhackKeyframes
-  /** 我们打掉的大怪：结算页上读到的赢得的金币；没读到、或没有结算页时为 null。 */
+  /** 我们打掉的大怪：牌子上读到的赢得的金币（结算页上的，白熊、龙龟头像旁的）；没读到、或读不到时为 null。 */
   reward: number | null
   /** 打倒它时的倍率。 */
   rewardStake: number | null
-  /** 倍数：reward ÷ rewardStake；白熊、龙龟按默认倍数；我们打掉的小怪是它固定的倍数。 */
+  /** 倍数：reward ÷ rewardStake；白熊、龙龟的牌子读不到时按默认倍数；我们打掉的小怪是它固定的倍数。 */
   payout: number | null
 }
 

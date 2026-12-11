@@ -43,6 +43,9 @@ KEY = 30  # 随机出现的奖励道具
 # 认识「奖励结算」的模型还有这几个类别（NAMES 是不认识它的那种模型）。龙龟和白熊的奖励后面没有结算
 TURTLE, TURTLE_HIT, TURTLE_REWARD, SETTLEMENT = 9, 21, 22, 31
 SETTLED_NAMES = {**NAMES, TURTLE: "龙龟", TURTLE_HIT: "龙龟打掉", TURTLE_REWARD: "龙龟奖励", SETTLEMENT: "奖励结算"}
+# 还认识「白熊龙龟结算」的模型：白熊、龙龟的奖励过后，左下角头像旁边写着它赢了多少的小牌子
+PLAQUE = 32
+PLAQUE_NAMES = {**SETTLED_NAMES, PLAQUE: "白熊龙龟结算"}
 BOSS_EFFECTS = {LION: (LION_HIT, LION_REWARD), BEAR: (BEAR_HIT, BEAR_REWARD)}
 COVERS = (LION_REWARD, BEAR_REWARD, KEY, SETTLEMENT)  # 在屏幕上：它是暗的，不接受点击
 FRAME = (1280, 592)
@@ -55,6 +58,7 @@ BOSS_BOXES = {
 }
 REWARD_BOX = (0.25, 0.30, 0.75, 0.95)  # 大，在中间，无论大怪站在哪里
 SETTLE_BOX = (0.27, 0.20, 0.73, 0.72)  # 「奖励结算」的牌子：标题在上，写着赢了多少的底板在下
+PLAQUE_BOX = (0.13, 0.68, 0.29, 0.84)  # 「白熊龙龟结算」：左下角头像旁边（12-11 标注的录制里差不多在这）
 LIFETIME = 4.0  # 没人打掉时动物在场上停留多久
 
 
@@ -131,6 +135,7 @@ def draw_number(image: np.ndarray, rect: Rect, text: str, *, tall: float = 0.56,
 
 _AMOUNT_GLYPHS: dict[str, tuple[float, np.ndarray]] | None = None
 GOLD = (60, 200, 255)  # 蓝、绿、红：结算牌子上数字的颜色
+WHITE, CREAM = (255, 255, 255), (190, 235, 250)  # 游戏自己的数字（余额）的颜色
 PLATES = {"red": (30, 20, 150), "blue": (200, 110, 40), "green": (40, 120, 30), "black": (14, 14, 14)}
 
 
@@ -141,11 +146,12 @@ def amount_rect(box: Rect) -> Rect:
 
 
 def draw_amount(image: np.ndarray, box: Rect, amount: int | str, *, plate: str = "red", tall: float = 0.2,
-                shift: float = 0.0, skip: Sequence[int] = (), title: bool = False) -> None:
+                shift: float = 0.0, skip: Sequence[int] = (), title: bool = False,
+                color: tuple[int, int, int] = GOLD) -> None:
     """像游戏那样在 box（「奖励结算」的框）里画出结算牌子：下半部分是一块底板，中间是金色的 amount
     （带千位的逗号），数位高为框高的 `tall`。amount 也可以是写好的文字（数字和逗号）。shift：数字向右
     偏离正中多少（框宽的比例）；skip：被挡住的数位（从 0 开始数），不画；title：底板上方再画一行
-    标题那样的金色方块。"""
+    标题那样的金色方块；color：数字的颜色（蓝、绿、红）。"""
     global _AMOUNT_GLYPHS
     if _AMOUNT_GLYPHS is None:
         _AMOUNT_GLYPHS = {}
@@ -179,11 +185,11 @@ def draw_amount(image: np.ndarray, box: Rect, amount: int | str, *, plate: str =
     digit = 0
     for piece in pieces:
         if piece is None:
-            image[top + size - comma[1] + 2:top + size + 2, x:x + comma[0]] = GOLD
+            image[top + size - comma[1] + 2:top + size + 2, x:x + comma[0]] = color
             x += comma[0] + gap
             continue
         if digit not in skip:
-            image[top:top + size, x:x + piece.shape[1]][piece] = GOLD
+            image[top:top + size, x:x + piece.shape[1]][piece] = color
         digit += 1
         x += piece.shape[1] + gap
 
@@ -310,10 +316,13 @@ class _Effect:
     start: float
     end: float
     amount: int | None = None  # 结算牌子：最后停在多少（前面一段从 0 滚上来）
+    rolls: bool = True  # False：数不滚，一出来就是 amount（「白熊龙龟结算」）
 
     def written(self, now: float) -> int:
         """结算牌子现在写着的数：前四成的时间从 0 滚到 amount，之后停住。"""
         assert self.amount is not None
+        if not self.rolls:
+            return self.amount
         share = (now - self.start) / (0.4 * (self.end - self.start))
         return self.amount if share >= 1 else int(self.amount * max(share, 0.0))
 
@@ -340,6 +349,11 @@ class FakeGame(Controller):
     settlements: dict[int, int] = field(default_factory=dict)
     settle_delay: float = 0.1
     settle_length: float = 1.5
+    # 奖励后面没有结算页的大怪（白熊、龙龟）：类别 → 左下角「白熊龙龟结算」上写着的金币。奖励消失后隔
+    # plaque_delay 出来，显示 plaque_length；它不挡画面，数也不滚
+    plaques: dict[int, int] = field(default_factory=dict)
+    plaque_delay: float = 0.7
+    plaque_length: float = 1.0
     # 随机奖励：(游戏开始后的秒数, 宝库开出多少)。那时钥匙在画面中间出现 key_length 秒（飞过和宝库开奖），
     # 隔 settle_delay 是写着开出多少的「奖励结算」
     keys: list[tuple[float, int]] = field(default_factory=list)
@@ -481,6 +495,11 @@ class FakeGame(Controller):
                             if amount is not None:
                                 at += self.reward_length + self.settle_delay
                                 self._effects.append(_Effect(SETTLEMENT, SETTLE_BOX, at, at + self.settle_length, amount))
+                            amount = self.plaques.get(animal.spawn.class_id)
+                            if amount is not None:
+                                at += self.reward_length + self.plaque_delay
+                                self._effects.append(_Effect(PLAQUE, PLAQUE_BOX, at, at + self.plaque_length, amount,
+                                                             rolls=False))
                     break
         if press_s > 0:
             (abort or self._stop).wait(press_s)

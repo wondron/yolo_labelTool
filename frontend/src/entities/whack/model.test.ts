@@ -463,16 +463,23 @@ describe('whack records', () => {
       classes: [
         { ...entry, payout: { samples: 3, read: 3, mean: 111.13, median: 123.4, min: 60, max: 150 } },
         { ...entry, class_name: '白熊', payout: { samples: 2, read: 0, mean: 85, median: 85, min: 85, max: 85 } },
+        {
+          ...entry, class_name: '龙龟',
+          payout: { samples: 4, read: 4, left_out: 7, mean: 100, median: 95, min: 70, max: 140 },
+        },
         { ...entry, class_name: '腾蛇', payout: null },
         { ...entry, class_name: '火焰鸟', payout: { samples: 0, read: 0, mean: 0, median: 0, min: 0, max: 0 } },
         { ...entry, class_name: '牛魔王', payout: { samples: 1, read: 1, mean: 'many' } },
       ],
       summary: { sessions: 1, seconds: 600, first_tap_ms: 250 },
     })!
-    expect(stats.classes[0].payout).toEqual({ samples: 3, read: 3, mean: 111.13, median: 123.4, min: 60, max: 150 })
+    // 旧后端不说有几只按默认倍数记的没算进来：0
+    expect(stats.classes[0].payout)
+      .toEqual({ samples: 3, read: 3, leftOut: 0, mean: 111.13, median: 123.4, min: 60, max: 150 })
     expect(stats.classes[1].payout?.read).toBe(0)
+    expect([stats.classes[2].payout?.read, stats.classes[2].payout?.leftOut]).toEqual([4, 7])
     // 没有、一只都没有、或者不是那么回事：都当作没有
-    expect(stats.classes.slice(2).map(item => item.payout)).toEqual([null, null, null])
+    expect(stats.classes.slice(3).map(item => item.payout)).toEqual([null, null, null])
   })
 
   it('shows a payout as a bare number and says where it came from', () => {
@@ -485,10 +492,15 @@ describe('whack records', () => {
     // 结算页读出了金币，倍率不知道（或算出来的倍数不像话）：没有数字，提示里说赢了多少
     const odd = { ...boss, rewardStake: 100000, payout: null }
     expect([payoutCell(odd), payoutSource(odd)]).toEqual(['—', '结算页上赢 5,760，倍率不知道，或者算出来的倍数不像话'])
-    // 白熊、龙龟：没有结算页，按默认倍数
-    const bear = { ...boss, reward: null, payout: 85 }
-    expect([payoutCell(bear), payoutSource(bear)])
-      .toEqual(['85', '它的奖励后面没有结算页，按「参数 → 判定」里的默认倍数记'])
+    // 白熊、龙龟：没有结算页，赢了多少写在头像旁的牌子上；没读那块牌子（模型不认识它）的按默认倍数
+    const bear = { ...boss, className: '白熊', reward: 8500, rewardStake: 100, payout: 85 }
+    expect([payoutCell(bear), payoutSource(bear)]).toEqual(['85', '头像旁的牌子上赢 8,500 ÷ 倍率 100'])
+    expect(payoutSource({ ...bear, className: '龙龟', reward: null, payout: null }))
+      .toBe('头像旁的牌子上赢了多少还没读到，或者没读出来')
+    const assumed = { ...bear, reward: null }
+    expect([payoutCell(assumed), payoutSource(assumed)])
+      .toEqual(['85', '没读头像旁写着赢了多少的牌子（模型不认识「白熊龙龟结算」），按「参数 → 判定」里的默认倍数记'])
+    expect(payoutSource({ ...boss, className: '狮子' })).toBe('结算页上赢 5,760 ÷ 倍率 100')
     // 打掉了，结算页还没读到（或者没读出来）
     const waiting = { ...boss, reward: null, payout: null }
     expect([payoutCell(waiting), payoutSource(waiting)]).toEqual(['—', '结算页上赢了多少还没读到，或者没读出来'])

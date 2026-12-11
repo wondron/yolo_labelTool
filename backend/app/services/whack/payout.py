@@ -2,8 +2,11 @@
 
 打倒狮子、牛魔王、火焰鸟或腾蛇之后，奖励页的最后是「奖励结算」：一块牌子上写着赢得的金币。数字
 从 0 滚到最终值再停住；狮子的小游戏期间牌子上是累计到目前的数。赢得的金币 ÷ 打倒它时的倍率，就是
-这只大怪的倍数（赔率）。白熊和龙龟的奖励后面没有结算页，读不到，按配置里的默认倍数记
-（plain_payout）。
+这只大怪的倍数（赔率）。白熊和龙龟的奖励后面没有结算页：奖励过去之后，左下角头像旁边冒出一块小牌子
+（「白熊龙龟结算」），写着赢了多少，数字不滚。读法一样，只是只认金色的字（gold）：牌子就在余额上面，
+框稍大一点、偏下一点就会框进余额的白字，白字也能排成一个像样的数。模型不认识这一类时读不到，按配置里
+的默认倍数记（plain_payout）。在 12-11 标注的 78 帧这种牌子上，76 帧读对，剩下 2 帧是刚冒出来时太小，
+读不出。
 
 读法不用模型，和 hud.py 读倍率是同一个思路。在模型给出的「奖励结算」框里，按「红和绿里较小的那个」
 分割：金色、淡黄的数字两者都高，红、蓝、绿、黑的底板都低。取连通块，找出大小一致、排成一行的那些，
@@ -59,6 +62,12 @@ _CENTRED = 0.12  # 占框宽度的比例：数字的中心离框的中心不超�
 _ASPECT_WEIGHT = 0.5  # 一个块是它相关性最好的那个数字，减去宽高比相差每单位的这么多（见 hud.py）
 _SURE = 0.6  # 一个数里最没把握的数位至少这么确定，否则就是没读到
 
+# 只用于头像旁的牌子（「白熊龙龟结算」）：一行数位的像素里，(红绿里较小的 − 蓝) ÷ 红绿里较小的，中位数至少
+# 这么多才算金色的字。牌子就在余额旁边，框稍大一点、偏下一点就会框进余额的白字，白字也能排成一个像样的数。
+# 实测（12-11 的录制）：牌子上的数最低 0.59（正在淡出的那帧），通常约 0.8；「奖励结算」的 222 帧最低 0.47；
+# 余额的白字最高 0.27
+_GOLD = 0.4
+
 _HOLD_S = 0.3  # 同一个数连续读到这么久才算停住：滚动中的数每帧都在变
 _HOLD_READS = 3  # ……并且至少读到这么多次
 # 倍数在这个范围之外的不算：规则里大怪的倍数是几十到一千多，范围外的多半是读错了，或倍率不对
@@ -68,6 +77,20 @@ PAYOUT_RANGE = (5.0, 5000.0)
 def _lit(crop: np.ndarray) -> np.ndarray:
     """红和绿里较小的那个：金色、淡黄和白色都高；红、蓝、绿、黑的底板都低。"""
     return np.minimum(crop[:, :, 1], crop[:, :, 2])
+
+
+def golden(crop: np.ndarray, mask: np.ndarray, row: Sequence[tuple[int, int, int, int]]) -> float:
+    """一行数位有多「金」：它们在掩膜里的像素上，(红绿里较小的 − 蓝) ÷ 红绿里较小的，取中位数。金色的字
+    约 0.8，白字接近 0。"""
+    parts = []
+    for x, y, w, h in row:
+        lit = mask[y:y + h, x:x + w] > 0
+        parts.append(crop[y:y + h, x:x + w][lit])
+    pixels = np.concatenate(parts).astype(np.float32) if parts else np.empty((0, 3), np.float32)
+    if not len(pixels):
+        return 0.0
+    low = np.maximum(np.minimum(pixels[:, 1], pixels[:, 2]), 1.0)
+    return float(np.median((low - pixels[:, 0]) / low))
 
 
 def _rows(boxes: Sequence[tuple[int, int, int, int]]) -> list[list[tuple[int, int, int, int]]]:
@@ -186,8 +209,9 @@ class Amounts:
             text += read[0]
         return None if text[0] == "0" else int(text)
 
-    def read(self, image: np.ndarray, box: Box) -> int | None:
-        """帧里「奖励结算」的框中写着的金币数；读不到时为 None。"""
+    def read(self, image: np.ndarray, box: Box, *, gold: bool = False) -> int | None:
+        """帧里「奖励结算」的框中写着的金币数；读不到时为 None。gold：只认金色的字（读头像旁的牌子时，
+        挡掉框进来的余额）。"""
         cut = self.crop(image, box)
         if cut is None:
             return None
@@ -196,6 +220,8 @@ class Amounts:
         found: list[tuple[int, int, int]] = []  # (位数, 数位高度, 读数)
         for row in rows:
             if not self.spaced(row, crop.shape[1]):
+                continue
+            if gold and golden(crop, mask, row) < _GOLD:
                 continue
             number = self._number(mask, row)
             if number is not None:
