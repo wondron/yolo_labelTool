@@ -125,9 +125,11 @@ class WhackConfig:
     hole_interval_ms: int = 350
     press_ms: int = 40  # 手指按下 → 抬起
     # 安全：永远不死的东西不是动物。小怪最多得到这么多次点击，大怪
-    # 有自己的数量（它需要多得多：每秒四次点击时，200 就是它在场上的全部时间）
+    # 有自己的数量。大怪每一下的命中率和已经点了几下无关、每一下都赚（2026-12-10 用 13 场
+    # 记录核对），所以这个上限不该卡住真的大怪：它在场约 52 秒，同一洞每秒四下也只有约 210 下；
+    # 300 碰不到它，只拦住被认成大怪、一直不倒的别的东西
     max_clicks_per_mole: int = 80
-    max_clicks_per_boss: int = 200
+    max_clicks_per_boss: int = 300
     # 去抖：地鼠在这么多连续帧中被看到且跨越这么长时间才算出现；消失同理
     appear_frames: int = 2
     appear_ms: int = 120
@@ -183,7 +185,10 @@ class WhackConfig:
     stake_auto: bool = False
     stake_low: int = STAKES[0]
     stake_boss: int = STAKES[1]
-    stake_bankroll: int = 500
+    # 1300 约是半个凯利（2026-12-10 用 13 场、10.6 万下的余额读数估）：大怪每花 1 块约回 1.25，
+    # 凯利是每下押余额的 0.15%，取一半；返还只有估计区间的下限 1.08 时余额也还在涨，
+    # 押满凯利就会缩。130 万起押 1,000，1300 万起押 1 万（stake_boss 允许的话）
+    stake_bankroll: int = 1300
     stake_method: StakeMethod = "arrows"
     class_roles: dict[str, ClassRole] = field(default_factory=lambda: dict(DEFAULT_ROLES))
     class_life_ms: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_LIFETIMES_MS))

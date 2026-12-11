@@ -376,6 +376,15 @@ class RuleCase(unittest.TestCase):
         self.assertEqual(affordable(1000, 100, 450_000, 500, have=100), 100)
         self.assertEqual(affordable(1000, 100, 399_999, 500, have=1000), 100)
 
+    def test_the_default_share(self) -> None:
+        """默认的倍数（约半个凯利）：130 万起押 1,000，1300 万起押 1 万；在用的一档掉到八成才退。"""
+        share = WhackConfig().stake_bankroll
+        self.assertEqual([affordable(200_000, 100, balance, share)
+                          for balance in (1_299_999, 1_300_000, 12_999_999, 13_000_000)], [100, 1000, 1000, 10_000])
+        self.assertEqual(affordable(10_000, 100, 13_000_000, share), 10_000)  # 1300 万押 1 万，只占余额的 0.077%
+        self.assertEqual(affordable(1000, 100, 1_040_000, share, have=1000), 1000)
+        self.assertEqual(affordable(1000, 100, 1_039_999, share, have=1000), 100)
+
     def ready(self, reading: Reading, seconds: float = 2.5) -> tuple[HudState, float]:
         state = HudState()
         return state, feed(state, 0.0, seconds, reading)
@@ -412,7 +421,7 @@ class ConfigCase(unittest.TestCase):
     def test_defaults(self) -> None:
         config = WhackConfig()
         self.assertEqual((config.stake_auto, config.stake_low, config.stake_boss, config.stake_bankroll, config.stake_method),
-                         (False, 100, 1000, 500, "arrows"))
+                         (False, 100, 1000, 1300, "arrows"))
         self.assertIsNone(config_problem(config))
         self.assertEqual(STAKE_METHODS, ("arrows", "panel"))
 
