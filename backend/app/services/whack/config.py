@@ -185,10 +185,10 @@ class WhackConfig:
     stake_auto: bool = False
     stake_low: int = STAKES[0]
     stake_boss: int = STAKES[1]
-    # 1300 约是半个凯利（2026-12-10 用 13 场、10.6 万下的余额读数估）：大怪每花 1 块约回 1.25，
-    # 凯利是每下押余额的 0.15%，取一半；返还只有估计区间的下限 1.08 时余额也还在涨，
-    # 押满凯利就会缩。130 万起押 1,000，1300 万起押 1 万（stake_boss 允许的话）
-    stake_bankroll: int = 1300
+    # 1700 约是半个凯利（2026-12-11 用 14 场、12 万下的余额读数估，其中 1 万下是 1 万档的）：
+    # 大怪每花 1 块约回 1.19，凯利是每下押余额的 0.12%，取一半；返还只有估计区间的下限 1.05 时
+    # 余额不赚不亏，押满凯利（约 850）就会缩。170 万起押 1,000，1700 万起押 1 万（stake_boss 允许的话）
+    stake_bankroll: int = 1700
     stake_method: StakeMethod = "arrows"
     class_roles: dict[str, ClassRole] = field(default_factory=lambda: dict(DEFAULT_ROLES))
     class_life_ms: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_LIFETIMES_MS))

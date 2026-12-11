@@ -44,7 +44,7 @@ class StakeCase(WhackCase):
 
     def auto(self, **changes) -> None:
         """开启 自动倍率，存活时长与测试长时间保持在场上的动物相匹配。余额规则定在 500 倍：
-        假游戏的余额 843,000 够押 1,000（要 50 万）；默认的 1300 倍要 130 万才押 1,000。
+        假游戏的余额 843,000 够押 1,000（要 50 万）；默认的 1700 倍要 170 万才押 1,000。
         这里测的是什么时候切、切到哪一档，余额规则有自己的测试。"""
         lifetimes = {**FAST_CONFIG["class_life_ms"],
                      **{NAMES[class_id]: int(LONG * 1000) for class_id in (MOUSE, BEAR, LION)}}
@@ -405,7 +405,7 @@ class SettingsCase(WhackCase):
         body = self.client.get("/api/whack/config").json()
         self.assertEqual({key: body["config"][key] for key in ("stake_auto", "stake_low", "stake_boss",
                                                                "stake_bankroll", "stake_method")},
-                         {"stake_auto": False, "stake_low": 100, "stake_boss": 1000, "stake_bankroll": 1300,
+                         {"stake_auto": False, "stake_low": 100, "stake_boss": 1000, "stake_bankroll": 1700,
                           "stake_method": "arrows"})
         self.assertEqual(body["limits"]["stake_bankroll"], [10, 1_000_000])
         changed = self.client.put("/api/whack/config", json={"stake_auto": True, "stake_low": 1000, "stake_boss": 50_000,
