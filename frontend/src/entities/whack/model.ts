@@ -296,6 +296,26 @@ export interface WhackSession {
   /** 超时 */
   escaped: number
   uncertain: number
+  /** 点在大怪上的下数 */
+  bossTaps: number
+  /** 我们打掉的大怪（奖励是我们的，记成不确定的也算） */
+  bossKills: number
+  /** 其中读到了倍数的 */
+  bossPaid: number
+  /** 它们的倍数之和：减去 bossTaps 是大怪赚了多少个倍率（bossNet） */
+  bossPayout: number
+}
+
+/** 大怪赚了多少个倍率：读到的倍数之和减去点在大怪上的下数（「参数 → 点击 → 自动停止」比的就是它）。 */
+export function bossNet(session: WhackSession): number {
+  return session.bossPayout - session.bossTaps
+}
+
+/** 「+1,234」「−35」「0」：赚了（亏了）多少个倍率，取整，带正负号（真正的减号）。 */
+export function signedWhole(value: number): string {
+  const whole = Math.round(value)
+  if (whole === 0) return '0'
+  return `${whole < 0 ? '−' : '+'}${Math.abs(whole).toLocaleString('zh-CN')}`
 }
 
 export interface WhackSlot {
@@ -411,6 +431,8 @@ export interface WhackStatus {
   triggers: readonly WhackTriggerState[]
   /** 倍率: the game's stake and what 自动倍率 makes of it; null from a backend that does not read it. */
   stake: WhackStake | null
+  /** 现在设的自动停止：大怪的「倍数 − 击打数」达到这个数就停止点击；0（旧后端也是）：不自动停。 */
+  stopProfit: number
   storeError: string | null
 }
 
@@ -506,7 +528,15 @@ function toSession(value: unknown): WhackSession | null {
   ) {
     return null
   }
-  return { id, startedAt, endedAt: asText(body.ended_at), elapsedS, taps, killed, stolen, escaped, uncertain }
+  // 大怪的那几个数旧后端没有：当 0
+  const bossTaps = asCount(body.boss_taps) ?? 0
+  const bossKills = asCount(body.boss_kills) ?? 0
+  const bossPaid = asCount(body.boss_paid) ?? 0
+  const bossPayout = asFiniteNumber(body.boss_payout) ?? 0
+  return {
+    id, startedAt, endedAt: asText(body.ended_at), elapsedS, taps, killed, stolen, escaped, uncertain,
+    bossTaps, bossKills, bossPaid, bossPayout,
+  }
 }
 
 function toSlot(value: unknown): WhackSlot | null {
@@ -670,6 +700,7 @@ export function toWhackStatus(value: unknown): WhackStatus | null {
     error: asText(body.error),
     notice: asText(body.notice),
     holesMatch: typeof body.holes_match === 'boolean' ? body.holes_match : null,
+    stopProfit: asCount(body.stop_profit) ?? 0,
     storeError: asText(body.store_error),
   }
 }
@@ -779,6 +810,8 @@ export interface WhackConfig {
   maxClicksPerMole: number
   /** A boss takes many more taps than a small mole: a limit of its own. */
   maxClicksPerBoss: number
+  /** 自动停止：本次点击里大怪的「倍数 − 击打数」达到这个数就停止点击；0：不自动停。 */
+  stopProfit: number
   appearFrames: number
   appearMs: number
   vanishFrames: number
@@ -859,6 +892,7 @@ export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>
   pressMs: 'press_ms',
   maxClicksPerMole: 'max_clicks_per_mole',
   maxClicksPerBoss: 'max_clicks_per_boss',
+  stopProfit: 'stop_profit',
   appearFrames: 'appear_frames',
   appearMs: 'appear_ms',
   vanishFrames: 'vanish_frames',

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackConfigWire, WhackStakeWire, WhackStatusWire } from '../../shared/api'
 import {
-  bonusNote, bonusSource,
+  bonusNote, bonusSource, bossNet, signedWhole,
   clampTunable, evidenceNote, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, payoutCell,
   payoutSource, payoutText, reasonLabel, resultOf,
   slotLabel, statusTitle,
@@ -80,7 +80,7 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
 
 const CONFIG: WhackConfigWire = {
   confidence: 0.35, effect_confidence: 0.3, tap_interval_ms: 150, hole_interval_ms: 350, press_ms: 40,
-  max_clicks_per_mole: 80, max_clicks_per_boss: 200, appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
+  max_clicks_per_mole: 80, max_clicks_per_boss: 200, stop_profit: 0, appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
   switch_ms: 800, cooldown_ms: 300, effect_wait_ms: 1500, effect_lead_ms: 600, effect_margin: 0.25,
   reward_wait_ms: 3000, plain_payout: 85, life_tolerance_ms: 1000, dragon_stay_ms: 5000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
   scene_change_ms: 400, keyframes: 'all', preview_fps: 12, clip_seconds: 10, clip_fps: 10,
@@ -140,6 +140,25 @@ describe('whack status', () => {
     expect(toWhackStatus(old)?.triggers).toEqual([])
     expect(isWhackTapping(mapped)).toBe(true)
     expect(statusTitle(mapped)).toBe('正在点击')
+  })
+
+  it('counts what the bosses made', () => {
+    const mapped = toWhackStatus(status({
+      session: { ...SESSION, boss_taps: 120, boss_kills: 3, boss_paid: 2, boss_payout: 254.5 }, stop_profit: 100,
+    }))!
+    expect(mapped.session).toMatchObject({ bossTaps: 120, bossKills: 3, bossPaid: 2, bossPayout: 254.5 })
+    expect(bossNet(mapped.session!)).toBe(134.5)
+    expect(signedWhole(bossNet(mapped.session!))).toBe('+135')
+    expect(mapped.stopProfit).toBe(100)
+    // 旧后端不报这几个数、也没有自动停止：当 0
+    const older = toWhackStatus(status())!
+    expect(older.session).toMatchObject({ bossTaps: 0, bossKills: 0, bossPaid: 0, bossPayout: 0 })
+    expect(older.stopProfit).toBe(0)
+  })
+
+  it('writes a whole number of stakes with its sign', () => {
+    expect([1234.4, -35, 0, 0.4, -0.4, 0.5, -1_234_567.6].map(signedWhole))
+      .toEqual(['+1,234', '−35', '0', '0', '0', '+1', '−1,234,568'])
   })
 
   it('knows when nothing is going on', () => {

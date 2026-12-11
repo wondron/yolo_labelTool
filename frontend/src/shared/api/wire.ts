@@ -430,6 +430,11 @@ export type WhackConfigWire = {
   max_clicks_per_mole: number
   /** A boss takes many more taps than a small mole: a limit of its own. */
   max_clicks_per_boss: number
+  /**
+   * 自动停止：本次点击里，我们打掉的大怪读到的倍数之和减去点在大怪上的下数，达到这个数就停止点击（和按「停止」一样）；
+   * 0：不自动停。
+   */
+  stop_profit: number
   appear_frames: number
   appear_ms: number
   vanish_frames: number
@@ -617,6 +622,14 @@ export type WhackSessionWire = {
   /** 超时 */
   escaped: number
   uncertain: number
+  /** 点在大怪上的下数；旧后端没有 */
+  boss_taps?: number
+  /** 我们打掉的大怪（奖励是我们的，记成不确定的也算）；旧后端没有 */
+  boss_kills?: number
+  /** 其中读到了倍数的；旧后端没有 */
+  boss_paid?: number
+  /** 它们的倍数之和；减去 boss_taps 是大怪赚了多少个倍率。旧后端没有 */
+  boss_payout?: number
 }
 
 export type WhackSlotWire = {
@@ -964,6 +977,8 @@ export type WhackStatusWire = {
   /** 每个触发条件现在的情况，顺序和 GET /api/whack/flows 的 triggers 相同 */
   triggers?: WhackTriggerStateWire[]
   stake: WhackStakeWire
+  /** 现在设的自动停止（参数里的 stop_profit）；0：不自动停。旧后端没有 */
+  stop_profit?: number
   store_error: string | null
 }
 

@@ -42,7 +42,7 @@ export {
   EFFECT_FILTER_LABELS, KIND_LABELS,
   KEYFRAME_MODE_LABELS, REASON_LABELS, STOLEN_UNSEEN, resultOf, reasonLabel, evidenceNote, payoutText, payoutCell,
   payoutSource, regionHoles, slotLabel, KEY_CLASS, PLAIN_BOSSES, bonusNote, bonusSource,
-  percent, isWhackActive,
+  percent, bossNet, signedWhole, isWhackActive,
   isWhackTapping, lowconfOfSession, deviceLabel, statusTitle,
   isDeviceUsable, deviceEntryLabel, deviceStateLabel, clampTunable, holesForFrame, lifetimeText, parseLifetime,
   MAX_LIFETIME_MS,

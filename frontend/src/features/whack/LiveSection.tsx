@@ -137,7 +137,8 @@ export function LiveSection({ whack, stream, flows, onEditing, onActions, onStat
 
   return (
     <section className="mg-panel wk-live" aria-label="点击的结果和实时画面">
-      <SessionFigures session={whack?.session ?? null} last={whack?.lastSession ?? null} />
+      <SessionFigures session={whack?.session ?? null} last={whack?.lastSession ?? null}
+        stopProfit={whack?.stopProfit ?? 0} />
       <StakeBar whack={whack} onStatus={onStatus} onBanner={onBanner} />
 
       <div className="wk-panel-body">

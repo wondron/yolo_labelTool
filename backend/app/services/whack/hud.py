@@ -12,6 +12,11 @@ scripts/whack_hud_digits.py 从录制的帧中裁出）。没有显示数字的�
 在大怪的奖励下变暗，期间它的控件不可用）、不是数字的块，或
 游戏中不存在的数字。
 
+余额过 1 亿后游戏不再写全，写成「1.0345亿」：整数部分、一个小数点、四位小数、「亿」字（精确到 1 万）。
+「亿」字也是 digits.json 里的一张图（YI），由两块组成：左边的「亻」比数字高，右边是「乙」。末尾是
+「亿」字时，前面必须是一行写全了的数位、数位之间恰好一个小数点，否则什么都不读：少读一个小数点，
+余额就大一万倍。
+
 被部分遮住的数字不能被读成更小的数字：「1,000」被遮住一个零就会是「100」，
 被当作便宜的点击会花费十倍。一次击杀所给的金币飞入余额时，上面写着它们的
 数额，因此那里确实会发生这种情况。所以倍率和余额的读取
@@ -77,6 +82,17 @@ _CENTRED = 0.025  # 占框宽度的比例：数字的中心离框的中心这么
 _ASPECT_WEIGHT = 0.5
 _SURE = 0.62  # 一个数字中最不确定的数位至少这么确定，否则就是没有读到
 _SURE_BALANCE = 0.70  # 那里可能是任何数字，因此没有别的东西能发现读错的数位
+
+YI = "亿"  # digits.json 里「亿」字那张图的名字
+_DIGIT_CHARS = "0123456789"
+_YI = 10**8
+_YI_INTEGER = 4  # 过 1 亿的余额：整数部分最多这么多位 ……
+_YI_DECIMALS = 4  # …… 小数最多这么多位（游戏写四位）
+_DOT = 0.35  # 占数位高度的比例：小数点的宽和高都不超过这么多（逗号高约 0.45）
+_DOT_LOW = 0.5  # 占数位高度的比例：小数点的顶部至少比数位的顶部低这么多（实测约 0.8）
+_YI_GAP = 0.5  # 占数位高度的比例：最后一个数位的右边到「亿」字最多空这么多（实测约 0.1；缺一个数位约 0.8）
+
+_Blob = tuple[int, int, int, int]  # 框内的一块：left、top、width、height（像素）
 
 
 # -- 控件的位置 ----------------------------------------------------------------------
@@ -181,22 +197,147 @@ class Reading:
     panel: bool | None = None  # 倍率按钮那一行是打开的；None：未查看
 
 
+def _blobs(image: np.ndarray, rect: Rect) -> tuple[np.ndarray, list[_Blob]] | None:
+    """rect 内亮色笔画的二值图（Otsu）和其中的各块（去掉斑点），从左到右；框里没有和底色对比足够的
+    亮色笔画时为 None。"""
+    height, width = image.shape[:2]
+    x1, y1 = int(round(rect[0] * width)), int(round(rect[1] * height))
+    x2, y2 = int(round(rect[2] * width)), int(round(rect[3] * height))
+    crop = image[max(y1, 0):y2, max(x1, 0):x2]
+    if crop.shape[0] < 4 or crop.shape[1] < 4:
+        return None
+    if crop.ndim == 3:  # 蓝、绿、红中最亮的那个：金色数字和白色数字都适用
+        value = np.maximum(np.maximum(crop[:, :, 0], crop[:, :, 1]), crop[:, :, 2])
+    else:
+        value = np.ascontiguousarray(crop)
+    _, mask = cv2.threshold(value, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    lit = int(cv2.countNonZero(mask))
+    if lit == 0 or lit == mask.size:
+        return None
+    bright = cv2.mean(value, mask)[0]
+    if bright - (float(value.sum()) - bright * lit) / (mask.size - lit) < _MIN_CONTRAST:
+        return None
+    count, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    # 除背景外每个块的 left、top、width、height、area，从左到右
+    boxes = [(x, y, w, h) for x, y, w, h, area in sorted(stats[1:count].tolist()) if area >= _MIN_AREA]
+    return (mask, boxes) if boxes else None
+
+
+def _tall(boxes: list[_Blob], height: int) -> list[_Blob]:
+    """数字那么高、那么宽的块（逗号、小数点、斑点和框的边都不算）；最高的一块都不到框高 height 的
+    _MIN_TALL 时为空。"""
+    tall = max(h for _, _, _, h in boxes)
+    if tall < _MIN_TALL * height:
+        return []
+    return [(x, y, w, h) for x, y, w, h in boxes
+            if h >= _DIGIT_TALL * tall and _DIGIT_WIDE[0] * h <= w <= _DIGIT_WIDE[1] * h]
+
+
+def _size(digits: list[_Blob]) -> int:
+    """数位的高：中间那个。"""
+    return sorted(h for _, _, _, h in digits)[len(digits) // 2]
+
+
+def _in_line(digits: list[_Blob], width: int, right: int | None = None) -> bool:
+    """严格读取：这些数位一样高、在同一行、间距均匀，并且整个数（从第一个数位到 right，默认到最后一个
+    数位的右边）位于宽 width 的框的中央。"""
+    size = _size(digits)
+    heights = [h for _, _, _, h in digits]
+    tops = [y for _, y, _, _ in digits]
+    rights = [x + w for x, _, w, _ in digits]
+    end = rights[-1] if right is None else right
+    return not (max(heights) - min(heights) > _SAME_TALL * size or max(tops) - min(tops) > _SAME_ROW * size
+                or any(b - a > _MAX_STEP * size for a, b in zip(rights, rights[1:], strict=False))
+                or abs((digits[0][0] + end) / 2 - width / 2) > _CENTRED * width)
+
+
+def _union(boxes: list[_Blob]) -> _Blob:
+    left, top = min(x for x, _, _, _ in boxes), min(y for _, y, _, _ in boxes)
+    right, bottom = max(x + w for x, _, w, _ in boxes), max(y + h for _, y, _, h in boxes)
+    return left, top, right - left, bottom - top
+
+
+def _cut(mask: np.ndarray, box: _Blob) -> tuple[float, np.ndarray]:
+    """二值图上的一块：（width / height、GLYPH 尺寸图像，值在 0..1）。"""
+    x, y, w, h = box
+    picture = cv2.resize(mask[y:y + h, x:x + w], GLYPH, interpolation=cv2.INTER_AREA)
+    return w / h, picture.astype(np.float32) / 255.0
+
+
+def _yi_layout(boxes: list[_Blob], kept: list[_Blob], width: int, take: int) -> tuple[list[_Blob], int] | None:
+    """kept（数字那么高的块）的最后 take 块是「亿」字时，前面是不是一个写全了、位于框中央的过 1 亿的数
+    （「1.0345亿」）：是的话为它的数位和小数点后有几位，不是为 None。数位要一样高、在同一行、间距均匀；
+    数位那一行里、数位之间恰好一个别的块，就是小数点（小、在下面、两边都有数位）；「亿」字紧跟在最后
+    一个数位后面。boxes：框里所有的块。"""
+    digits = kept[:-take]
+    if len(digits) < 2:
+        return None
+    glyph = _union(kept[-take:])
+    if not _in_line(digits, width, right=glyph[0] + glyph[2]):
+        return None
+    size = _size(digits)
+    last = digits[-1][0] + digits[-1][2]
+    if not 0 <= glyph[0] - last <= _YI_GAP * size:  # 缺了最后一个数位，或者「亿」字和它叠在一起
+        return None
+    top, bottom = min(y for _, y, _, _ in digits), max(y + h for _, y, _, h in digits)
+    marks = [box for box in boxes if box not in kept
+             and top <= box[1] + box[3] / 2 <= bottom and digits[0][0] < box[0] + box[2] / 2 < glyph[0]]
+    if len(marks) != 1:
+        return None
+    x, y, w, h = marks[0]
+    if w > _DOT * size or h > _DOT * size or y < top + _DOT_LOW * size:
+        return None
+    before = sum(1 for left, _, wide, _ in digits if left + wide <= x)
+    after = sum(1 for left, _, _, _ in digits if left >= x + w)
+    if before + after != len(digits) or not (1 <= before <= _YI_INTEGER and 1 <= after <= _YI_DECIMALS):
+        return None
+    return digits, after
+
+
+def _bank(templates: Sequence[tuple[float, np.ndarray]]) -> tuple[np.ndarray, np.ndarray]:
+    """模板（width / height、GLYPH 尺寸图像）→（每个模板一行：零均值、长度为 1 的图像；它们的 width / height）。"""
+    rows = []
+    for _, picture in templates:
+        row = np.asarray(picture, np.float32).reshape(-1)
+        row = row - row.mean()
+        norm = float(np.linalg.norm(row))
+        rows.append(row / norm if norm > 0 else row)
+    return np.stack(rows), np.array([aspect for aspect, _ in templates], np.float32)
+
+
+def _best(bank: tuple[np.ndarray, np.ndarray], piece: tuple[float, np.ndarray]) -> tuple[int, float]:
+    """piece 最像 bank 里的哪个模板，以及有多像（相关性，减去宽高比之差的罚分）；一片空白的块：(0, -inf)。"""
+    matrix, aspects = bank
+    aspect, picture = piece
+    vector = picture.reshape(-1)
+    # 与每个模板的相关性。它们的行是零均值的，因此块自身的均值
+    # 在乘积中抵消，只有它的长度需要均值。用 einsum，不用 @：BLAS 为这么小的
+    # 乘积启动的线程，代价是乘积本身的二十倍
+    total = float(vector.sum())
+    spread = float(vector @ vector) - total * total / vector.size
+    if spread <= 1e-9:
+        return 0, -math.inf
+    scores = np.einsum("ij,j->i", matrix, vector) / math.sqrt(spread) - _ASPECT_WEIGHT * np.abs(aspects - aspect)
+    best = int(scores.argmax())
+    return best, float(scores[best])
+
+
 class Digits:
     """读取控件上的数字。整个进程一个：读取只是查表。"""
 
     def __init__(self, templates: Sequence[tuple[str, float, np.ndarray]]) -> None:
-        """templates：（数字、它被截取的那块的 width / height、它的 GLYPH 尺寸图像，值在 0..1）。"""
-        if not templates:
+        """templates：（写的是什么：一个数字，或者 YI；它被截取的那块的 width / height；它的 GLYPH 尺寸图像，
+        值在 0..1）。没有 YI 的模板时，过 1 亿的余额读不出来。"""
+        digits = [(char, aspect, picture) for char, aspect, picture in templates if char in _DIGIT_CHARS]
+        if not digits:
             raise ValueError("no digit templates")
-        rows = []
-        for _, _, picture in templates:
-            row = np.asarray(picture, np.float32).reshape(-1)
-            row = row - row.mean()
-            norm = float(np.linalg.norm(row))
-            rows.append(row / norm if norm > 0 else row)
-        self._matrix = np.stack(rows)  # 每个模板一行：零均值，长度为 1
-        self._aspects = np.array([aspect for _, aspect, _ in templates], np.float32)
-        self._values = np.array([int(digit) for digit, _, _ in templates], np.int64)
+        strange = sorted({char for char, _, _ in templates if char not in _DIGIT_CHARS and char != YI})
+        if strange:
+            raise ValueError(f"templates of what is no digit: {', '.join(strange)}")
+        self._digits = _bank([(aspect, picture) for _, aspect, picture in digits])
+        self._values = np.array([int(char) for char, _, _ in digits], np.int64)
+        yi = [(aspect, picture) for char, aspect, picture in templates if char == YI]
+        self._yi = _bank(yi) if yi else None
 
     @classmethod
     def load(cls, path: Path = DIGITS_FILE) -> Digits:
@@ -218,77 +359,77 @@ class Digits:
         """rect 内亮色数字的各个数位，从左到右：每个为（width / height、GLYPH 尺寸图像，
         值在 0..1）。框中没有数字时为空；strict：框中显示的不是位于框中央的一个
         完整数字时也为空。"""
-        height, width = image.shape[:2]
-        x1, y1 = int(round(rect[0] * width)), int(round(rect[1] * height))
-        x2, y2 = int(round(rect[2] * width)), int(round(rect[3] * height))
-        crop = image[max(y1, 0):y2, max(x1, 0):x2]
-        if crop.shape[0] < 4 or crop.shape[1] < 4:
+        found = _blobs(image, rect)
+        if found is None:
             return []
-        if crop.ndim == 3:  # 蓝、绿、红中最亮的那个：金色数字和白色数字都适用
-            value = np.maximum(np.maximum(crop[:, :, 0], crop[:, :, 1]), crop[:, :, 2])
-        else:
-            value = np.ascontiguousarray(crop)
-        _, mask = cv2.threshold(value, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        lit = int(cv2.countNonZero(mask))
-        if lit == 0 or lit == mask.size:
+        mask, boxes = found
+        kept = _tall(boxes, mask.shape[0])
+        if not kept or (strict and not _in_line(kept, mask.shape[1])):
             return []
-        bright = cv2.mean(value, mask)[0]
-        if bright - (float(value.sum()) - bright * lit) / (mask.size - lit) < _MIN_CONTRAST:
-            return []
-        count, _, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
-        # 除背景外每个块的 left、top、width、height、area，从左到右
-        boxes = sorted(box for box in stats[1:count].tolist() if box[4] >= _MIN_AREA)
-        if not boxes:
-            return []
-        tall = max(box[3] for box in boxes)
-        if tall < _MIN_TALL * crop.shape[0]:
-            return []
-        kept = [(x, y, w, h) for x, y, w, h, _ in boxes
-                if h >= _DIGIT_TALL * tall and _DIGIT_WIDE[0] * h <= w <= _DIGIT_WIDE[1] * h]
-        if not kept:
-            return []
-        if strict:
-            heights = sorted(h for _, _, _, h in kept)
-            size = heights[len(heights) // 2]
-            tops = [y for _, y, _, _ in kept]
-            rights = [x + w for x, _, w, _ in kept]
-            if (heights[-1] - heights[0] > _SAME_TALL * size or max(tops) - min(tops) > _SAME_ROW * size
-                    or any(b - a > _MAX_STEP * size for a, b in zip(rights, rights[1:], strict=False))
-                    or abs((kept[0][0] + rights[-1]) / 2 - crop.shape[1] / 2) > _CENTRED * crop.shape[1]):
-                return []
-        out: list[tuple[float, np.ndarray]] = []
-        for x, y, w, h in kept:
-            picture = cv2.resize(mask[y:y + h, x:x + w], GLYPH, interpolation=cv2.INTER_AREA)
-            out.append((w / h, picture.astype(np.float32) / 255.0))
-        return out
+        return [_cut(mask, box) for box in kept]
 
-    def number(self, image: np.ndarray, rect: Rect, *, sure: float = _SURE, strict: bool = False) -> int | None:
-        """rect 内写着的数字；那里读不到时为 None。"""
-        pieces = self.pieces(image, rect, strict=strict)
+    @staticmethod
+    def yi_pieces(image: np.ndarray, rect: Rect, digits: int) -> (
+            tuple[list[tuple[float, np.ndarray]], int, tuple[float, np.ndarray]] | None):
+        """rect 内过 1 亿的余额（「1.0345亿」），已知它有 digits 个数位时拆开：各个数位（同 pieces）、小数点后
+        有几位、「亿」字（width / height、GLYPH 尺寸图像）。框里不是这样一个写全了、位于框中央的数时为 None。
+        scripts/whack_hud_digits.py 用它截「亿」字的模板。"""
+        found = _blobs(image, rect)
+        if found is None:
+            return None
+        mask, boxes = found
+        kept = _tall(boxes, mask.shape[0])
+        take = len(kept) - digits
+        layout = _yi_layout(boxes, kept, mask.shape[1], take) if take in (1, 2) else None
+        if layout is None:
+            return None
+        numerals, decimals = layout
+        return [_cut(mask, box) for box in numerals], decimals, _cut(mask, _union(kept[-take:]))
+
+    def _number(self, pieces: list[tuple[float, np.ndarray]], sure: float) -> int | None:
+        """这些数位读成的数；有一个不够 sure 时为 None。"""
         if not pieces or len(pieces) > _MAX_DIGITS:
             return None
         number = 0
-        for aspect, picture in pieces:
-            vector = picture.reshape(-1)
-            # 与每个模板的相关性。它们的行是零均值的，因此块自身的均值
-            # 在乘积中抵消，只有它的长度需要均值。用 einsum，不用 @：BLAS 为这么小的
-            # 乘积启动的线程，代价是乘积本身的二十倍
-            total = float(vector.sum())
-            spread = float(vector @ vector) - total * total / vector.size
-            if spread <= 1e-9:
-                return None
-            scores = (np.einsum("ij,j->i", self._matrix, vector) / math.sqrt(spread)
-                      - _ASPECT_WEIGHT * np.abs(self._aspects - aspect))
-            best = int(scores.argmax())
-            if scores[best] < sure:
+        for piece in pieces:
+            best, score = _best(self._digits, piece)
+            if score < sure:
                 return None
             number = number * 10 + int(self._values[best])
         return number
+
+    def number(self, image: np.ndarray, rect: Rect, *, sure: float = _SURE, strict: bool = False) -> int | None:
+        """rect 内写着的数字；那里读不到时为 None。"""
+        return self._number(self.pieces(image, rect, strict=strict), sure)
 
     def stake_in(self, image: np.ndarray, rect: Rect, *, strict: bool = False) -> int | None:
         """rect 内写着的倍率；那里的内容不是倍率时为 None。"""
         number = self.number(image, rect, strict=strict)
         return number if number in STAKES else None
+
+    def balance_in(self, image: np.ndarray, rect: Rect) -> int | None:
+        """rect 内写着的余额，严格读取：「98,963,800」这样的整数，或者过 1 亿后的「1.0345亿」（精确到 1 万）。
+        读不到时为 None。末尾是「亿」字的，要么读成过 1 亿的数，要么什么都不读：不会把它当整数读。"""
+        found = _blobs(image, rect)
+        if found is None:
+            return None
+        mask, boxes = found
+        kept = _tall(boxes, mask.shape[0])
+        if not kept:
+            return None
+        if self._yi is not None:
+            for take in (2, 1):  # 「亻」和「乙」两块；连在一起时是一块
+                if len(kept) <= take or _best(self._yi, _cut(mask, _union(kept[-take:])))[1] < _SURE_BALANCE:
+                    continue
+                layout = _yi_layout(boxes, kept, mask.shape[1], take)
+                if layout is None:
+                    return None
+                digits, decimals = layout
+                mantissa = self._number([_cut(mask, box) for box in digits], _SURE_BALANCE)
+                return None if mantissa is None else mantissa * _YI // 10**decimals
+        if not _in_line(kept, mask.shape[1]):
+            return None
+        return self._number([_cut(mask, box) for box in kept], _SURE_BALANCE)
 
     def read(self, image: np.ndarray, hud: Hud, *, panel: bool = False) -> Reading:
         """这一帧显示的内容。面板的六个按钮只在被要求时才查看：除了
@@ -301,7 +442,7 @@ class Digits:
         # 都说明那里坐着人
         return Reading(
             stake=self.stake_in(image, hud.stake, strict=True),
-            balance=self.number(image, hud.balance, sure=_SURE_BALANCE, strict=True),
+            balance=self.balance_in(image, hud.balance),
             seats=tuple(self.stake_in(image, rect) for rect in hud.seats),
             panel=opened,
         )
@@ -317,7 +458,9 @@ _EXPECT_S = 2.0  # 在点击控件被要求之后这么长时间的一次倍率�
 _STAKE_FRESH_S = 2.0  # 超过这么久没看到的倍率不可信：有东西遮住了控件
 _BALANCE_FRAMES = 2  # 连续这么多帧显示同一个余额时它才算数（它的数字会滚动）
 # 数位比之前少的余额，更常见的是被遮住一半的数字，而不是金币丢失：
-# 只有这么长时间没有读到更长的数字时它才算数
+# 只有这么长时间没有读到更长的数字时它才算数。中间有这么长时间什么都没读到，就从头算：读不出的那段时间
+# 说明不了它一直更短（第 27 场余额过 1 亿后一分钟读不出，接着有 40 秒被记成了 0，多半是飞过余额的
+# 奖励数字「200」中间那个「0」）
 _BALANCE_SHRINK_S = 1.5
 _BALANCE_FRESH_S = 60.0  # 读到太久之前的余额，对现在能负担什么没有说明力
 _SEAT_IN_S = 0.3  # 卡片下的数字持续这么久：那里坐着人
@@ -350,6 +493,7 @@ class HudState:
     _balance_candidate: int | None = None
     _balance_frames: int = 0
     _short_since: float | None = None  # 从何时起读到的余额数位比我们依据的那个少
+    _t_balance_read: float = -math.inf  # 最后一次读到余额（不管是多少）的时间
     _seats: list[_Seat] = field(default_factory=list)  # 布局的每个座位一个，从第一帧起
     _read: bool = False  # 自什么都不知道以来读取过一帧
     _steady_since: float | None = None  # 从何时起每一帧都显示控件
@@ -365,6 +509,7 @@ class HudState:
         self.balance, self.t_balance = None, -math.inf
         self._candidate, self._candidate_frames, self._hold, self._expect_until = None, 0, None, -math.inf
         self._balance_candidate, self._balance_frames, self._short_since = None, 0, None
+        self._t_balance_read = -math.inf
         self._seats, self._read, self._steady_since = [], False, None
 
     def forget(self) -> None:
@@ -432,8 +577,10 @@ class HudState:
             self._balance_frames += 1
         else:
             self._balance_candidate, self._balance_frames = shown, 1
+        unread = t - self._t_balance_read  # 这么长时间什么余额都没读到
+        self._t_balance_read = t
         if self.balance is not None and len(str(shown)) < len(str(self.balance)):
-            if self._short_since is None:
+            if self._short_since is None or unread > _BALANCE_SHRINK_S:
                 self._short_since = t
             if t - self._short_since < _BALANCE_SHRINK_S:
                 return

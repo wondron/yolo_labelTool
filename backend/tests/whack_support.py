@@ -30,7 +30,7 @@ import numpy as np
 from app.clients.controller import Controller, ControllerError, Frame, FrameSlot, TapTiming
 from app.clients.detector import Detection
 from app.services.whack.config import DEFAULT_HOLES, Holes
-from app.services.whack.hud import DIGITS_FILE, STAKES, Hud, Rect
+from app.services.whack.hud import DIGITS_FILE, STAKES, YI, Hud, Rect
 from app.services.whack.payout import PAYOUT_DIGITS_FILE
 
 # 与真实模型中一样
@@ -103,9 +103,9 @@ _GLYPHS: _Glyphs | None = None
 
 def draw_number(image: np.ndarray, rect: Rect, text: str, *, tall: float = 0.56, bright: int = 255,
                 shift: int = 0, skip: Sequence[int] = ()) -> None:
-    """text（数字和逗号）像游戏写它的数字那样写入 rect：居中，数字
-    高为框的 `tall`。shift：向右偏离中心的像素；skip：被
-    遮住的数位（从 0 开始数），保持暗色。"""
+    """text（数字、逗号、小数点，过 1 亿的余额末尾的「亿」）像游戏写它的数字那样写入 rect：居中，数字
+    高为框的 `tall`；「亿」比数字高一些，上下各探出一点（像游戏里那样）。「·」是游戏不会写的、半高处的一个点。
+    shift：向右偏离中心的像素；skip：被遮住的数位（从 0 开始数，「亿」也算一位），保持暗色。"""
     global _GLYPHS
     if _GLYPHS is None:
         _GLYPHS = _Glyphs()
@@ -114,21 +114,30 @@ def draw_number(image: np.ndarray, rect: Rect, text: str, *, tall: float = 0.56,
     x2, y2 = round(rect[2] * width), round(rect[3] * height)
     size = max(8, round((y2 - y1) * tall))
     gap = max(2, round(size * 0.1))
-    pieces: list[np.ndarray | None] = []  # None：逗号
+    yi = round(size * 1.2)  # 「亿」的高：游戏里约 28 像素，数字约 23
+    pieces: list[np.ndarray | str] = []  # 字符串：逗号或点
     for char in text:
-        pieces.append(None if char == "," else _GLYPHS.stamp(char, size))
-    comma = (max(2, round(size * 0.12)), max(2, round(size * 0.3)))
-    total = sum(comma[0] if piece is None else piece.shape[1] for piece in pieces) + gap * (len(pieces) - 1)
+        pieces.append(char if char in ",.·" else _GLYPHS.stamp(char, yi if char == YI else size))
+    comma = (max(2, round(size * 0.25)), max(2, round(size * 0.45)))  # 游戏里约 5–6 × 10–11 像素，数字高约 23
+    dot = max(2, round(size * 0.2))
+    total = sum((comma[0] if piece == "," else dot) if isinstance(piece, str) else piece.shape[1] for piece in pieces)
+    total += gap * (len(pieces) - 1)
     x = round((x1 + x2) / 2 - total / 2) + shift
     top = round((y1 + y2) / 2 - size / 2)
     digit = 0
     for piece in pieces:
-        if piece is None:
-            image[top + size - comma[1] + 2:top + size + 2, x:x + comma[0]] = bright
-            x += comma[0] + gap
+        if isinstance(piece, str):
+            if piece == ",":
+                image[top + size - comma[1] + 2:top + size + 2, x:x + comma[0]] = bright
+                x += comma[0] + gap
+            else:
+                low = top + size if piece == "." else top + (size + dot) // 2
+                image[low - dot:low, x:x + dot] = bright
+                x += dot + gap
             continue
         if digit not in skip:
-            image[top:top + size, x:x + piece.shape[1]][piece] = bright
+            up = top - (piece.shape[0] - size) // 2  # 「亿」上下各探出一点；数字正好在这一行
+            image[up:up + piece.shape[0], x:x + piece.shape[1]][piece] = bright
         digit += 1
         x += piece.shape[1] + gap
 

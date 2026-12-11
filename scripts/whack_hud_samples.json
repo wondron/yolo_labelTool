@@ -1,5 +1,5 @@
 {
-  "about": "Frames whose numbers were read off by hand, for scripts/whack_hud_digits.py. image: below --root (the images folder of the save directory, not in the repository); box: stake, balance, seat0 …, panel0 … of the layout; text: the digits that stand there, without commas.",
+  "about": "Frames whose numbers were read off by hand, for scripts/whack_hud_digits.py. image: below --root (the images folder of the save directory, not in the repository); box: stake, balance, seat0 …, panel0 … of the layout; text: the digits that stand there, without commas. keyframe instead of image: a keyframe of the click records, below --keyframes (backend/output/whack/keyframes, not in the repository either). 过 1 亿的余额照游戏写的样子写，如 1.0345亿。",
   "samples": [
     {"image": "打地鼠_2026-12-09_02_39_31_b6639624/打地鼠_2026-12-09_02_39_31_b6639624_000050.jpg", "box": "stake", "text": "100"},
     {"image": "打地鼠_2026-12-09_02_39_31_b6639624/打地鼠_2026-12-09_02_39_31_b6639624_000044.jpg", "box": "stake", "text": "1000"},
@@ -42,6 +42,16 @@
     {"image": "打地鼠低置信度_第2次_2026-12-09_01_10_51_156378d9/打地鼠低置信度_第2次_2026-12-09_01_10_51_156378d9_000122.jpg", "box": "balance", "text": "762100"},
     {"image": "打地鼠_2026-12-09_02_39_31_b6639624/打地鼠_2026-12-09_02_39_31_b6639624_000000.jpg", "box": "seat0", "text": "100"},
     {"image": "打地鼠低置信度_第2次_2026-12-09_01_10_51_156378d9/打地鼠低置信度_第2次_2026-12-09_01_10_51_156378d9_000000.jpg", "box": "seat0", "text": "1000"},
-    {"image": "打地鼠低置信度_第2次_2026-12-09_01_10_51_156378d9/打地鼠低置信度_第2次_2026-12-09_01_10_51_156378d9_000000.jpg", "box": "seat1", "text": "1000"}
+    {"image": "打地鼠低置信度_第2次_2026-12-09_01_10_51_156378d9/打地鼠低置信度_第2次_2026-12-09_01_10_51_156378d9_000000.jpg", "box": "seat1", "text": "1000"},
+    {"keyframe": "27/23750_appear.jpg", "box": "balance", "text": "1.0016亿"},
+    {"keyframe": "27/24286_appear.jpg", "box": "balance", "text": "1.0381亿"},
+    {"keyframe": "27/24287_last.jpg", "box": "balance", "text": "1.0376亿"},
+    {"keyframe": "27/24288_last.jpg", "box": "balance", "text": "1.0352亿"},
+    {"keyframe": "27/24312_appear.jpg", "box": "balance", "text": "1.0288亿"},
+    {"keyframe": "27/24317_effect.jpg", "box": "balance", "text": "1.0348亿"},
+    {"keyframe": "27/24339_last.jpg", "box": "balance", "text": "1.0348亿"},
+    {"keyframe": "27/24446_appear.jpg", "box": "balance", "text": "1.0345亿"},
+    {"keyframe": "27/24473_last.jpg", "box": "balance", "text": "1.0345亿"},
+    {"keyframe": "27/24485_appear.jpg", "box": "balance", "text": "1.0345亿"}
   ]
 }

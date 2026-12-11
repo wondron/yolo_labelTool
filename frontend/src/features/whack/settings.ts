@@ -58,6 +58,16 @@ export const PARAM_SECTIONS: Readonly<Record<ParamTab, readonly ParamSection[]>>
       ],
     },
     {
+      title: '自动停止', fields: [
+        { key: 'stopProfit', label: '大怪的「倍数 − 击打数」达到', unit: '倍率',
+          hint: '0 表示不自动停。达到就停止点击，和按「停止」一样（开着自动倍率的话先调回平时的倍率）' },
+      ],
+      note: '「倍数 − 击打数」：本次点击里我们打掉的大怪读到的倍数加起来，减去点在大怪上的下数，就是大怪赚了多少个倍率'
+        + '（一下花一个倍率，倍数 N 赢回 N 个倍率），实时区上方的「大怪盈亏」显示的就是它。只算大怪，小怪和钥匙不算；'
+        + '倍率不同的大怪直接相加，不按金额折算；结算没读到倍数的不算赢，按默认倍数记的白熊、龙龟按默认倍数算。'
+        + '每次开始点击从 0 算起。',
+    },
+    {
       title: '检测', fields: [
         { key: 'confidence', label: '地鼠的置信度下限' },
         { key: 'effectConfidence', label: '特效的置信度下限', hint: '「小怪打掉」「狮子奖励」「钥匙奖励」这类，还有「龙」' },

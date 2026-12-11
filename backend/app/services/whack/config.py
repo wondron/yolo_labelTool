@@ -91,6 +91,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "press_ms": (10, 500),
     "max_clicks_per_mole": (1, 1000),
     "max_clicks_per_boss": (1, 2000),
+    "stop_profit": (0, 1_000_000),
     "appear_frames": (1, 30),
     "appear_ms": (0, 3000),
     "vanish_frames": (1, 60),
@@ -136,6 +137,10 @@ class WhackConfig:
     # 300 碰不到它，只拦住被认成大怪、一直不倒的别的东西
     max_clicks_per_mole: int = 80
     max_clicks_per_boss: int = 300
+    # 自动停止：本次点击里，我们打掉的大怪的倍数加起来，减去点在大怪上的下数（都按倍率算：一下花一个倍率，
+    # 倍数 N 赢回 N 个倍率），达到这个数就停止点击，和按「停止」一样。0：不自动停。只算大怪；不同倍率下的
+    # 大怪直接相加，不按金额折算；结算没读到倍数的不算赢
+    stop_profit: int = 0
     # 去抖：地鼠在这么多连续帧中被看到且跨越这么长时间才算出现；消失同理
     appear_frames: int = 2
     appear_ms: int = 120

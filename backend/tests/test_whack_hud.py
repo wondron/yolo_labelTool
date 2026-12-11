@@ -11,6 +11,7 @@ import typing
 import unittest
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 from app.schemas.whack import StakeWire
@@ -27,12 +28,14 @@ from app.services.whack.hud import (
     BOSS,
     BOSSES,
     DEFAULT_HUD,
+    DIGITS_FILE,
     NOTHING,
     OTHERS,
     POOR,
     QUIET,
     STAKES,
     UNSURE,
+    YI,
     Digits,
     HudState,
     Reading,
@@ -130,6 +133,47 @@ class ReaderCase(unittest.TestCase):
         draw_number(image, TABLE_HUD.balance, "843,000", skip=[1, 2, 3])
         self.assertIsNone(DIGITS.read(image, TABLE_HUD).balance)
 
+    def test_a_balance_over_a_hundred_million(self) -> None:
+        """过 1 亿后游戏写成「1.0345亿」：精确到 1 万。"""
+        for text, balance in (("1.0345亿", 103_450_000), ("1.0016亿", 100_160_000), ("12.3456亿", 1_234_560_000),
+                              ("1.5亿", 150_000_000), ("999.9999亿", 99_999_990_000)):
+            image = frame()
+            draw_number(image, TABLE_HUD.balance, text)
+            self.assertEqual(DIGITS.read(image, TABLE_HUD).balance, balance, text)
+
+    def test_a_balance_over_a_hundred_million_not_written_whole_is_not_read(self) -> None:
+        """少读一个小数点，余额就大一万倍；少读一位，就小十倍。末尾是「亿」的，写不全就什么都不读，也不
+        当整数读。"""
+        for hidden in range(6):  # 五个数位，第六个是「亿」
+            image = frame()
+            draw_number(image, TABLE_HUD.balance, "1.0345亿", skip=[hidden])
+            self.assertIsNone(DIGITS.read(image, TABLE_HUD).balance, hidden)
+        for text in ("10345亿", "1.03.45亿", ".0345亿", "1.亿", "1.03456亿", "12345.6亿"):
+            image = frame()
+            draw_number(image, TABLE_HUD.balance, text)
+            self.assertIsNone(DIGITS.read(image, TABLE_HUD).balance, text)
+        for shift in (8, -8):
+            image = frame()
+            draw_number(image, TABLE_HUD.balance, "1.0345亿", shift=shift)
+            self.assertIsNone(DIGITS.read(image, TABLE_HUD).balance, shift)
+
+    def test_only_a_small_dot_at_the_bottom_is_the_decimal_point(self) -> None:
+        for text in ("1,0345亿", "1·0345亿"):
+            image = frame()
+            draw_number(image, TABLE_HUD.balance, text)
+            self.assertIsNone(DIGITS.read(image, TABLE_HUD).balance, text)
+
+    def test_a_yi_in_one_piece(self) -> None:
+        """「亿」的「亻」和「乙」只隔一列像素，连成一块的也认。"""
+        image = frame()
+        draw_number(image, TABLE_HUD.balance, "1.0345亿")
+        lit = (image[:, :, 0] > 0).astype(np.uint8)
+        count, _, stats, _ = cv2.connectedComponentsWithStats(lit, connectivity=8)
+        (left, _, wide, _, _), (right, top, _, _, _) = sorted(stats[1:count].tolist())[-2:]
+        image[top:top + 2, left + wide // 2:right + 2] = 255  # 从「亻」的竖到「乙」的顶上一横
+        self.assertEqual(cv2.connectedComponentsWithStats((image[:, :, 0] > 0).astype(np.uint8))[0], count - 1)
+        self.assertEqual(DIGITS.read(image, TABLE_HUD).balance, 103_450_000)
+
     def test_a_number_off_the_middle_is_not_the_stake(self) -> None:
         for shift, read in ((0, 100), (3, 100), (-3, 100), (8, None), (-8, None), (20, None)):
             image = frame()
@@ -164,6 +208,22 @@ class ReaderCase(unittest.TestCase):
                 Digits.load(path)
         with self.assertRaises(ValueError):
             Digits([])
+        blank = np.zeros((24, 16), np.float32)
+        with self.assertRaises(ValueError):
+            Digits([(YI, 1.0, blank)])  # 没有数字
+        with self.assertRaises(ValueError):
+            Digits([("7", 0.6, blank), ("万", 1.0, blank)])
+        # 没有「亿」字的 digits.json（更早的）：过 1 亿的余额读不出，别的照读
+        with tempfile.TemporaryDirectory() as directory:
+            data = json.loads(DIGITS_FILE.read_text(encoding="utf-8"))
+            data["templates"] = [entry for entry in data["templates"] if entry["digit"] != YI]
+            path = Path(directory) / "digits.json"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            older = Digits.load(path)
+        for text, balance in (("1.0345亿", None), ("843,000", 843_000)):
+            image = frame()
+            draw_number(image, TABLE_HUD.balance, text)
+            self.assertEqual(older.read(image, TABLE_HUD).balance, balance, text)
 
 
 class LayoutCase(unittest.TestCase):
@@ -346,6 +406,36 @@ class StateCase(unittest.TestCase):
         self.assertEqual(state.balance, 843_100)
         t = feed(state, t + 1 / FPS, 1.7, shows(balance=99_900))  # 现在确实更少了
         self.assertEqual(state.balance, 99_900)
+
+    def test_a_shorter_balance_after_nothing_was_read_for_a_while(self) -> None:
+        """读不出余额的那段时间说明不了它一直更短：之后读到的更短的数，要从头再站 1.5 秒。"""
+        state = HudState()
+        t = feed(state, 0.0, 0.2, shows(balance=99_836_200))
+        state.update(t + 0.1, shows(balance=0))  # 一帧更短的
+        t = feed(state, t + 0.2, 60.0, shows(balance=None))  # 一分钟读不出
+        t = feed(state, t + 1 / FPS, 0.1, shows(balance=0))  # 又是几帧更短的
+        self.assertEqual(state.balance, 99_836_200)
+        t = feed(state, t + 1 / FPS, 1.6, shows(balance=0))
+        self.assertEqual(state.balance, 0)
+
+    def test_a_moment_with_nothing_read_does_not_start_it_again(self) -> None:
+        """飘过的金币挡住余额的那几帧，不让更短的数从头算。"""
+        state = HudState()
+        t = feed(state, 0.0, 0.2, shows(balance=843_000))
+        t = feed(state, t + 1 / FPS, 0.9, shows(balance=99_900))
+        t = feed(state, t + 1 / FPS, 0.3, shows(balance=None))
+        t = feed(state, t + 1 / FPS, 0.5, shows(balance=99_900))
+        self.assertEqual(state.balance, 99_900)
+
+    def test_over_a_hundred_million_and_back(self) -> None:
+        state = HudState()
+        t = feed(state, 0.0, 0.2, shows(balance=99_836_200))
+        t = feed(state, t + 1 / FPS, 0.1, shows(balance=100_160_000))  # 「1.0016亿」：多了一位，两帧就算
+        self.assertEqual(state.balance, 100_160_000)
+        t = feed(state, t + 1 / FPS, 1.0, shows(balance=99_996_200))
+        self.assertEqual(state.balance, 100_160_000)  # 少了一位：要站 1.5 秒
+        t = feed(state, t + 1 / FPS, 0.6, shows(balance=99_996_200))
+        self.assertEqual(state.balance, 99_996_200)
 
     def test_reset(self) -> None:
         state = HudState()

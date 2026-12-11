@@ -55,6 +55,8 @@ class WhackConfigItem(BaseModel):
     press_ms: int
     max_clicks_per_mole: int = Field(description="每只小怪最多点几下")
     max_clicks_per_boss: int = Field(description="每只大怪最多点几下")
+    stop_profit: int = Field(description="本次点击里，我们打掉的大怪的倍数之和减去点在大怪上的下数，达到这个数就自动停止点击"
+                                         "（和按「停止」一样）；0：不自动停")
     appear_frames: int
     appear_ms: int
     vanish_frames: int
@@ -108,6 +110,7 @@ class WhackConfigPatch(BaseModel):
     press_ms: _limited("press_ms", int) = None
     max_clicks_per_mole: _limited("max_clicks_per_mole", int) = None
     max_clicks_per_boss: _limited("max_clicks_per_boss", int) = None
+    stop_profit: _limited("stop_profit", int) = None
     appear_frames: _limited("appear_frames", int) = None
     appear_ms: _limited("appear_ms", int) = None
     vanish_frames: _limited("vanish_frames", int) = None
@@ -400,6 +403,10 @@ class WhackSessionItem(BaseModel):
     stolen: int = Field(description="被抢")
     escaped: int = Field(description="超时")
     uncertain: int
+    boss_taps: int = Field(0, description="点在大怪上的下数")
+    boss_kills: int = Field(0, description="我们打掉的大怪（奖励是我们的，记成不确定的也算）")
+    boss_paid: int = Field(0, description="其中读到了倍数的")
+    boss_payout: float = Field(0.0, description="它们的倍数加起来；减去 boss_taps 就是大怪赚了多少个倍率")
 
 
 class WhackSlotItem(BaseModel):
@@ -597,6 +604,8 @@ class WhackStatusResponse(BaseModel):
     holes_match: bool | None
     session: WhackSessionItem | None
     last_session: WhackSessionItem | None
+    stop_profit: int = Field(
+        0, description="大怪的「倍数 − 击打数」达到多少就自动停止点击（设置里的 stop_profit），0 表示不自动停")
     slots: list[WhackSlotItem]
     reward_showing: bool = Field(
         description="奖励页（大怪的「X奖励」、钥匙这类随机奖励，或它们后面的「奖励结算」）正在屏幕上：屏幕点不了，暂停点击")

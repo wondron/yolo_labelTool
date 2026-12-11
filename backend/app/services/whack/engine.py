@@ -3,7 +3,8 @@
     connect()      adb → scrcpy（画面和触摸）→ 模型；循环启动：对帧进行检测和
                    跟踪，页面能看到它们，但还不点击
     start()        一个场次：循环开始点击，其中每只地鼠都被记录
-    stop()         场次在正在进行的点击之后结束；仍在场上的地鼠记为不确定
+    stop()         场次在正在进行的点击之后结束；仍在场上的地鼠记为不确定。本次点击里大怪的「倍数 − 击打数」
+                   （读到的倍数之和减去点在大怪上的下数）达到 stop_profit 时，循环自己这样停下
     estop()        紧急停止：手指立即抬起，场次结束并释放设备
     disconnect()   一切停止
 
@@ -234,6 +235,7 @@ class _Paid:
     class_name: str | None
     bonus: bool = False  # 随机奖励：牌子上是宝库开出的
     plaque: bool = False  # 白熊、龙龟：赢了多少写在奖励之后左下角的「白熊龙龟结算」上，不在结算页上
+    session_id: int | None = None  # 哪个场次的：读到的倍数记进它的「倍数 − 击打数」
 
 
 _PAID_KEPT = 8  # 最多记着这么多个还没读到结算的：更早的，它们的奖励页早就过去了
@@ -315,6 +317,17 @@ class _Session:
     stolen: int = 0  # 被别人打掉
     escaped: int = 0  # 超时
     uncertain: int = 0
+    # 大怪的「倍数 − 击打数」（stop_profit）：点在大怪上的下数；我们打掉的大怪（奖励是我们的，记成不确定的也算），
+    # 其中读到了倍数的只数，和它们的倍数之和
+    boss_taps: int = 0
+    boss_kills: int = 0
+    boss_paid: int = 0
+    boss_payout: float = 0.0
+
+    @property
+    def boss_net(self) -> float:
+        """大怪赚了多少个倍率：读到的倍数之和减去点在大怪上的下数。"""
+        return self.boss_payout - self.boss_taps
 
 
 @dataclass(slots=True)
@@ -666,7 +679,8 @@ class WhackEngine:
         except errors.AppError as exc:
             self.store.error = exc.detail
         if ours and (plaque or not plain) and mole_id is not None and run is not None:
-            self._await_payout(run, settled.uid, _Paid(mole_id, stake, settled.class_name, plaque=plaque))
+            self._await_payout(run, settled.uid, _Paid(mole_id, stake, settled.class_name, plaque=plaque,
+                                                       session_id=settled.session_id))
         for session in (self._session, self._ended):
             if session is not None and session.id == settled.session_id:
                 if settled.outcome is MoleOutcome.KILLED and settled.effect_role is ClassRole.KILL_OTHER:
@@ -677,6 +691,11 @@ class WhackEngine:
                     session.escaped += 1
                 else:
                     session.uncertain += 1
+                if ours:
+                    session.boss_kills += 1
+                    if payout is not None:  # 白熊、龙龟按默认倍数记的
+                        session.boss_paid += 1
+                        session.boss_payout += payout
                 break
         role = settled.effect_role.value if settled.effect_role else None
         self._recent.appendleft({
@@ -782,6 +801,11 @@ class WhackEngine:
         except errors.AppError as exc:
             self.store.error = exc.detail
             return
+        for session in (self._session, self._ended):
+            if not paid.bonus and payout is not None and session is not None and session.id == paid.session_id:
+                session.boss_paid += 1
+                session.boss_payout += payout
+                break
         for item in self._bonus_recent if paid.bonus else self._recent:
             if item["id"] == paid.record_id:
                 item.update(reward=amount, payout=payout)
@@ -885,6 +909,9 @@ class WhackEngine:
             self._latest = _Latest(frame, found, run.tracker.view(now), run.tracker.reward_showing,
                                    run.tracker.reward_due)
             session = self._session
+            if session is not None and 0 < config.stop_profit <= session.boss_net:
+                self._stop_at_profit(session, config.stop_profit)
+                session = None
             # 自动倍率：应使用的倍率、游戏显示的倍率，以及在该倍率下可以点击什么
             want, why = self._stake_wanted(run, frame.t, config)
             if want != run.stake_want or not run.hud.seen:
@@ -924,9 +951,19 @@ class WhackEngine:
                             run.tap_busy = True
                             run.tap_stake = have
                             session.taps += 1
+                            if target.slot < 0:
+                                session.boss_taps += 1
                             order = click
         if order is not None:
             run.orders.put(order)
+
+    def _stop_at_profit(self, session: _Session, goal: int) -> None:
+        """持锁：本次点击里大怪的「倍数 − 击打数」达到了 goal（stop_profit）：和按「停止」一样停下，页面上说明
+        为什么停了。"""
+        logger.info("whack session %d: the bosses paid %.1f for %d taps (%+.1f, at least %d): stopping", session.id,
+                    session.boss_payout, session.boss_taps, session.boss_net, goal)
+        self.stop()
+        self._notice = f"大怪的「倍数 − 击打数」到了 {session.boss_net:+,.0f}（设的是 {goal:,}），已自动停止点击"
 
     def _look_for_unsure(self, run: _Run, frame: Frame, found: list[Detection], config: WhackConfig) -> None:
         """低置信度截图：场次中模型对其中某些内容不确定的帧会被保留。只保留
@@ -1786,6 +1823,7 @@ class WhackEngine:
                 "holes_match": run.holes_match if run is not None and latest is not None else None,
                 "session": self._session_json(self._session, now),
                 "last_session": self._session_json(self._ended, now),
+                "stop_profit": config.stop_profit,
                 "slots": slots,
                 "reward_showing": latest.reward_showing if latest is not None else False,
                 "reward_due": latest.reward_due if latest is not None else False,
@@ -1883,6 +1921,8 @@ class WhackEngine:
             "id": session.id, "started_at": session.started_at, "ended_at": session.ended_at,
             "elapsed_s": round(end - session.t_start, 1), "taps": session.taps, "killed": session.killed,
             "stolen": session.stolen, "escaped": session.escaped, "uncertain": session.uncertain,
+            "boss_taps": session.boss_taps, "boss_kills": session.boss_kills, "boss_paid": session.boss_paid,
+            "boss_payout": round(session.boss_payout, 1),
         }
 
 

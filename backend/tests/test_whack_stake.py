@@ -730,5 +730,63 @@ class PayoutCase(StakeCase):
         self.assertEqual([event["payout"] for event in self.events(session)], [60.0, None])
 
 
+class ProfitStopCase(StakeCase):
+    """大怪的「倍数 − 击打数」：本次点击里我们打掉的大怪读到的倍数之和，减去点在大怪上的下数；达到 stop_profit
+    就自动停止点击，和按「停止」一样。"""
+
+    BOSS_FIGURES = ("boss_taps", "boss_kills", "boss_paid", "boss_payout")
+    play = PayoutCase.play
+
+    def test_the_bosses_of_the_session_are_counted(self) -> None:
+        game, session = self.play([Spawn(0.3, -2, LION, 4), Spawn(0.3, 9, DOG, 999, lifetime=LONG)],
+                                  settlements={LION: 123_400})
+        status = self.wait_for(lambda status: status["session"]["boss_paid"] == 1, timeout=15)
+        self.assertEqual({key: status["session"][key] for key in self.BOSS_FIGURES},
+                         {"boss_taps": 4, "boss_kills": 1, "boss_paid": 1, "boss_payout": 123.4})
+        self.assertEqual(sum(1 for class_id, _ in game.costs if class_id == LION), 4)
+        self.assertGreater(status["session"]["taps"], 4)  # 点小狗的不算
+        time.sleep(0.3)
+        self.assertEqual(self.status()["session"]["id"], session)  # 没设 stop_profit：照常点
+
+    def test_stopped_when_the_bosses_have_paid_enough(self) -> None:
+        """狮子 4 下赢回 123.4 倍：+119.4，设 119 就停；正在点的小狗不再点。"""
+        game, session = self.play([Spawn(0.3, -2, LION, 4), Spawn(0.3, 9, DOG, 999, lifetime=LONG)],
+                                  settlements={LION: 123_400}, stop_profit=119)
+        status = self.wait_for(lambda status: status["session"] is None, timeout=15)
+        last = status["last_session"]
+        self.assertEqual((last["id"], last["boss_taps"], last["boss_paid"], last["boss_payout"]), (session, 4, 1, 123.4))
+        self.assertEqual(status["notice"], "大怪的「倍数 − 击打数」到了 +119（设的是 119），已自动停止点击")
+        self.assertEqual(status["stop_profit"], 119)  # 页面拿它写「达到 +119 自动停」
+        taps = len(game.taps)
+        time.sleep(0.5)
+        self.assertEqual(len(game.taps), taps)
+
+    def test_not_stopped_short_of_it(self) -> None:
+        game, session = self.play([Spawn(0.3, -2, LION, 4), Spawn(0.3, 9, DOG, 999, lifetime=LONG)],
+                                  settlements={LION: 123_400}, stop_profit=120)
+        self.wait_for(lambda status: status["session"]["boss_paid"] == 1, timeout=15)
+        time.sleep(0.3)
+        status = self.status()
+        self.assertEqual((status["session"]["id"], status["notice"]), (session, None))
+
+    def test_a_boss_counted_at_the_default_counts_too(self) -> None:
+        """白熊没有结算页、模型又不认识「白熊龙龟结算」：按默认倍数（85）算赢回来的。"""
+        game, session = self.play([Spawn(0.3, -3, BEAR, 4), Spawn(0.3, 9, DOG, 999, lifetime=LONG)], stake=100,
+                                  stop_profit=81)
+        status = self.wait_for(lambda status: status["session"] is None, timeout=15)
+        self.assertEqual({key: status["last_session"][key] for key in self.BOSS_FIGURES},
+                         {"boss_taps": 4, "boss_kills": 1, "boss_paid": 1, "boss_payout": 85.0})
+
+    def test_the_setting(self) -> None:
+        body = self.client.get("/api/whack/config").json()
+        self.assertEqual((body["config"]["stop_profit"], body["limits"]["stop_profit"]), (0, [0, 1_000_000]))
+        self.assertEqual(self.status()["stop_profit"], 0)
+        changed = self.client.put("/api/whack/config", json={"stop_profit": 500})
+        self.assertEqual(changed.json()["config"]["stop_profit"], 500)
+        self.assertEqual(self.status()["stop_profit"], 500)
+        for bad in (-1, 1_000_001, 2.5):
+            self.assertFails(self.client.put("/api/whack/config", json={"stop_profit": bad}), 422, "VALIDATION_ERROR")
+
+
 if __name__ == "__main__":
     unittest.main()
