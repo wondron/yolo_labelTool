@@ -51,7 +51,8 @@ _STOOD_UP_S 的大怪并没有被打倒，或者它那个类型的另一只立�
                       类型：没有击杀特效就消失
     大怪    killed    它的奖励（「X奖励」）来了：我们的。无论大怪站在哪里，奖励都大大地显示在
                       屏幕中央，因此它按类型归给等待它的大怪：被打倒的那只，
-                      否则可能正在倒下的那只，否则该类型唯一的那只
+                      否则可能正在倒下的那只，否则该类型唯一的那只。只归给奖励出来之前
+                      我们点过的大怪：一下都没点过的不是我们打倒的（被读成「X奖励」的是别的画面）
             stolen    被打倒后，在关于它的最后一个迹象（它自己，或它飘走的「X打掉」）之后的
                       reward_wait 内没有奖励，或者另一只动物先出现在它的位置上。有自己的
                       被抢类别的大怪（「白熊被抢」）只凭那个类别算被抢。没被打倒、在奖励页
@@ -1307,6 +1308,11 @@ class Tracker:
         """这些大怪中被打倒的那些；一只都没有时，可能正在倒下的那些。"""
         return [m for m in bosses if m.beaten is not None] or [m for m in bosses if self._falling(m)]
 
+    @staticmethod
+    def _ours(boss: Mole, t: float) -> bool:
+        """t 之前我们点过它：t 时出来的奖励可能是它的（奖励是打倒它的那一下赢的）。"""
+        return any(click.t_sent < t for click in boss.clicks)
+
     def _stand_up(self, t: float) -> None:
         """被当作已打倒、却又在它的位置上站着、持续足够久且身上没有它的「X打掉」的大怪，
         并没有被打倒（模型误读了），或者它被打倒了而它那个类型的下一只大怪立即
@@ -1324,9 +1330,13 @@ class Tracker:
         """给它那个类型的大怪的奖励（我们的）或被抢类别（别人的）：被打倒的那只，
         否则可能正在倒下的那只，否则（它的「X打掉」被漏掉）该类型唯一的那只。它
         无论大怪站在哪里都显示在同一处，因此它在哪里说明不了什么。它可能属于两只大怪时：两只都不
-        计入。"""
+        计入。奖励只给它出来之前我们点过的大怪：打倒它的那一下得是我们的。模型偶尔把别的画面读成
+        「X奖励」（宝库开出的奖，钥匙之后的那一页），场上那只 X 我们却一下都没点过：那不是它的奖励，
+        它接着在场上，奖励页过后接着点、接着数；之后才点的也不算（_ours）。"""
         kind = self._boss_of.get(effect.class_id)
         bosses = [m for m in self._bosses() if m.t_appear <= effect.t_first]
+        if effect.role is ClassRole.BOSS_REWARD:
+            bosses = [m for m in bosses if self._ours(m, effect.t_first)]
         same = [m for m in bosses if kind is not None and m.leading()[0] == kind]
         chosen = self._down(same) or same
         if not chosen:

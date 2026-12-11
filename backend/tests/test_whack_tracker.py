@@ -764,6 +764,22 @@ class BossCase(TrackerCase):
         self.assertEqual({(s.slot, s.outcome, s.effect_class) for s in feed.settled},
                          {(LEFT, MoleOutcome.KILLED, "狮子奖励"), (RIGHT, MoleOutcome.KILLED, "白熊奖励")})
 
+    def test_a_reward_is_not_for_a_boss_we_never_tapped(self) -> None:
+        """两只狮子，只点过左边那只，它倒下时没认出它的「狮子打掉」。奖励是左边那只的：右边那只一下都
+        没点过，不是我们打倒的，奖励页过后接着点它。"""
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(LEFT), boss(RIGHT))
+        feed.tap(LEFT)
+        feed.frames(3, boss(LEFT), boss(RIGHT))
+        feed.seconds(0.5, boss(RIGHT))
+        feed.seconds(1.0, reward())
+        [settled] = feed.settled
+        self.assertEqual((settled.slot, settled.outcome, settled.effect_role, settled.reason),
+                         (LEFT, MoleOutcome.KILLED, ClassRole.KILL_SELF, None))
+        feed.frames(12, boss(RIGHT))
+        self.assertEqual([t.slot for t in self.tracker.targets()], [RIGHT])
+
     def test_knocked_down_when_the_session_ends_still_gets_its_outcome(self) -> None:
         feed = self.feed
         self.tracker.begin_session(1)
@@ -1699,6 +1715,31 @@ class SettlementCase(_Lifetimes):
         self.assertIsNone(self.tracker.paying)
         feed.seconds(1.0, settlement())  # 这是宝库的结算
         self.assertIsNone(self.tracker.paying)
+
+    def test_the_treasure_read_as_a_reward_is_not_for_a_boss_we_never_tapped(self) -> None:
+        """狮子刚出来就飞来一把钥匙（宝库），开奖期间点不了，狮子一下都没点过。模型把宝库开出的奖读成了
+        「狮子奖励」：那不是它的，结算牌子上的数是宝库的。奖励页过后它还在，是同一只，接着点，站满
+        出场时长超时，只有一条记录。之后才点的几下也不会让它认领那个奖励。"""
+        feed = self.feed
+        feed.frames(10, boss(RIGHT))
+        [lion] = self.tracker.targets()
+        feed.seconds(1.0, key(), boss(RIGHT))  # 钥匙飞过时棋盘还亮着
+        self.assertEqual(self.tracker.targets(), [])
+        feed.seconds(1.0, reward())  # 宝库开出的奖，被读成「狮子奖励」
+        self.assertIsNone(self.tracker.paying)
+        feed.seconds(1.5, settlement())
+        self.assertIsNone(self.tracker.paying)
+        self.assertEqual(feed.settled, [])
+        feed.seconds(0.5, boss(RIGHT))
+        self.assertEqual([(t.slot, t.uid) for t in self.tracker.targets()], [(RIGHT, lion.uid)])
+        for _ in range(3):
+            feed.tap(RIGHT)
+            feed.frames(3, boss(RIGHT))
+        feed.seconds(47.0, boss(RIGHT))  # 从出现算起站满它的 51.4 s
+        feed.seconds(3.5)
+        [settled] = feed.settled
+        self.assertEqual((settled.uid, settled.outcome, settled.reason, settled.effect_class, len(settled.clicks)),
+                         (lion.uid, MoleOutcome.ESCAPED, None, None, 3))
 
     def test_a_settlement_on_its_own_later_is_nobodys(self) -> None:
         """大怪的奖励页过去之后，单独再出来的结算（比如「强敌来袭」的那种）不是它的。"""
