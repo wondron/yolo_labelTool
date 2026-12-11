@@ -40,7 +40,7 @@ ROOM = Flow(
 DRAGON = Trigger(id="dragon", flow_id="room", conditions=(Condition(kind="seen", classes=("龙",), confidence=0.6),),
                  hold_ms=500, cooldown_ms=20000)
 CROWD = Trigger(
-    id="crowd", flow_id="room", enabled=False, hold_ms=3000, cooldown_ms=0,
+    id="crowd", flow_id="room", enabled=False, hold_ms=3000, cooldown_ms=0, once=True,
     conditions=(Condition(kind="players"), Condition(kind="player_stake", op="gte", value=10_000),
                 Condition(kind="stake", op="eq", value=100), Condition(kind="balance", op="lte", value=2_500_000),
                 Condition(kind="absent", classes=("龙",), confidence=0.3)),
@@ -70,7 +70,7 @@ class JsonCase(unittest.TestCase):
         self.assertEqual(step_from_json({"kind": "swipe", "x": 0, "y": 0, "x2": 1, "y2": 1}).ms, 300)
         self.assertEqual(step_from_json({"kind": "wait_for", "classes": ["龙"]}).ms, 5000)
         one = trigger_from_json(trigger())
-        self.assertEqual((one.enabled, one.hold_ms, one.cooldown_ms), (True, 500, 10000))
+        self.assertEqual((one.enabled, one.hold_ms, one.cooldown_ms, one.once), (True, 500, 10000, False))
         self.assertEqual(one.conditions, (Condition(kind="seen", classes=("龙",), confidence=0.5),))
         self.assertEqual(condition_from_json({"kind": "stake", "value": 1000}).op, "gte")
 
@@ -116,6 +116,7 @@ class JsonCase(unittest.TestCase):
         bad = [
             trigger(id="有中文"), trigger(flow_id=""), trigger(flow_id=None), trigger(conditions=[]),
             trigger(conditions="all"), trigger(enabled="yes"), trigger(hold_ms=-1), trigger(cooldown_ms=1.5),
+            trigger(once=1), trigger(once="true"),
             trigger(*[{"kind": "players"}] * (MAX_CONDITIONS + 1)),
             trigger({"kind": "seen", "classes": []}),  # 看到了什么？
             trigger({"kind": "sometimes", "classes": ["龙"]}),
@@ -259,7 +260,9 @@ class ConditionCase(unittest.TestCase):
 DT = 0.0625  # 帧间隔 1/16 s：累加是精确的
 
 
-class WatcherCase(unittest.TestCase):
+class FramesCase(unittest.TestCase):
+    """一帧一帧地喂给监视器。"""
+
     def setUp(self) -> None:
         self.watcher = FlowWatcher()
         self.frame = 0
@@ -276,6 +279,8 @@ class WatcherCase(unittest.TestCase):
                 due.append((self.frame, chosen.id))
         return due
 
+
+class WatcherCase(FramesCase):
     def test_seen_long_enough(self) -> None:
         self.assertEqual(self.run_frames([DRAGON], 16, seen("龙"))[0], (9, "dragon"))  # 第 1 帧之后 0.5 s
 
@@ -343,6 +348,84 @@ class WatcherCase(unittest.TestCase):
         self.assertEqual(self.run_frames([crowd], 6, table=empty), [])  # 人走了：不满足，超过 GAP_S
         self.assertEqual(self.run_frames([crowd], 16, table=crowded), [])  # 重新计时，从第 91 帧起
         self.assertEqual(self.run_frames([crowd], 1, table=crowded), [(107, "crowd")])
+
+
+ALONE = Trigger(id="alone", flow_id="up", conditions=(Condition(kind="alone"),), hold_ms=500, cooldown_ms=0, once=True)
+EMPTY = Table(others=0, alone=True, seats=(None,))
+CROWDED = Table(others=1, alone=False, seats=(1000,))
+
+
+class OnceCase(FramesCase):
+    """只执行一次：执行过之后条件一直满足就不再到期；条件不满足够久、再满足才又到期。"""
+
+    def ran(self, trigger: Trigger, count: int, *found: Sighting, table: Table | None = None) -> list[int]:
+        """count 帧，像引擎那样：到期就执行，动作做完了就冷却、重新计时，只执行一次的记为执行过；
+        在哪些帧执行。"""
+        frames = []
+        for _ in range(count):
+            due = self.run_frames([trigger], 1, *found, table=table)
+            if due:
+                frames.append(due[0][0])
+                t = 100.0 + self.frame * DT
+                self.watcher.reset()
+                self.watcher.rest(trigger.id, t + trigger.cooldown_ms / 1000)
+                if trigger.once:
+                    self.watcher.spend(trigger.id)
+        return frames
+
+    def test_once_while_it_holds(self) -> None:
+        self.assertEqual(self.ran(ALONE, 9, table=EMPTY), [9])  # 第 1 帧之后 0.5 s
+        self.assertTrue(self.watcher.spent("alone"))
+        # 一直只有自己：冷却是 0、计时也重新开始过，也不再执行
+        self.assertEqual(self.ran(ALONE, 160, table=EMPTY), [])
+        # 不是只执行一次的：冷却（1 s）一过就再执行
+        again = Trigger(id="again", flow_id="up", conditions=ALONE.conditions, hold_ms=500, cooldown_ms=1000)
+        self.assertEqual(self.ran(again, 64, table=EMPTY), [178, 194, 210, 226])
+        self.assertFalse(self.watcher.spent("again"))
+
+    def test_again_after_it_stopped_holding_long_enough(self) -> None:
+        self.assertEqual(self.ran(ALONE, 9, table=EMPTY), [9])
+        self.ran(ALONE, 7, table=CROWDED)  # 来了人，但不到 0.5 s
+        self.assertEqual(self.ran(ALONE, 32, table=EMPTY), [])
+        self.assertTrue(self.watcher.spent("alone"))
+        self.ran(ALONE, 9, table=CROWDED)  # 0.5 s：条件变了
+        self.assertFalse(self.watcher.spent("alone"))
+        self.assertEqual(self.ran(ALONE, 9, table=EMPTY), [66])  # 人走了：满足够 0.5 s 就再执行一次
+        self.assertEqual(self.ran(ALONE, 32, table=EMPTY), [])
+
+    def test_frames_that_do_not_tell_are_no_change(self) -> None:
+        """奖励遮住控件、看不出桌上有谁的帧，不算条件不满足：之后还是只有自己，就不再执行。"""
+        self.assertEqual(self.ran(ALONE, 9, table=EMPTY), [9])
+        self.ran(ALONE, 80)  # 5 s 看不出来
+        self.ran(ALONE, 4, table=CROWDED)  # 看得出来地不满足，不到 0.5 s
+        self.ran(ALONE, 16)
+        self.ran(ALONE, 4, table=CROWDED)  # 中间隔着看不出来的帧：两段接着算，够 0.5 s 了
+        self.assertFalse(self.watcher.spent("alone"))
+        self.assertEqual(self.ran(ALONE, 9, table=EMPTY), [122])
+
+    def test_a_trigger_that_needs_no_time_still_needs_a_real_change(self) -> None:
+        """持续 0 秒的：条件不满足至少要 GAP_S 才算变了，漏一两帧不算。"""
+        dragon = Trigger(id="dragon", flow_id="room", hold_ms=0, cooldown_ms=0, once=True,
+                         conditions=(Condition(kind="seen", classes=("龙",)),))
+        self.assertEqual(self.ran(dragon, 3, seen("龙")), [1])
+        self.ran(dragon, 4)  # 4 帧没看到：不满足从第 4 帧到第 7 帧，不到 GAP_S
+        self.assertLess(3 * DT, GAP_S)
+        self.assertEqual(self.ran(dragon, 8, seen("龙")), [])
+        self.ran(dragon, 6)  # 6 帧：从第 16 帧到第 21 帧，超过 GAP_S
+        self.assertGreaterEqual(5 * DT, GAP_S)
+        self.assertEqual(self.ran(dragon, 2, seen("龙")), [22])
+
+    def test_starting_over(self) -> None:
+        other = Trigger(id="other", flow_id="up", conditions=ALONE.conditions, hold_ms=500, cooldown_ms=0, once=True)
+        self.ran(ALONE, 9, table=EMPTY)
+        self.ran(other, 9, table=EMPTY)
+        self.assertEqual((self.watcher.spent("alone"), self.watcher.spent("other")), (True, True))
+        self.watcher.reset()  # 只是重新计时：执行过的照旧
+        self.assertEqual((self.watcher.spent("alone"), self.watcher.spent("other")), (True, True))
+        self.watcher.rearm(keep=["other"])
+        self.assertEqual((self.watcher.spent("alone"), self.watcher.spent("other")), (False, True))
+        self.watcher.rearm()
+        self.assertEqual(self.ran(ALONE, 9, table=EMPTY), [27])
 
 
 if __name__ == "__main__":

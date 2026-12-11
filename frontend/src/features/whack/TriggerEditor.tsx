@@ -2,7 +2,7 @@ import { Info, LoaderCircle, Plus, Save, Trash2, X } from 'lucide-react'
 import {
   COMPARISONS, COMPARISON_LABELS, CONDITION_KINDS, CONDITION_KIND_LABELS, COOLDOWN_RANGE_MS, HOLD_RANGE_MS,
   MAX_BALANCE, MAX_CONDITIONS, WHACK_STAKES, blankCondition, changeConditionKind, isClassCondition,
-  isNumberCondition, readsTable, stakeText, tableText, triggerProblem, triggerSummary,
+  isNumberCondition, onceChangeMs, readsTable, secondsText, stakeText, tableText, triggerProblem, triggerSummary,
   type WhackClass, type WhackComparison, type WhackCondition, type WhackConditionKind, type WhackFlow,
   type WhackStatus, type WhackTrigger,
 } from '../../entities/whack'
@@ -193,6 +193,18 @@ export function TriggerEditor({ trigger, update, isNew, flows, classes, saving, 
             <small>秒内不再触发（手动执行的那次也算）</small>
           </div>
           <label className="wk-fcheck">
+            <input type="checkbox" checked={trigger.once}
+              onChange={event => update(current => ({ ...current, once: event.target.checked }))} />
+            条件一直满足时只执行一次
+          </label>
+          <p className="wk-hint">
+            {trigger.once
+              ? `执行过以后（手动执行的也算），条件一直满足就不再执行；要等条件不满足、并持续 ${secondsText(onceChangeMs(trigger.holdMs))} 秒，`
+                + '之后再满足才会再执行一次。画面被奖励挡住、看不出来的时候不算条件变了；'
+                + '重新开始点击，或执行了「重新计数」的动作（比如换房间）之后，都重新算。'
+              : '不勾：冷却一过，条件还满足就再执行一次，条件一直满足就一直反复执行。'}
+          </p>
+          <label className="wk-fcheck">
             <input type="checkbox" checked={trigger.enabled}
               onChange={event => update(current => ({ ...current, enabled: event.target.checked }))} />
             启用
@@ -205,8 +217,8 @@ export function TriggerEditor({ trigger, update, isNew, flows, classes, saving, 
             只在「开始点击」之后才会触发，动作执行期间不点地鼠。
             {trigger.conditions.some(condition => readsTable(condition.kind))
               && '看玩家、倍率、余额的条件读的是游戏自己的控件：控件被奖励挡住、压暗的那几帧看不出来，既不算满足，也不算中断，等看得出来了接着算。'}
-            {'动作执行完条件还满足的话（比如「余额至少…」），冷却一过会再执行一次：'
-              + '想只执行一次，就加一个执行完就不再满足的条件，比如「自己的倍率 等于 100」。'}
+            {'动作有可能没做成的（比如点倍率时被奖励挡住），还可以加一个做成了就不再满足的条件，比如「自己的倍率 不等于 1000」：'
+              + '做成了就不再执行，没做成冷却过后会再试（这时不用勾「只执行一次」，勾了的没做成也要等条件变过才再试）。'}
           </p>
         </div>
 

@@ -565,7 +565,8 @@ class WhackEngine:
             self._session, self._ended, self._notice = _Session(session_id, t, _now()), None, None
             self._abort.clear()
             self._scheduler.reset()
-            self._watcher.reset()  # 触发条件从此刻开始计时
+            self._watcher.reset()  # 触发条件从此刻开始计时，只执行一次的也重新算
+            self._watcher.rearm()
             run.tracker.begin_session(session_id)
             if run.stake_job is not None:  # 手动，或回到低倍率：由场次现在来处理
                 self._cancel_job(run.stake_job, "开始点击时取消了")
@@ -964,10 +965,12 @@ class WhackEngine:
 
     def _flow_over(self, run: _Run, job: _FlowJob, status: str, error: str | None) -> None:
         """持锁。每个触发条件都重新开始计时（屏幕已是另一个了），绑定这个动作的触发条件各自
-        休息自己的冷却时间（手动执行的也一样：它刚做过了）。"""
+        休息自己的冷却时间（手动执行的也一样：它刚做过了）；其中只执行一次的，动作做完了就记为
+        执行过。离开了棋盘的动作之后，只执行一次的都重新算：新的棋盘上一切重新看。"""
         t = time.perf_counter()
         if run.flow is job:
             run.flow = None
+        left = job.t_start is not None and job.flow.leaves_board
         if job.t_start is not None:
             # 它在屏幕上做了事。在另一个棋盘上桌上可能坐着别人；在这个棋盘上
             # 它的一次点击可能落在了倍率控件上
@@ -976,9 +979,13 @@ class WhackEngine:
             else:
                 run.hud.forget()
         self._watcher.reset()
+        if left:
+            self._watcher.rearm()
         for trigger in self.triggers:
             if trigger.flow_id == job.flow.id:
                 self._watcher.rest(trigger.id, t + trigger.cooldown_ms / 1000)
+                if trigger.once and status == "done" and not left:
+                    self._watcher.spend(trigger.id)
         self._log_flow(job.flow, job.trigger, job.trigger_id, status, error, job.started_at,
                        t - job.t_start if job.t_start is not None else 0.0, job.steps_done)
 
@@ -1131,14 +1138,17 @@ class WhackEngine:
 
     def set_flows(self, flows: Sequence[Flow], triggers: Sequence[Trigger]) -> None:
         """整份动作和触发条件（已由 flows.check_flows 检查过）；存不下来就不换。正在运行的动作
-        照原样继续；触发条件重新开始计时（条件可能改了），正在休息的接着休息。"""
+        照原样继续；触发条件重新开始计时（条件可能改了），正在休息的接着休息；已经执行过的只执行
+        一次的，没改过的接着等条件变化，改过的（包括关了又开的）重新算。"""
         with self._lock:
             try:
                 self._files.save_flows(flows, triggers)
             except OSError as exc:
                 raise errors.storage_error(exc) from exc
+            before = {trigger.id: trigger for trigger in self.triggers}
             self.flows, self.triggers = list(flows), list(triggers)
             self._watcher.reset()
+            self._watcher.rearm(keep=[trigger.id for trigger in triggers if before.get(trigger.id) == trigger])
 
     def operate(self, step: FlowStep) -> None:
         """现在手动执行一次点击、滑动或返回键：用于在页面上录制动作。不在点击期间或
@@ -1759,10 +1769,11 @@ class WhackEngine:
 
     def _triggers_json(self, run: _Run | None, now: float) -> list[dict[str, Any]]:
         """每个触发条件现在的情况（在锁下）：最新一帧上它的条件满不满足（None：看不出来，或没有
-        连接），以及它还要休息多少秒。"""
+        连接），它还要休息多少秒，以及（只执行一次的）是不是已经执行过、在等条件变化。"""
         states = run.trigger_states if run is not None else {}
         return [{"id": trigger.id, "holds": states.get(trigger.id),
-                 "rest_s": round(self._watcher.resting(trigger.id, now), 1)} for trigger in self.triggers]
+                 "rest_s": round(self._watcher.resting(trigger.id, now), 1),
+                 "spent": self._watcher.spent(trigger.id)} for trigger in self.triggers]
 
     @staticmethod
     def _flow_json(run: _Run | None, now: float) -> dict[str, Any] | None:

@@ -32,6 +32,11 @@
 只在场次期间计数；动作执行完之后（手动执行的也算），绑定它的每个触发条件各自休息自己的
 cooldown_ms；多个同时到期时运行列表中的第一个。
 
+只执行一次（once）：它的动作做完一次之后（手动执行的也算），条件一直满足就不再到期；要等条件
+看得出来地不满足、并持续 hold_ms（至少 GAP_S），之后再满足才会再到期。看不出来的帧不算不满足。
+开始点击时、执行了离开棋盘的动作之后都重新算：新的棋盘上一切重新看。不是只执行一次的（默认）：
+冷却一过、条件还满足就再到期。
+
 坐标点是帧的比例，因此动作适用于设置它时所基于的宽高比的任何帧（frame_width ×
 frame_height；未给出：任意）。离开棋盘的动作（leaves_board，页面上叫「重新计数」，比如切换房间）会判定其上的
 动物（left），下一个棋盘上显示的内容在之前就已经在那里（started_midway），除非它之后才
@@ -153,6 +158,7 @@ class Trigger:
     enabled: bool = True
     hold_ms: int = 500
     cooldown_ms: int = 10_000  # 动作执行完之后，这么久内它不再启动那个动作
+    once: bool = False  # 条件一直满足时只执行一次：要等条件不满足（持续 hold_ms）之后再满足才会再执行
 
 
 # -- JSON ---------------------------------------------------------------------------------------
@@ -180,7 +186,7 @@ def trigger_to_json(trigger: Trigger) -> dict[str, Any]:
     return {
         "id": trigger.id, "flow_id": trigger.flow_id, "enabled": trigger.enabled,
         "conditions": [_condition_to_json(condition) for condition in trigger.conditions],
-        "hold_ms": trigger.hold_ms, "cooldown_ms": trigger.cooldown_ms,
+        "hold_ms": trigger.hold_ms, "cooldown_ms": trigger.cooldown_ms, "once": trigger.once,
     }
 
 
@@ -362,6 +368,7 @@ def trigger_from_json(data: Any, label: str = "触发条件") -> Trigger:
         enabled=_flag(data.get("enabled", True), f"{label}的「启用」"),
         hold_ms=_integer(data.get("hold_ms", 500), FLOW_LIMITS["hold_ms"], f"{label}的持续时间"),
         cooldown_ms=_integer(data.get("cooldown_ms", 10_000), FLOW_LIMITS["cooldown_ms"], f"{label}的冷却时间"),
+        once=_flag(data.get("once", False), f"{label}的「只执行一次」"),
     )
 
 
@@ -521,18 +528,23 @@ def met(conditions: Sequence[Condition], found: Sequence[Sighting], table: Table
 
 
 class FlowWatcher:
-    """逐帧判断哪个触发条件到期：列表顺序中第一个启用的、条件已持续其 hold_ms 且不在休息
-    的触发条件。reset() 让每个条件重新开始计时（场次开始了、动作运行了：屏幕已是另一个了）；
-    rest() 让一个触发条件在某个时间之前不再到期（它的冷却）。"""
+    """逐帧判断哪个触发条件到期：列表顺序中第一个启用的、条件已持续其 hold_ms、不在休息、
+    也不是已经执行过的只执行一次的触发条件。reset() 让每个条件重新开始计时（场次开始了、动作运行了：
+    屏幕已是另一个了）；rest() 让一个触发条件在某个时间之前不再到期（它的冷却）；spend() 记下一个
+    只执行一次的触发条件已经执行过，rearm() 让它们重新算。"""
 
     def __init__(self) -> None:
         self._since: dict[str, float] = {}  # 触发条件 id -> 它的条件从何时起成立
         self._last: dict[str, float] = {}  # 触发条件 id -> 它上次成立的时间
         self._ready_at: dict[str, float] = {}  # 触发条件 id -> 这个时间之前不到期
+        self._spent: set[str] = set()  # 已经执行过的只执行一次的触发条件
+        self._off_since: dict[str, float] = {}  # 其中条件从何时起（看得出来地）不满足
 
     def reset(self) -> None:
+        """每个条件重新开始计时；已经执行过的只执行一次的照旧等条件变化。"""
         self._since.clear()
         self._last.clear()
+        self._off_since.clear()
 
     def rest(self, trigger_id: str, until: float) -> None:
         self._ready_at[trigger_id] = max(self._ready_at.get(trigger_id, -math.inf), until)
@@ -540,6 +552,21 @@ class FlowWatcher:
     def resting(self, trigger_id: str, t: float) -> float:
         """一个触发条件还要休息多少秒；0：不在休息。"""
         return max(0.0, self._ready_at.get(trigger_id, -math.inf) - t)
+
+    def spend(self, trigger_id: str) -> None:
+        """一个只执行一次的触发条件执行过了：条件变化之前它不再到期。"""
+        self._spent.add(trigger_id)
+        self._off_since.pop(trigger_id, None)
+
+    def spent(self, trigger_id: str) -> bool:
+        return trigger_id in self._spent
+
+    def rearm(self, keep: Iterable[str] = ()) -> None:
+        """只执行一次的触发条件都重新算（keep 里的除外）：条件满足够久就又会到期。"""
+        kept = set(keep)
+        self._spent &= kept
+        for trigger_id in [key for key in self._off_since if key not in kept]:
+            del self._off_since[trigger_id]
 
     def due(self, triggers: Iterable[Trigger], t: float, states: Mapping[str, bool | None]) -> Trigger | None:
         """states：每个触发条件在这一帧上满不满足（met）。"""
@@ -551,16 +578,24 @@ class FlowWatcher:
             state = states.get(key)
             last = self._last.get(key)
             if state is None:
-                # 看不出来（奖励遮住了控件）：不算满足，也不算间隔，正在计的时接着计
+                # 看不出来（奖励遮住了控件）：不算满足，也不算间隔，正在计的时接着计；也不算不满足
                 if last is not None and t - last <= GAP_S:
                     self._last[key] = t
                 continue
             if not state:
-                continue  # since 保留：短暂的间隔不会让它重新开始，长的会（见下）
+                # since 保留：短暂的间隔不会让它重新开始，长的会（见下）。执行过的只执行一次的，不满足
+                # 持续得和满足一样久（至少 GAP_S）才算条件变了
+                if key in self._spent:
+                    off = self._off_since.setdefault(key, t)
+                    if t - off >= max(trigger.hold_ms / 1000, GAP_S):
+                        self._spent.discard(key)
+                        del self._off_since[key]
+                continue
+            self._off_since.pop(key, None)
             if last is None or t - last > GAP_S:
                 self._since[key] = t
             self._last[key] = t
-            if (chosen is None and t - self._since[key] >= trigger.hold_ms / 1000
+            if (chosen is None and key not in self._spent and t - self._since[key] >= trigger.hold_ms / 1000
                     and t >= self._ready_at.get(key, -math.inf)):
                 chosen = trigger
         return chosen

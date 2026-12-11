@@ -436,7 +436,7 @@ class FlowCase(WhackCase):
             ("players", "gte", 0), ("player_stake", "gte", 10000), ("stake", "lte", 100), ("balance", "ne", 5000000),
             ("alone", "gte", 0)])
         # 没有连接：每个触发条件都列着，条件看不出来
-        self.assertEqual(self.status()["triggers"], [{"id": name, "holds": None, "rest_s": 0.0}
+        self.assertEqual(self.status()["triggers"], [{"id": name, "holds": None, "rest_s": 0.0, "spent": False}
                                                      for name in ("dragon", "idle", "crowd")])
         for bad_flows, bad_triggers in (
             ([ROOM_SWITCH, {**back, "id": "room"}], []),  # 同一个 id 的两个动作
@@ -497,7 +497,7 @@ class FlowCase(WhackCase):
                          [("f9", "换房间", True, 1280, None), ("hand", "只手动", False, None, None)])
         self.assertEqual(kept["flows"][0]["steps"], old["flows"][0]["steps"])
         self.assertEqual(kept["triggers"], [{
-            "id": "f9", "flow_id": "f9", "enabled": False, "hold_ms": 500, "cooldown_ms": 10000,
+            "id": "f9", "flow_id": "f9", "enabled": False, "hold_ms": 500, "cooldown_ms": 10000, "once": False,
             "conditions": [{"kind": "seen", "classes": ["龙"], "confidence": 0.4, "op": "gte", "value": 0}]}])
         # 只是读：文件还是原样，也没有另存的那一份
         self.assertEqual((directory / "flows.json").read_text(encoding="utf-8"), written)

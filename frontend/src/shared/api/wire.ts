@@ -739,6 +739,8 @@ export type WhackFlowTriggerWire = {
   conditions: WhackFlowConditionWire[]
   hold_ms: number
   cooldown_ms: number
+  /** 条件一直满足时只执行一次：要等条件不满足（持续 hold_ms）之后再满足才再执行。旧后端没有这一项。 */
+  once?: boolean
 }
 
 /** Every field is always sent back; those a kind does not use are at their defaults. */
@@ -833,6 +835,8 @@ export type WhackTriggerStateWire = {
   holds: boolean | null
   /** 冷却还剩几秒；0：不在冷却 */
   rest_s: number
+  /** 只执行一次的已经执行过，在等条件变化。旧后端没有这一项。 */
+  spent?: boolean
 }
 
 /** A change of the stake ordered or under way: no mole is tapped meanwhile. */

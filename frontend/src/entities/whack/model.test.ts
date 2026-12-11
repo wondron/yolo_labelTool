@@ -116,7 +116,7 @@ describe('whack status', () => {
       layoutWidth: 1280, layoutHeight: 800, changes: 3,
     })
     expect(mapped.stake?.log[0]).toMatchObject({ target: 1000, origin: 'auto', fellBack: false, before: 100, after: 1000 })
-    expect(mapped.triggers).toEqual([{ id: 'dragon', holds: null, restS: 4.5 }])
+    expect(mapped.triggers).toEqual([{ id: 'dragon', holds: null, restS: 4.5, spent: false }])  // 没报 spent：没执行过
     // 旧后端不报触发条件的情况：当作没有
     const { triggers: _, ...old } = status()
     expect(toWhackStatus(old)?.triggers).toEqual([])

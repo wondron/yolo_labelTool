@@ -47,6 +47,7 @@ export function TriggerRows({ triggers, flows, states, connected, saving, firing
                 {state && <span className={`wk-trigger-state wk-trigger-${state.tone}`}>{state.text}</span>}
                 {state && ' · '}
                 {trigger.cooldownMs > 0 ? `执行后 ${secondsText(trigger.cooldownMs)} 秒内不再触发` : '执行后没有冷却'}
+                {trigger.once ? ' · 只执行一次（条件变了才再执行）' : ''}
                 {trigger.enabled ? '' : ' · 已关闭'}
               </p>
             </div>

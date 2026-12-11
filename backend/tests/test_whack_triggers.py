@@ -18,10 +18,14 @@ UP = {  # 动作：点一下倍率右边的箭头，升一档
     "id": "up", "name": "升一档", "leaves_board": False, "frame_width": FRAME[0], "frame_height": FRAME[1],
     "steps": [{"kind": "tap", "x": TABLE_HUD.up[0], "y": TABLE_HUD.up[1]}, {"kind": "wait", "ms": 200}],
 }
+NAP = {  # 动作：什么都不点，等一下（只看它执行了几次）
+    "id": "nap", "name": "等一下", "leaves_board": False, "steps": [{"kind": "wait", "ms": 100}],
+}
 
 
-def when(name: str, flow: str, *conditions: dict, hold_ms: int = 200, cooldown_ms: int = 60000) -> dict:
-    return {"id": name, "flow_id": flow, "conditions": list(conditions), "hold_ms": hold_ms, "cooldown_ms": cooldown_ms}
+def when(name: str, flow: str, *conditions: dict, hold_ms: int = 200, cooldown_ms: int = 60000, **more) -> dict:
+    return {"id": name, "flow_id": flow, "conditions": list(conditions), "hold_ms": hold_ms, "cooldown_ms": cooldown_ms,
+            **more}
 
 
 class TableTriggerCase(StakeCase):
@@ -113,6 +117,47 @@ class TableTriggerCase(StakeCase):
         status = self.status()
         self.assertEqual((game.table.taps, game.table.stake, len(status["flow_runs"])), (["up"], 1000, 1))
         self.assertEqual((status["triggers"][0]["holds"], status["triggers"][0]["rest_s"]), (False, 0.0))
+
+    def test_once_while_we_are_alone(self) -> None:
+        """「只有自己 → 执行」只执行一次：一直只有自己就不再执行（冷却是 0 也一样）；来了人、又走了，
+        才再执行一次。"""
+        game = self.game([Spawn(0.3, 0, MOUSE, 999, lifetime=LONG)])
+        self.fast()
+        self.put_flows([NAP], [when("alone", "nap", {"kind": "alone"}, hold_ms=300, cooldown_ms=0, once=True)])
+        self.connect(game)
+        self.begin()
+        [run] = self.done()["flow_runs"]
+        self.assertEqual((run["trigger_id"], run["status"]), ("alone", "done"))
+        time.sleep(1.5)
+        status = self.status()
+        self.assertEqual((len(status["flow_runs"]), self.state("alone")["holds"], self.state("alone")["spent"]),
+                         (1, True, True))
+        game.table.seats[0] = 1000  # 有人坐下：不满足够 0.3 s，就算条件变了
+        self.wait_for(lambda status: status["triggers"][0]["holds"] is False and not status["triggers"][0]["spent"])
+        self.assertEqual(len(self.status()["flow_runs"]), 1)
+        game.table.seats[0] = None  # 他又走了
+        self.done(runs=2)
+        time.sleep(1.0)
+        self.assertEqual((len(self.status()["flow_runs"]), self.state("alone")["spent"]), (2, True))
+
+    def test_once_counts_a_run_by_hand_and_starts_over_in_another_room(self) -> None:
+        """手动执行它的动作也算执行过；执行了换房间（重新计数的动作）之后重新算：新房间里只有自己，再执行一次。"""
+        game = self.game([Spawn(0.3, 0, MOUSE, 999, lifetime=LONG)])
+        game.door, game.next_room = DOOR, [Spawn(0.0, 3, MOUSE, 999, lifetime=LONG)]
+        self.fast()
+        self.put_flows([NAP, ROOM], [when("alone", "nap", {"kind": "alone"}, hold_ms=300, cooldown_ms=0, once=True)])
+        self.connect(game)
+        self.begin()
+        self.done()
+        self.client.post("/api/whack/flows/nap/run")
+        self.done(runs=2)
+        time.sleep(1.0)
+        self.assertEqual((len(self.status()["flow_runs"]), self.state("alone")["spent"]), (2, True))
+        self.client.post("/api/whack/flows/room/run")
+        runs = self.done(runs=4)["flow_runs"]  # 最新的在前
+        self.assertEqual([(run["flow_id"], run["trigger"]) for run in runs],
+                         [("nap", "auto"), ("room", "manual"), ("nap", "manual"), ("nap", "auto")])
+        self.assertEqual(game.rooms, 1)
 
     def test_somebody_sitting_down_while_the_stake_is_up(self) -> None:
         """自动倍率 升着倍率打大怪时来了人，触发条件把我们带去另一个房间：那里的小怪只按最低档点。"""

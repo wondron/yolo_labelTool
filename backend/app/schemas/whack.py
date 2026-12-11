@@ -231,6 +231,8 @@ class WhackFlowTriggerItem(BaseModel):
                          description="条件要持续多久（中间偶尔漏一两帧不算断）")
     cooldown_ms: int = Field(10000, ge=FLOW_LIMITS["cooldown_ms"][0], le=FLOW_LIMITS["cooldown_ms"][1],
                              description="它的动作执行完（不论成败，手动执行的也算）后这么久内，它不再启动这个动作")
+    once: bool = Field(False, description="条件一直满足时只执行一次：动作做完一次后，要等条件不满足并持续 hold_ms，"
+                                          "之后再满足才会再执行；false：冷却一过、条件还满足就再执行")
 
 
 class WhackFlowButtonItem(BaseModel):
@@ -510,6 +512,7 @@ class WhackTriggerStateItem(BaseModel):
     holds: bool | None = Field(description="最新一帧上它的条件满不满足（不看已持续多久，也不看启用没有）；null：看不出来"
                                            "（游戏的控件被挡住或读不了），或没有连接")
     rest_s: float = Field(description="冷却还剩几秒；0：不在冷却")
+    spent: bool = Field(False, description="只执行一次的触发条件已经执行过，在等条件变化（不满足够久之后再满足）")
 
 
 class WhackStakeChange(BaseModel):

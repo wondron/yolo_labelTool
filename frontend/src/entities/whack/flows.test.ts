@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackFlowTriggerWire, WhackFlowWire } from '../../shared/api'
 import {
-  blankCondition, blankFlow, blankStep, blankTrigger, buttonHome, changeConditionKind, changeStepKind, conditionSummary,
-  flowFits, flowProblem, flowRunText, parseSeconds, recordedSteps, secondsText, stepSummary, toFlowLog, toFlowRun,
-  toFlowsBody, toOperateBody, toTriggerState, toWhackFlows, triggerProblem, triggerStateText, triggerSummary,
-  triggersOf, withoutFlow, type WhackCondition, type WhackFlow, type WhackTrigger,
+  ONCE_MIN_CHANGE_MS, blankCondition, blankFlow, blankStep, blankTrigger, buttonHome, changeConditionKind,
+  changeStepKind, conditionSummary, flowFits, flowProblem, flowRunText, onceChangeMs, parseSeconds, recordedSteps,
+  secondsText, stepSummary, toFlowLog, toFlowRun, toFlowsBody, toOperateBody, toTriggerState, toWhackFlows,
+  triggerProblem, triggerStateText, triggerSummary, triggersOf, withoutFlow, type WhackCondition, type WhackFlow,
+  type WhackTrigger,
 } from './flows'
 
 const ROOM: WhackFlowWire = {
@@ -25,7 +26,7 @@ const ON_DRAGON: WhackFlowTriggerWire = {
     { kind: 'seen', classes: ['龙'], confidence: 0.6, op: 'gte', value: 0 },
     { kind: 'balance', classes: [], confidence: 0.5, op: 'lte', value: 500_000 },
   ],
-  hold_ms: 500, cooldown_ms: 20_000,
+  hold_ms: 500, cooldown_ms: 20_000, once: true,
 }
 
 function body(flows: unknown[], triggers: unknown[] = []) {
@@ -50,7 +51,7 @@ describe('flows on the wire', () => {
     expect([room.frameWidth, room.frameHeight]).toEqual([1280, 592])
     expect(room.button).toEqual({ x: 0.9, y: 0.15 })
     expect(book.triggers).toEqual([{
-      id: 'dragon', flowId: 'room', enabled: true, holdMs: 500, cooldownMs: 20_000,
+      id: 'dragon', flowId: 'room', enabled: true, holdMs: 500, cooldownMs: 20_000, once: true,
       conditions: [
         { kind: 'seen', classes: ['龙'], confidence: 0.6, op: 'gte', value: 0 },
         { kind: 'balance', classes: [], confidence: 0.5, op: 'lte', value: 500_000 },
@@ -94,9 +95,19 @@ describe('flows on the wire', () => {
   })
 
   it('读每个触发条件现在的情况', () => {
-    expect(toTriggerState({ id: 'dragon', holds: true, rest_s: 3.2 })).toEqual({ id: 'dragon', holds: true, restS: 3.2 })
-    expect(toTriggerState({ id: 'dragon', holds: null, rest_s: 0 })).toEqual({ id: 'dragon', holds: null, restS: 0 })
+    expect(toTriggerState({ id: 'dragon', holds: true, rest_s: 3.2, spent: true }))
+      .toEqual({ id: 'dragon', holds: true, restS: 3.2, spent: true })
+    // 旧后端没有 spent：当作没执行过
+    expect(toTriggerState({ id: 'dragon', holds: null, rest_s: 0 })).toEqual({ id: 'dragon', holds: null, restS: 0, spent: false })
     expect(toTriggerState({ id: 'dragon', holds: true })).toBeNull()
+  })
+
+  it('旧后端的触发条件没有「只执行一次」：当作不勾', () => {
+    const { once: _once, ...old } = ON_DRAGON
+    const [read] = toWhackFlows(body([ROOM], [old]))!.triggers
+    expect(read.once).toBe(false)
+    expect(toFlowsBody({ flows: [], triggers: [read] }).triggers[0].once).toBe(false)
+    expect(blankTrigger('room').once).toBe(false)
   })
 
   it('sends only what the device can do at once', () => {
@@ -242,13 +253,21 @@ describe('what the page says', () => {
   })
 
   it('说出一个触发条件现在怎么样', () => {
-    expect(triggerStateText({ id: 'a', holds: true, restS: 0 }, false)).toBeNull()  // 没有连接
+    const state = { id: 'a', holds: true, restS: 0, spent: false }
+    expect(triggerStateText(state, false)).toBeNull()  // 没有连接
     expect(triggerStateText(undefined, true)).toBeNull()
-    expect(triggerStateText({ id: 'a', holds: true, restS: 0 }, true)).toEqual({ tone: 'holds', text: '现在满足' })
-    expect(triggerStateText({ id: 'a', holds: false, restS: 0 }, true)).toEqual({ tone: 'not', text: '现在不满足' })
-    expect(triggerStateText({ id: 'a', holds: null, restS: 0 }, true)).toEqual({ tone: 'unsure', text: '现在看不出来' })
-    expect(triggerStateText({ id: 'a', holds: true, restS: 7.2 }, true))
-      .toEqual({ tone: 'rest', text: '现在满足，冷却还剩 8 秒' })
+    expect(triggerStateText(state, true)).toEqual({ tone: 'holds', text: '现在满足' })
+    expect(triggerStateText({ ...state, holds: false }, true)).toEqual({ tone: 'not', text: '现在不满足' })
+    expect(triggerStateText({ ...state, holds: null }, true)).toEqual({ tone: 'unsure', text: '现在看不出来' })
+    expect(triggerStateText({ ...state, restS: 7.2 }, true)).toEqual({ tone: 'rest', text: '现在满足，冷却还剩 8 秒' })
+    // 只执行一次的、已经执行过的：满足也不会执行，不显示成「马上要执行」
+    expect(triggerStateText({ ...state, spent: true }, true)).toEqual({ tone: 'rest', text: '现在满足，已执行过一次' })
+    expect(triggerStateText({ ...state, holds: false, spent: true, restS: 2.5 }, true))
+      .toEqual({ tone: 'not', text: '现在不满足，已执行过一次，冷却还剩 3 秒' })
+  })
+
+  it('只执行一次的：条件不满足要和满足一样久才算变了，至少 0.3 秒', () => {
+    expect([onceChangeMs(5000), onceChangeMs(500), onceChangeMs(0)]).toEqual([5000, 500, ONCE_MIN_CHANGE_MS])
   })
 
   it('sums up steps', () => {

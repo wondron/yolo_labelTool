@@ -119,6 +119,8 @@ export interface WhackTrigger {
   holdMs: number
   /** 动作执行完之后（手动执行的也算），这么久内它不再启动那个动作 */
   cooldownMs: number
+  /** 条件一直满足时只执行一次：执行过以后，要等条件不满足（持续 holdMs）之后再满足才再执行 */
+  once: boolean
 }
 
 export interface WhackFlowStep {
@@ -198,6 +200,8 @@ export interface WhackTriggerState {
   holds: boolean | null
   /** 冷却还剩几秒；0：不在冷却 */
   restS: number
+  /** 只执行一次的已经执行过，在等条件变化 */
+  spent: boolean
 }
 
 // --- reading ---
@@ -242,7 +246,7 @@ export function toWhackTrigger(value: unknown): WhackTrigger | null {
     if (!condition) return null
     conditions.push(condition)
   }
-  return { id, flowId, conditions, holdMs, cooldownMs, enabled: body.enabled !== false }
+  return { id, flowId, conditions, holdMs, cooldownMs, enabled: body.enabled !== false, once: body.once === true }
 }
 
 export function toTriggerState(value: unknown): WhackTriggerState | null {
@@ -250,7 +254,10 @@ export function toTriggerState(value: unknown): WhackTriggerState | null {
   const id = asText(body?.id)
   const restS = asFiniteNumber(body?.rest_s)
   if (!body || !id || restS === null) return null
-  return { id, restS: Math.max(0, restS), holds: typeof body.holds === 'boolean' ? body.holds : null }
+  return {
+    id, restS: Math.max(0, restS), holds: typeof body.holds === 'boolean' ? body.holds : null,
+    spent: body.spent === true,
+  }
 }
 
 function toStep(value: unknown): WhackFlowStep | null {
@@ -392,6 +399,7 @@ function toTriggerWire(trigger: WhackTrigger): WhackFlowTriggerWire {
     })),
     hold_ms: trigger.holdMs,
     cooldown_ms: trigger.cooldownMs,
+    once: trigger.once,
   }
 }
 
@@ -467,7 +475,10 @@ export function changeConditionKind(condition: WhackCondition, kind: WhackCondit
 
 /** 一个新的触发条件，绑定这个动作。 */
 export function blankTrigger(flowId: string): WhackTrigger {
-  return { id: newTriggerId(), flowId, enabled: true, conditions: [blankCondition('seen')], holdMs: 500, cooldownMs: 10_000 }
+  return {
+    id: newTriggerId(), flowId, enabled: true, conditions: [blankCondition('seen')], holdMs: 500, cooldownMs: 10_000,
+    once: false,
+  }
 }
 
 /** 绑定这个动作的触发条件。 */
@@ -623,9 +634,19 @@ export type TriggerTone = 'holds' | 'not' | 'unsure' | 'rest'
 export function triggerStateText(state: WhackTriggerState | null | undefined, connected: boolean): { tone: TriggerTone; text: string } | null {
   if (!connected || !state) return null
   const rest = state.restS > 0 ? `，冷却还剩 ${Math.ceil(state.restS)} 秒` : ''
-  if (state.holds === null) return { tone: 'unsure', text: `现在看不出来${rest}` }
-  if (!state.holds) return { tone: 'not', text: `现在不满足${rest}` }
-  return { tone: state.restS > 0 ? 'rest' : 'holds', text: `现在满足${rest}` }
+  // 只执行一次的、已经执行过的：条件满足也不会执行，等条件变化
+  const spent = state.spent ? '，已执行过一次' : ''
+  if (state.holds === null) return { tone: 'unsure', text: `现在看不出来${spent}${rest}` }
+  if (!state.holds) return { tone: 'not', text: `现在不满足${spent}${rest}` }
+  return { tone: state.restS > 0 || state.spent ? 'rest' : 'holds', text: `现在满足${spent}${rest}` }
+}
+
+/** 只执行一次的：条件不满足至少要这么久才算变了（漏一两帧不算，同后端的 GAP_S）。 */
+export const ONCE_MIN_CHANGE_MS = 300
+
+/** 只执行一次的触发条件执行过以后，条件要不满足多久才算变了：和满足要持续的一样久，至少 ONCE_MIN_CHANGE_MS。 */
+export function onceChangeMs(holdMs: number): number {
+  return Math.max(holdMs, ONCE_MIN_CHANGE_MS)
 }
 
 export function flowHasPoints(flow: Pick<WhackFlow, 'steps'>): boolean {
