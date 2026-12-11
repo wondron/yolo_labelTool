@@ -50,9 +50,10 @@ _STOOD_UP_S 的大怪并没有被打倒，或者它那个类型的另一只立�
                       另一只动物，并且到那时没有击杀特效。对于没有存活时长的
                       类型：没有击杀特效就消失
     大怪    killed    它的奖励（「X奖励」）来了：我们的。无论大怪站在哪里，奖励都大大地显示在
-                      屏幕中央，因此它按类型归给等待它的大怪：被打倒的那只，
+                      屏幕中央（白熊的在它站的地方），因此它按类型归给等待它的大怪：被打倒的那只，
                       否则可能正在倒下的那只，否则该类型唯一的那只。只归给奖励出来之前
-                      我们点过的大怪：一下都没点过的不是我们打倒的（被读成「X奖励」的是别的画面）
+                      我们点过的大怪：一下都没点过的不是我们打倒的（被读成「X奖励」的是别的画面）。
+                      隔了一会儿又认出来的同一类奖励还是刚才那个，只有又一只被打倒的同类能领它
             stolen    被打倒后，在关于它的最后一个迹象（它自己，或它飘走的「X打掉」）之后的
                       reward_wait 内没有奖励，或者另一只动物先出现在它的位置上。有自己的
                       被抢类别的大怪（「白熊被抢」）只凭那个类别算被抢。没被打倒、在奖励页
@@ -63,7 +64,9 @@ _STOOD_UP_S 的大怪并没有被打倒，或者它那个类型的另一只立�
 
 奖励流程。我们打倒一只大怪之后依次是：它的「X打掉」（棋盘还亮着）→ 它的奖励「X奖励」→「奖励结算」
 （压暗的棋盘上显示赢了多少；狮子、牛魔王、火焰鸟、腾蛇共用这一个类别，「钥匙奖励」后面也是它）→
-棋盘回来。白熊和龙龟的奖励后面没有结算（NO_SETTLEMENT）：奖励一消失棋盘就回来。我们点过的大怪
+棋盘回来。白熊和龙龟的奖励后面没有结算（NO_SETTLEMENT）：奖励一消失棋盘就回来。白熊的奖励（被抢
+也一样）就在它站的地方演，跳起来砸三下；模型有时把开头那一跳读成白熊本身，那是它的奖励动画，不是
+新来的一只，不跟踪也不点（_encore）。我们点过的大怪
 被打倒（或可能正在倒下）之后、它的结果出来之前，什么都不点（reward_due）：奖励页随时会出来，
 尽管棋盘还亮着（「龙龟打掉」和「龙龟奖励」之间有将近 1 s 是这样）。没点过的大怪不算：打倒它的
 不是我们，奖励不会来。从一只大怪的奖励出来到这一页结束，屏幕上是它的奖励页（paying）：结算牌子
@@ -111,7 +114,7 @@ _STOOD_UP_S 的大怪并没有被打倒，或者它那个类型的另一只立�
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -182,7 +185,11 @@ _FALL_WAIT_S = 1.5
 # 被当作已打倒、却在它的位置上又站了这么久、身上没有它的「X打掉」的大怪，
 # 没有被打倒：被打倒的只会再出现一会儿
 _STOOD_UP_S = 2.0
-_REPEAT_S = 5.0  # 间隔之后这么长时间之内再次看到的奖励或被抢类别是同一个
+_REPEAT_S = 5.0  # 间隔之后这么长时间之内再次看到的奖励或被抢类别是同一个：只有又一只被打倒的同类能领它
+# 刚领了奖励（或被抢）的大怪站过的位置上，它的奖励最后被看到之后这么久以内看到的它那个类型，是它的奖励
+# 动画（_encore）。第 22–27 次里，被读成白熊的那一跳最晚在奖励最后被认出后 0.65 s 结束；而奖励动画结束
+# 后约 1 s，那个位置上就可能出来下一只大怪（别的类型，最早在奖励首次出现后 5.0 s）
+_ENCORE_S = 2.0
 
 
 def region_slot(index: int) -> int:
@@ -460,6 +467,9 @@ class Tracker:
         self._reward_seen = -math.inf  # 奖励最后一次被认出的时间
         self._board_seen = -math.inf  # 棋盘上最后一次看到动物的时间
         self._given: dict[int, float] = {}  # 奖励或被抢类别的类别 -> 上次看到一个已分配出去的时间
+        # 大怪位置 -> 刚在那里被判定的大怪领到的奖励或被抢类别。白熊的奖励就在它站的地方演，模型有时把
+        # 这段动画读成白熊本身（_encore）
+        self._decided_at: dict[int, int] = {}
         # 屏幕上的奖励页是我们打掉的哪只大怪的：(它的 uid, 它的奖励的类别, 这个奖励最后被看到的时间)
         self._paying: tuple[int, int, float] | None = None
         self._bonus_seen = -math.inf  # 额外奖励（钥匙）最后被看到的时间：它后面的结算是宝库的，不是大怪的
@@ -642,6 +652,7 @@ class Tracker:
             self._finish(mole, MoleOutcome.KILLED if role is not None else MoleOutcome.UNCERTAIN, t, out, role=role)
         self._pending, self._effects, self._ends = [], [], []
         self._given.clear()
+        self._decided_at.clear()
         self._cover = self._hold = None
         self._paying, self._settlement, self._bonus_seen = None, None, -math.inf
         self._reward_until = self._settle_by = self._reward_seen = self._board_seen = self._hold_until = -math.inf
@@ -675,7 +686,7 @@ class Tracker:
         self._last_t = t
         self.frames += 1
         found = self.dedupe(detections)
-        seen_in, effects, board = self._assign(found, width, height)
+        seen_in, effects, board = self._assign(found, width, height, t)
         self._follow_effects(effects, t, image)
         covered = self._follow_cover(t, board)
         self._follow_dragon(t, found)
@@ -727,11 +738,12 @@ class Tracker:
         for mole in self._pending:
             mole.mark(reason)
 
-    def _assign(self, detections: Sequence[Detection], width: int, height: int
+    def _assign(self, detections: Sequence[Detection], width: int, height: int, t: float
                 ) -> tuple[dict[int, Seen], list[tuple[Seen, ClassRole]], bool]:
         """每只小怪归到它底部中央附近最近的洞（除非有大怪站在那个
         洞上），每只大怪归到它的位置，每个槽位取最确定的一个；证据另算。其他一切不
-        跟踪。最后一项：棋盘上看到了动物，站着的大怪的洞里那些不跟踪的小怪也算（棋盘露出来了）。"""
+        跟踪，刚领了奖励的大怪在原地演的奖励动画（_encore）也不跟踪。最后一项：棋盘上看到了动物，
+        站着的大怪的洞里那些不跟踪的小怪也算（棋盘露出来了）。"""
         config = self.config
         aspect = width / height if height else 1.0
         points, radius = self.holes.points, self.holes.radius
@@ -750,6 +762,8 @@ class Tracker:
             if role not in TARGET_ROLES or found.confidence < config.confidence:
                 continue
             if role is ClassRole.BOSS:
+                if self._encore(seen, aspect, t):
+                    continue
                 index: int | None = self._place(seen, aspect)
             else:
                 anchor_x, anchor_y = (found.x1 + found.x2) / 2, found.y2
@@ -769,15 +783,32 @@ class Tracker:
                 slots[index] = seen
         return slots, effects, board
 
-    def _place(self, seen: Seen, aspect: float) -> int:
-        """在这里看到的大怪归到哪个大怪槽位：最近的位置；但与它共享一个洞、
-        且那里已有大怪站着的位置（不能有两只），或这个类型的大怪刚离开的位置（它可能回来），优先。"""
+    def _distance_to(self, seen: Seen, aspect: float) -> Callable[[int], float]:
+        """看到的大怪离每个大怪位置多远：槽位 -> 距离（以帧高为单位）。"""
         x, y = _center(seen.box)
 
         def distance(slot: int) -> float:
             region = self._regions[slot]
             return math.hypot((x - region.x) * aspect, y - region.y)
 
+        return distance
+
+    def _encore(self, seen: Seen, aspect: float, t: float) -> bool:
+        """这是刚被判定的大怪在原地演的奖励动画，不是新来的一只：最靠近的位置上刚有一只它这个类型的
+        大怪领了奖励（或被抢），那个奖励最后被看到还不到 _ENCORE_S。白熊的奖励（被抢也一样）就在它站
+        的地方演：跳起来砸三下。模型时不时把开头那一跳读成白熊本身：第 22–27 次我们打掉的 108 只白熊
+        里有 16 只这样，奖励首次出现后 0.04–0.13 s 开始、读了 0.2–0.5 s，之后又读成奖励。以前它被当成
+        新来的一只，被点一两下，再次出现的奖励就记到了它头上（第 27 次 #23610）。别的类型不受影响：
+        奖励动画一结束，那个位置上就可能出来下一只别的大怪。"""
+        distance = self._distance_to(seen, aspect)
+        shown = self._decided_at.get(min(self._regions, key=distance))
+        return (shown is not None and self._boss_of.get(shown) == seen.class_id
+                and t - self._given.get(shown, -math.inf) <= _ENCORE_S)
+
+    def _place(self, seen: Seen, aspect: float) -> int:
+        """在这里看到的大怪归到哪个大怪槽位：最近的位置；但与它共享一个洞、
+        且那里已有大怪站着的位置（不能有两只），或这个类型的大怪刚离开的位置（它可能回来），优先。"""
+        distance = self._distance_to(seen, aspect)
         nearest = min(self._regions, key=distance)
         sharing = self._sharing[nearest]
         standing = [slot for slot in sharing if self._slots[slot].mole is not None]
@@ -1332,15 +1363,19 @@ class Tracker:
         无论大怪站在哪里都显示在同一处，因此它在哪里说明不了什么。它可能属于两只大怪时：两只都不
         计入。奖励只给它出来之前我们点过的大怪：打倒它的那一下得是我们的。模型偶尔把别的画面读成
         「X奖励」（宝库开出的奖，钥匙之后的那一页），场上那只 X 我们却一下都没点过：那不是它的奖励，
-        它接着在场上，奖励页过后接着点、接着数；之后才点的也不算（_ours）。"""
+        它接着在场上，奖励页过后接着点、接着数；之后才点的也不算（_ours）。
+
+        刚分出去的那个隔了一会儿又被看到（_REPEAT_S 以内），还是那一个：只有又一只被打倒的同类能领它，
+        站着的同类不能（场上两只白熊，左边那只的奖励中间有大半秒没认出来，再认出来时不是右边那只的）。"""
         kind = self._boss_of.get(effect.class_id)
         bosses = [m for m in self._bosses() if m.t_appear <= effect.t_first]
         if effect.role is ClassRole.BOSS_REWARD:
             bosses = [m for m in bosses if self._ours(m, effect.t_first)]
         same = [m for m in bosses if kind is not None and m.leading()[0] == kind]
-        chosen = self._down(same) or same
+        again = t - self._given.get(effect.class_id, -math.inf) <= _REPEAT_S
+        chosen = self._down(same) or ([] if again else same)
         if not chosen:
-            if t - self._given.get(effect.class_id, -math.inf) <= _REPEAT_S:
+            if again:
                 effect.owner = -1  # 已经分出去的那个，间隔之后再次看到
                 return
             chosen = self._down(bosses)  # 大怪的类型被误读
@@ -1355,6 +1390,7 @@ class Tracker:
         effect.owner = boss.uid
         boss.effect = effect
         boss.verdict = ClassRole.KILL_SELF if effect.role is ClassRole.BOSS_REWARD else ClassRole.KILL_OTHER
+        self._decided_at[boss.slot] = effect.class_id  # 它的奖励动画可能就在这里演（_encore）
         if effect.role is ClassRole.BOSS_REWARD:
             self._paying = (boss.uid, effect.class_id, t)  # 从现在到奖励页结束，屏幕上是它的奖励
         slot = self._slots.get(boss.slot)

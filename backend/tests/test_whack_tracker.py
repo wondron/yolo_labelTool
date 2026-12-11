@@ -1803,6 +1803,97 @@ class SettlementCase(_Lifetimes):
         self.tracker.leave(feed.t)
         self.assertEqual((self.tracker.paying, self.tracker.settlement), (None, None))
 
+    # -- 白熊的奖励在它站的地方演 --------------------------------------------------------------
+
+    def bear_down(self, place: int = LEFT) -> None:
+        """点过的白熊被打倒：它的「白熊打掉」在它所站的位置显示半秒，然后约 1 s 什么都认不出，
+        奖励才出来（第 27 次里约 1.2 s）。"""
+        feed = self.feed
+        feed.frames(10, boss(place, BEAR))
+        feed.tap(place)
+        feed.frames(3, boss(place, BEAR))
+        feed.seconds(0.5, hit(place, BEAR_HIT))
+        feed.seconds(1.0)
+
+    @staticmethod
+    def bear_show(place: int, class_id: int = BEAR_REWARD):
+        """白熊的奖励（别人打倒的是「白熊被抢」）：它在原地跳起来砸三下，框就在它站的地方。"""
+        return detection(class_id, BOSS_BOXES[place], 0.8)
+
+    @staticmethod
+    def jumping_bear(place: int):
+        """砸之前跳起来的白熊，被模型读成了白熊本身：框比它站着时稍高。"""
+        x1, y1, x2, y2 = BOSS_BOXES[place]
+        return detection(BEAR, (x1, y1 - 0.03, x2, y2 - 0.04), 0.9)
+
+    def test_the_white_bear_jumping_in_its_reward_is_not_another_one(self) -> None:
+        """第 27 次 #23610：白熊的奖励出来一帧之后，模型把跳起来的它读成了白熊本身，0.6 s 后又读成
+        奖励。那不是新来的一只：不点它，奖励也不会再记给它一次。"""
+        feed = self.feed
+        self.bear_down(LEFT)
+        feed.frame(self.bear_show(LEFT))
+        tapped = 0
+        for _ in range(18):  # 0.6 s
+            feed.frame(self.jumping_bear(LEFT))
+            if any(target.slot == LEFT for target in self.tracker.targets()):  # 引擎会去点
+                feed.tap(LEFT)
+                tapped += 1
+        feed.seconds(3.0, self.bear_show(LEFT))
+        feed.seconds(3.0, mouse(9))
+        self.assertEqual(tapped, 0)
+        self.assertEqual([(m.slot, m.class_name, m.outcome, m.effect_class, len(m.clicks))
+                          for m in feed.settled if m.slot < 0],
+                         [(LEFT, "白熊", MoleOutcome.KILLED, "白熊奖励", 1)])
+
+    def test_the_white_bear_jumping_after_somebody_else_took_it_is_not_another_one(self) -> None:
+        """别人打倒的白熊也在原地砸三下（「白熊被抢」），跳起来的它同样不是新来的一只，读得久一点
+        （1 s）也一样。"""
+        feed = self.feed
+        self.bear_down(LEFT)
+        feed.frame(self.bear_show(LEFT, BEAR_STOLEN))
+        feed.seconds(1.0, self.jumping_bear(LEFT))
+        self.assertEqual(self.tracker.targets(), [])
+        feed.seconds(3.0, self.bear_show(LEFT, BEAR_STOLEN))
+        feed.seconds(3.0, mouse(9))
+        self.assertEqual([(m.slot, m.outcome, m.effect_role, m.effect_class) for m in feed.settled if m.slot < 0],
+                         [(LEFT, MoleOutcome.KILLED, ClassRole.KILL_OTHER, "白熊被抢")])
+
+    def test_a_reward_seen_again_is_not_for_another_of_its_kind_still_standing(self) -> None:
+        """两只白熊都点过，左边那只被打倒、领了奖励。奖励中间有大半秒没认出来，再认出来时还是左边那只
+        的：右边那只没倒，不能领。奖励页过后接着点右边那只。"""
+        feed = self.feed
+        feed.frames(10, boss(LEFT, BEAR), boss(RIGHT, BEAR))
+        feed.tap(LEFT)
+        feed.tap(RIGHT)
+        feed.frames(3, boss(LEFT, BEAR), boss(RIGHT, BEAR))
+        feed.seconds(0.5, hit(LEFT, BEAR_HIT), boss(RIGHT, BEAR))
+        feed.seconds(0.5, self.bear_show(LEFT), boss(RIGHT, BEAR))
+        feed.seconds(0.8, boss(RIGHT, BEAR))  # 这一会儿没认出奖励
+        feed.seconds(2.0, self.bear_show(LEFT), boss(RIGHT, BEAR))
+        feed.seconds(0.5, boss(RIGHT, BEAR))
+        self.assertEqual([(m.slot, m.outcome, m.effect_class) for m in feed.settled],
+                         [(LEFT, MoleOutcome.KILLED, "白熊奖励")])
+        self.assertEqual([target.slot for target in self.tracker.targets()], [RIGHT])
+
+    def test_a_white_bear_in_the_same_place_after_its_reward_is_a_new_one(self) -> None:
+        """奖励最后被看到 2 s 以后，同一个位置上出来的白熊是新的一只：照常认、照常点。"""
+        feed = self.feed
+        self.bear_down(LEFT)
+        feed.seconds(3.0, self.bear_show(LEFT))
+        feed.seconds(2.2, mouse(9))
+        feed.frames(10, boss(LEFT, BEAR), mouse(9))
+        self.assertEqual([target.slot for target in self.tracker.targets() if target.slot < 0], [LEFT])
+
+    def test_another_kind_in_the_same_place_right_after_the_reward_is_a_new_one(self) -> None:
+        """白熊的奖励动画一结束，那个位置上就可能出来下一只别的大怪（最早在奖励首次出现后 5.0 s）：
+        它照常认、照常点。"""
+        feed = self.feed
+        self.bear_down(LEFT)
+        feed.seconds(3.0, self.bear_show(LEFT))
+        feed.seconds(0.4, mouse(9))
+        feed.frames(10, boss(LEFT, LION), mouse(9))
+        self.assertEqual([target.slot for target in self.tracker.targets() if target.slot < 0], [LEFT])
+
 
 class FlowCase(unittest.TestCase):
     """切换房间的流程离开棋盘（leave）；在屏幕上做别的事的流程遮住
