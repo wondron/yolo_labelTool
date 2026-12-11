@@ -71,7 +71,14 @@ _STOOD_UP_S 的大怪并没有被打倒，或者它那个类型的另一只立�
 尽管棋盘还亮着（「龙龟打掉」和「龙龟奖励」之间有将近 1 s 是这样）。没点过的大怪不算：打倒它的
 不是我们，奖励不会来。从一只大怪的奖励出来到这一页结束，屏幕上是它的奖励页（paying）：结算牌子
 （settlement）上写着的金币是它赢的，引擎凭这个把读到的数记到它头上（app.services.whack.payout）。
-钥匙后面的结算是宝库的，单独出来的结算也不属于谁。
+单独出来的结算不属于谁。
+
+随机奖励（「钥匙奖励」：每一下攻击都有一点机会得到）。钥匙先在亮着的棋盘上飞一会儿，接着是宝库开奖
+的那一页（三档奖：小奖、大奖、巨奖；模型也把这一页认成「钥匙奖励」），开出来以后是写着开出多少的
+「奖励结算」，然后棋盘回来。钥匙被认出 _BONUS_FRAMES 帧算一次（Bonus，场次中的交给引擎记下来：
+take_bonuses）；中间认不出的一小会儿（不超过 _BONUS_GAP_S），或者一直还在同一个奖励页里，都还是这一次。
+钥匙在这一页里被认出过、又比这一页里大怪的奖励晚，这一页就是它的宝库开奖（bonus_paying）：结算牌子上
+的数是宝库开出的，引擎记到这一次头上。
 
 奖励页（遮挡）。屏幕上有奖励（大怪的「X奖励」、像「钥匙奖励」这样的额外奖励，或它们后面的
 「奖励结算」）时，屏幕不接受点击，被它遮住的东西与已经消失的东西无法区分：什么都不点，期间没有
@@ -190,6 +197,11 @@ _REPEAT_S = 5.0  # 间隔之后这么长时间之内再次看到的奖励或被�
 # 动画（_encore）。第 22–27 次里，被读成白熊的那一跳最晚在奖励最后被认出后 0.65 s 结束；而奖励动画结束
 # 后约 1 s，那个位置上就可能出来下一只大怪（别的类型，最早在奖励首次出现后 5.0 s）
 _ENCORE_S = 2.0
+# 随机奖励（钥匙）在这么多帧中被认出才算来了一次：一两帧的误读不算。标注的录制里，钥匙光是飞过就有 2 s 以上
+_BONUS_FRAMES = 3
+# 随机奖励这么久没被认出之后再被认出，是又一次。同一次里中间会有一小会儿认不出：钥匙飞着时有 0.5 s 左右
+# 认不出（标注的录制），宝库开奖那一页出来之前也可能有
+_BONUS_GAP_S = 5.0
 
 
 def region_slot(index: int) -> int:
@@ -411,6 +423,19 @@ class Settled:
     image_effect: np.ndarray | None
 
 
+@dataclass(slots=True)
+class Bonus:
+    """一次随机奖励（「钥匙奖励」）：钥匙飞过，接着是宝库开奖的那一页。"""
+
+    uid: int  # 和动物的 uid 取自同一个计数，不会撞上
+    class_id: int
+    t_first: float  # 第一次被认出的那一帧
+    t_last: float  # 最后一次被认出的那一帧
+    frames: int = 1
+    counted: bool = False  # 已被认出 _BONUS_FRAMES 帧：算来了一次
+    session_id: int | None = None  # 算来了一次时在点击的场次；None：在场次之外，不记录
+
+
 @dataclass(frozen=True, slots=True)
 class SlotView:
     """页面显示的一个槽位。"""
@@ -473,6 +498,8 @@ class Tracker:
         # 屏幕上的奖励页是我们打掉的哪只大怪的：(它的 uid, 它的奖励的类别, 这个奖励最后被看到的时间)
         self._paying: tuple[int, int, float] | None = None
         self._bonus_seen = -math.inf  # 额外奖励（钥匙）最后被看到的时间：它后面的结算是宝库的，不是大怪的
+        self._bonus: Bonus | None = None  # 最近的一次随机奖励（钥匙）
+        self._bonuses: list[Bonus] = []  # 场次中算来了一次、还没交给引擎的随机奖励（take_bonuses）
         self._settlement: Box | None = None  # 最新一帧里「奖励结算」的框
         # 「龙」：这一次第一次、最后一次被看到的时间和帧数；它的倒计时从 _rush_from 到 _rush_until，
         # 其间场上的动物（和新出来的）最晚在 _rush_until 离场
@@ -654,7 +681,7 @@ class Tracker:
         self._given.clear()
         self._decided_at.clear()
         self._cover = self._hold = None
-        self._paying, self._settlement, self._bonus_seen = None, None, -math.inf
+        self._paying, self._settlement, self._bonus_seen, self._bonus = None, None, -math.inf, None
         self._reward_until = self._settle_by = self._reward_seen = self._board_seen = self._hold_until = -math.inf
         self._dragon_first = self._dragon_last = self._rush_from = self._rush_until = -math.inf
         self._dragon_frames = 0
@@ -713,6 +740,20 @@ class Tracker:
         if self._paying is None or self._cover is None:
             return None
         return self._paying[0] if self._paying[2] >= self._bonus_seen else None
+
+    @property
+    def bonus_paying(self) -> int | None:
+        """屏幕上的奖励页是哪一次随机奖励（钥匙）的宝库开奖：它的 uid。钥匙在这一页里被认出过，又比这一页里
+        大怪的奖励晚。None：现在没有奖励页，这一页是大怪的，或者是单独出来的结算。"""
+        bonus = self._bonus
+        if bonus is None or not bonus.counted or self._cover is None or bonus.t_last < self._cover.start:
+            return None
+        return bonus.uid if self.paying is None else None
+
+    def take_bonuses(self) -> list[Bonus]:
+        """场次中新算来了一次的随机奖励（钥匙），各交出一次：引擎把它们记下来。"""
+        bonuses, self._bonuses = self._bonuses, []
+        return bonuses
 
     @property
     def settlement(self) -> Box | None:
@@ -831,13 +872,17 @@ class Tracker:
             self._board_seen = t
         rewards = [effect for effect in self._effects if effect.role in COVER_ROLES and effect.t_last == t]
         self._settlement = None
-        for effect in rewards:  # 这一页是谁的（paying）
+        bonus: int | None = None  # 这一帧认出的随机奖励（钥匙）的类别
+        for effect in rewards:  # 这一页是谁的（paying、bonus_paying）
             if effect.class_id in self._settlements:
                 self._settlement = effect.box
             elif effect.role is ClassRole.BONUS:
                 self._bonus_seen = t
+                bonus = effect.class_id if bonus is None else min(bonus, effect.class_id)
             elif self._paying is not None and effect.class_id == self._paying[1]:
                 self._paying = (self._paying[0], effect.class_id, t)
+        if bonus is not None:
+            self._see_bonus(bonus, t)
         if rewards:
             self._reward_until = t + _REWARD_GRACE_S
             self._reward_seen = t
@@ -876,6 +921,23 @@ class Tracker:
                 self._floor = None
         self._unseen = [span for span in self._unseen if t - span.end <= _UNSEEN_KEEP_S]
         return rewarded or held
+
+    def _see_bonus(self, class_id: int, t: float) -> None:
+        """这一帧认出了随机奖励（钥匙）。离上次认出不超过 _BONUS_GAP_S，或者屏幕一直还是上次认出它时的那个
+        奖励页，就是同一次；否则是又一次。认出够 _BONUS_FRAMES 帧时算来了一次，场次中的交给引擎。"""
+        bonus = self._bonus
+        if bonus is not None and bonus.class_id == class_id and (
+                t - bonus.t_last <= _BONUS_GAP_S or (self._cover is not None and self._cover.start <= bonus.t_last)):
+            bonus.t_last = t
+            bonus.frames += 1
+        else:
+            self._uid += 1
+            bonus = self._bonus = Bonus(uid=self._uid, class_id=class_id, t_first=t, t_last=t)
+        if not bonus.counted and bonus.frames >= _BONUS_FRAMES:
+            bonus.counted = True
+            if self.session_id is not None:
+                bonus.session_id = self.session_id
+                self._bonuses.append(bonus)
 
     def _lower_floor(self, start: float, until: float) -> None:
         if self._floor is None:

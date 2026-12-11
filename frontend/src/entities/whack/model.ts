@@ -7,7 +7,7 @@ import type {
   WhackEventsResponseWire, WhackFrameSizeWire, WhackHistogramBinWire, WhackHoleStateWire, WhackHolesResponseWire,
   WhackHolesWire, WhackKeyframeModeWire, WhackKeyframesWire, WhackLayoutWire, WhackLoopInfoWire,
   WhackKindWire, WhackModelInfoWire, WhackOutcomeWire, WhackPayoutStatsWire, WhackRecentWire, WhackRegionWire,
-  WhackResultWire,
+  WhackResultWire, WhackBonusWire,
   WhackScrcpyServerWire, WhackSessionRowWire, WhackSessionsResponseWire, WhackSessionWire, WhackSlotWire,
   WhackStakeValueWire, WhackStatsResponseWire, WhackStatusWire, WhackTapWire, WhackTrendAxisWire, WhackTrendBucketWire,
   WhackTrendCellWire, WhackTrendResponseWire, WhackTrendSeriesWire,
@@ -192,6 +192,37 @@ export function payoutSource(entry: WhackPaid): string {
   return entry.result === 'killed' ? '结算页上赢了多少还没读到，或者没读出来' : ''
 }
 
+/** 随机奖励（钥匙）的类别名：钥匙飞过，接着是宝库开奖，最后是写着开出多少的「奖励结算」。 */
+export const KEY_CLASS = '钥匙奖励'
+
+/** 一次随机奖励（钥匙）：它来的时刻、那时的倍率，和宝库开出了多少。 */
+export interface WhackBonus {
+  id: number | null
+  sessionId: number
+  className: string
+  at: string
+  /** 那时的倍率：最后一下点击的（钥匙是一下攻击带来的）；没读到时为 null。 */
+  stake: number | null
+  /** 宝库开出的金币，结算牌子上读到的；还没读到或没读出来时为 null。 */
+  reward: number | null
+  /** 倍数：reward ÷ stake。 */
+  payout: number | null
+}
+
+/** 最近判定里一次随机奖励的「说明」：宝库开出多少 ÷ 那时的倍率；缺什么说什么。 */
+export function bonusNote(bonus: WhackBonus): string {
+  if (bonus.reward === null) return '宝库开出多少还没读到'
+  const won = `宝库开出 ${bonus.reward.toLocaleString('zh-CN')}`
+  return bonus.stake !== null ? `${won} ÷ 倍率 ${bonus.stake.toLocaleString('zh-CN')}` : `${won}，倍率没读到`
+}
+
+/** 它的「倍数」从哪来，给鼠标停留的提示用。 */
+export function bonusSource(bonus: WhackBonus): string {
+  if (bonus.reward === null) return '宝库开奖后结算牌子上开出多少还没读到，或者没读出来'
+  if (bonus.payout === null) return `${bonusNote(bonus)}：算不出倍数`
+  return `${bonusNote(bonus)}。规则里小奖 50 倍、大奖 100 倍，巨奖是奖池的一成`
+}
+
 /** The holes of a boss place as the page numbers them (from 1): 「1·4·5」. */
 export function regionHoles(holes: readonly number[]): string {
   return holes.map(hole => hole + 1).join('·')
@@ -356,7 +387,10 @@ export interface WhackStatus {
   /** 我们点过的大怪被打倒了，它的奖励还没出来（也还没判定被抢）：这期间不点。 */
   rewardDue: boolean
   layout: WhackLayout | null
+  /** 最近判定的动物，最新的在前：小怪、大怪各最多 30 只。 */
   recent: readonly WhackRecent[]
+  /** 最近的随机奖励（钥匙），最新的在前；旧后端没有：[]。 */
+  bonuses: readonly WhackBonus[]
   calibration: WhackCalibration | null
   /** null from a backend that keeps nothing in memory. */
   clip: WhackClip | null
@@ -509,6 +543,20 @@ function toRecent(value: unknown): WhackRecent | null {
   }
 }
 
+function toBonus(value: unknown): WhackBonus | null {
+  const body = untrusted<WhackBonusWire>(value)
+  const sessionId = asCount(body?.session_id)
+  const className = asText(body?.class_name)
+  const at = asText(body?.at)
+  if (!body || sessionId === null || !className || !at) return null
+  return {
+    id: asCount(body.id), sessionId, className, at,
+    stake: asCount(body.stake),
+    reward: asCount(body.reward),
+    payout: asFiniteNumber(body.payout),
+  }
+}
+
 function toRegion(value: unknown): WhackRegion | null {
   const body = untrusted<WhackRegionWire>(value)
   const slot = asInteger(body?.slot)
@@ -597,18 +645,19 @@ export function toWhackStatus(value: unknown): WhackStatus | null {
   const flow = optional(body.flow, toFlowRun)
   const flowRuns = body.flow_runs === undefined ? [] : listOf(body.flow_runs, toFlowLog)  // [] from an older backend
   const triggers = body.triggers === undefined ? [] : listOf(body.triggers, toTriggerState)
+  const bonuses = body.bonuses === undefined ? [] : listOf(body.bonuses, toBonus)  // 旧后端没有
   const stake = optional(body.stake, toStake)
   if (
     device === undefined || model === undefined || loop === undefined || frame === undefined
     || session === undefined || lastSession === undefined || calibration === undefined || layout === undefined
-    || clip === undefined || lowconf === undefined || flow === undefined || !flowRuns || !triggers
+    || clip === undefined || lowconf === undefined || flow === undefined || !flowRuns || !triggers || !bonuses
     || stake === undefined
   ) {
     return null
   }
   return {
-    state, device, model, loop, frame, session, lastSession, slots, recent, calibration, layout, clip, lowconf, flow,
-    flowRuns, triggers, stake,
+    state, device, model, loop, frame, session, lastSession, slots, recent, bonuses, calibration, layout, clip, lowconf,
+    flow, flowRuns, triggers, stake,
     rewardShowing: body.reward_showing === true,
     rewardDue: body.reward_due === true,
     error: asText(body.error),

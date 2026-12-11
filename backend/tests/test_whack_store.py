@@ -268,6 +268,69 @@ class StoreCase(unittest.TestCase):
         again.flush()
         self.assertEqual((session, mole), (2, 10))
 
+    # -- 随机奖励（钥匙） ----------------------------------------------------------------------
+
+    def bonuses(self) -> list[tuple]:
+        connection = sqlite3.connect(self.directory / "whack.db")
+        try:
+            return connection.execute("SELECT id, session_id, class_name, t_appear, stake, reward, payout"
+                                      " FROM bonus_events ORDER BY id").fetchall()
+        finally:
+            connection.close()
+
+    def test_a_bonus_is_kept_with_what_the_vault_paid(self) -> None:
+        """钥匙来的时候记下它和那时的倍率；宝库开出多少，读完结算牌子再补上。它不算进动物的统计。"""
+        session = self.fill()
+        first = self.store.record_bonus(session, "钥匙奖励", 3.25, 100)
+        second = self.store.record_bonus(session, "钥匙奖励", 8.5, None)
+        self.assertTrue(self.store.flush())
+        self.assertIsNone(self.store.error)
+        self.assertEqual(self.bonuses(), [(first, session, "钥匙奖励", 3.25, 100, None, None),
+                                          (second, session, "钥匙奖励", 8.5, None, None, None)])
+        self.store.bonus_reward(first, 5000, 50.0)
+        self.store.bonus_reward(second, 12_000, None)
+        self.assertTrue(self.store.flush())
+        self.assertEqual(self.bonuses(), [(first, session, "钥匙奖励", 3.25, 100, 5000, 50.0),
+                                          (second, session, "钥匙奖励", 8.5, None, 12_000, None)])
+        self.assertEqual(self.store.known_bonuses([second, first, 99]), {first, second})
+        self.assertEqual(self.store.known([first, 99]), {first})  # 地鼠的编号另算
+        self.assertEqual(self.store.stats()["total_moles"], 9)
+        self.assertNotIn("钥匙奖励", {item["class_name"] for item in self.store.stats()["classes"]})
+
+    def test_bonus_ids_go_on_after_a_restart(self) -> None:
+        session = self.fill()
+        self.store.record_bonus(session, "钥匙奖励", 3.0, 100)
+        self.assertTrue(self.store.flush())
+        self.store.close()
+        again = WhackStore(self.directory)
+        self.addCleanup(again.close)
+        self.assertEqual(again.record_bonus(session, "钥匙奖励", 4.0, 100), 2)
+        again.flush()
+
+    def test_a_late_bonus_of_a_session_taken_out_is_dropped(self) -> None:
+        session = self.fill()
+        self.store.forget_sessions([session])
+        self.store.record_bonus(session, "钥匙奖励", 3.0, 100)
+        self.assertTrue(self.store.flush())
+        self.assertIsNone(self.store.error)
+        self.assertEqual(self.bonuses(), [])
+
+    def test_a_database_from_before_bonuses_gets_their_table(self) -> None:
+        """旧版本写出的数据库没有 bonus_events：打开时补上，原来的记录照旧。"""
+        session = self.fill()
+        self.store.close()
+        connection = sqlite3.connect(self.directory / "whack.db")
+        with connection:
+            connection.execute("DROP TABLE bonus_events")
+        connection.close()
+        again = WhackStore(self.directory)
+        self.addCleanup(again.close)
+        self.assertEqual(again.known_bonuses([1]), set())
+        bonus = again.record_bonus(session, "钥匙奖励", 3.0, 100)
+        self.assertTrue(again.flush())
+        self.assertIsNone(again.error)
+        self.assertEqual((bonus, again.stats()["total_moles"]), (1, 9))
+
 
 class ForecastCase(unittest.TestCase):
     BEFORE = [2, 3, 3, 4] * 20

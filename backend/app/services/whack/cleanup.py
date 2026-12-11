@@ -70,7 +70,8 @@ CREATE TABLE IF NOT EXISTS taken (
 );
 """
 # 一个计划要移出的地鼠，从 temp.picked 读取：其中某个场次里首次出现时间落在其
-# 范围内的那些（NULL：不设边界）。{m} 是 mole_events 的表名或别名。
+# 范围内的那些（NULL：不设边界）。{m} 是 mole_events 的表名或别名；随机奖励
+# （bonus_events）也有 session_id 和 t_appear，按同样的规则随着走。
 _PICKED = ("EXISTS (SELECT 1 FROM temp.picked p WHERE p.session_id = {m}.session_id"
            " AND (p.low IS NULL OR {m}.t_appear >= p.low) AND (p.high IS NULL OR {m}.t_appear < p.high))")
 _WHOLE = ("(SELECT s.id FROM trash.sessions s LEFT JOIN trash.taken t ON t.session_id = s.id"
@@ -398,17 +399,21 @@ class Cleanup:
         except OSError:
             pass  # 非空，或不存在
 
-    def highest_ids(self) -> tuple[int, int]:
-        """回收站中最大的场次 id 和地鼠 id。"""
-        session = mole = 0
+    def highest_ids(self) -> tuple[int, int, int]:
+        """回收站中最大的场次 id、地鼠 id 和随机奖励 id。"""
+        session = mole = bonus = 0
         for folder in self._folders():
             try:
                 with closing(sqlite3.connect(folder / DB_NAME)) as entry:
                     session = max(session, entry.execute("SELECT COALESCE(MAX(id), 0) FROM sessions").fetchone()[0])
                     mole = max(mole, entry.execute("SELECT COALESCE(MAX(id), 0) FROM mole_events").fetchone()[0])
+                    # 有随机奖励记录之前移出的条目没有这张表
+                    if entry.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bonus_events'"
+                                     ).fetchone() is not None:
+                        bonus = max(bonus, entry.execute("SELECT COALESCE(MAX(id), 0) FROM bonus_events").fetchone()[0])
             except sqlite3.Error as exc:
                 logger.warning("the trash entry %s cannot be read: %s", folder.name, exc)
-        return session, mole
+        return session, mole, bonus
 
     def _describe(self, folder: Path, *, scope: str = SCOPE_UNKNOWN, start: datetime | None = None,
                   end: datetime | None = None, created_at: str | None = None, left_behind: int = 0) -> dict[str, Any]:
@@ -541,9 +546,9 @@ class Cleanup:
 
     # -- 移出 ---------------------------------------------------------------------------
 
-    def _copy(self, folder: Path, parts: list[Part]) -> tuple[int, int, int, int]:
+    def _copy(self, folder: Path, parts: list[Part]) -> tuple[int, int, int, int, int]:
         """把计划要移出的内容复制到条目的数据库并在那里提交：要从 whack.db 离开的
-        点击、地鼠、purges 和场次。"""
+        点击、地鼠、随机奖励、purges 和场次。"""
         with closing(sqlite3.connect(folder / DB_NAME, isolation_level=None)) as entry:
             entry.executescript(ENTRY_TABLES)
             entry.execute("ATTACH DATABASE ? AS live", (str(self.store.path),))
@@ -560,12 +565,15 @@ class Cleanup:
             columns = _shared(entry, "clicks", "main", "live")
             clicks = entry.execute(f"INSERT INTO main.clicks ({columns}) SELECT {columns} FROM live.clicks"
                                    " WHERE mole_id IN (SELECT id FROM main.mole_events)").rowcount
+            columns = _shared(entry, "bonus_events", "main", "live")
+            bonuses = entry.execute(f"INSERT INTO main.bonus_events ({columns}) SELECT {columns}"
+                                    f" FROM live.bonus_events b WHERE {_PICKED.format(m='b')}").rowcount
             columns = _shared(entry, "purges", "main", "live")
             purges = entry.execute(f"INSERT INTO main.purges ({columns}) SELECT {columns} FROM live.purges"
                                    f" WHERE session_id IN {whole}").rowcount
             sessions = entry.execute(f"SELECT COUNT(*) FROM main.sessions WHERE id IN {whole}").fetchone()[0]
             entry.execute("COMMIT")
-        return clicks, moles, purges, sessions
+        return clicks, moles, bonuses, purges, sessions
 
     def _move_out(self, folder: Path, parts: list[Part]) -> int:
         """被移出内容的关键帧随之进入条目；无法移动的数量。"""
@@ -621,12 +629,13 @@ class Cleanup:
                         live.execute("DELETE FROM clicks WHERE mole_id IN (SELECT m.id FROM mole_events m"
                                      f" WHERE {_PICKED.format(m='m')})").rowcount,
                         live.execute(f"DELETE FROM mole_events WHERE {_PICKED.format(m='mole_events')}").rowcount,
+                        live.execute(f"DELETE FROM bonus_events WHERE {_PICKED.format(m='bonus_events')}").rowcount,
                         live.execute(f"DELETE FROM purges WHERE session_id IN {whole}").rowcount,
                         live.execute(f"DELETE FROM sessions WHERE id IN {whole}").rowcount,
                     )
                     if deleted != copied:
                         raise errors.internal_error(
-                            f"purge: copied {copied} (taps, moles, purges, sessions) but would delete {deleted}")
+                            f"purge: copied {copied} (taps, moles, bonuses, purges, sessions) but would delete {deleted}")
                     now = _now()
                     live.executemany(
                         "INSERT INTO purges (session_id, t_from, t_to, trash, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -662,13 +671,15 @@ class Cleanup:
         if row is not None:
             raise errors.whack_data_conflict(
                 f"回收站里的第 {row[0]} 次和现在的第 {row[0]} 次编号相同，却不是同一次（开始时间不同），不能恢复")
-        clashes = live.execute(
-            "SELECT COUNT(*) FROM trash.mole_events t JOIN main.mole_events m ON m.id = t.id"
+        clashes = sum(live.execute(
+            f"SELECT COUNT(*) FROM trash.{table} t JOIN main.{table} m ON m.id = t.id"
             " WHERE m.session_id != t.session_id OR m.t_appear != t.t_appear").fetchone()[0]
+            for table in ("mole_events", "bonus_events"))
         if clashes:
             raise errors.whack_data_conflict(f"回收站里有 {clashes} 条记录的编号已经被别的记录用了，不能恢复")
         homeless = [row[0] for row in live.execute(
-            "SELECT DISTINCT t.session_id FROM trash.mole_events t"
+            "SELECT session_id FROM (SELECT session_id FROM trash.mole_events"
+            " UNION SELECT session_id FROM trash.bonus_events) t"
             f" WHERE t.session_id NOT IN {_WHOLE}"
             " AND NOT EXISTS (SELECT 1 FROM main.sessions s WHERE s.id = t.session_id) ORDER BY t.session_id")]
         if homeless:
@@ -677,9 +688,9 @@ class Cleanup:
                 f"这些记录属于第 {which} 次，而它现在不在记录里：请先恢复回收站里整场的那一条；"
                 "如果整场已经彻底删除，这些记录就恢复不了了")
 
-    def restore(self, name: str) -> tuple[dict[str, Any], tuple[int, int]]:
+    def restore(self, name: str) -> tuple[dict[str, Any], tuple[int, int, int]]:
         """把回收站的一个条目放回数据库，并从回收站中移除它：条目
-        原来的样子，以及恢复回来的最大场次 id 和地鼠 id。它与现在已有的内容
+        原来的样子，以及恢复回来的最大场次 id、地鼠 id 和随机奖励 id。它与现在已有的内容
         不匹配时为 WHACK_DATA_CONFLICT；那时什么都不改。"""
         folder = self._entry(name)
         with _failing("恢复记录"):
@@ -703,6 +714,9 @@ class Cleanup:
                         # 点击会得到新的 id（没有任何东西引用它们）：旧的 id 现在可能已被占用
                         columns = _shared(live, "clicks", "main", "trash", skip=("id",))
                         live.execute(f"INSERT OR IGNORE INTO main.clicks ({columns}) SELECT {columns} FROM trash.clicks")
+                        columns = _shared(live, "bonus_events", "main", "trash")
+                        live.execute(f"INSERT OR IGNORE INTO main.bonus_events ({columns}) SELECT {columns}"
+                                     " FROM trash.bonus_events")
                         # 这个条目所代表的时间段重新计入；整个场次的那些已随之恢复
                         live.execute("DELETE FROM main.purges WHERE trash = ?", (name,))
                         columns = _shared(live, "purges", "main", "trash", skip=("id",))
@@ -718,13 +732,15 @@ class Cleanup:
                             " WHERE NOT EXISTS (SELECT 1 FROM main.mole_events m WHERE m.id = t.id)",
                             "SELECT COUNT(*) FROM trash.clicks t WHERE NOT EXISTS"
                             " (SELECT 1 FROM main.clicks c WHERE c.mole_id = t.mole_id AND c.n = t.n)",
+                            "SELECT COUNT(*) FROM trash.bonus_events t"
+                            " WHERE NOT EXISTS (SELECT 1 FROM main.bonus_events b WHERE b.id = t.id)",
                         ))
                         if missing:
                             raise errors.whack_data_conflict(
                                 f"有 {missing} 条记录放不回数据库（和现在的表对不上），没有恢复")
                         keep_ids(live)
                         top = tuple(live.execute(f"SELECT COALESCE(MAX(id), 0) FROM trash.{table}").fetchone()[0]
-                                    for table in ("sessions", "mole_events"))
+                                    for table in ("sessions", "mole_events", "bonus_events"))
                 except sqlite3.IntegrityError as exc:
                     logger.warning("the trash entry %s does not fit the database: %s", name, exc)
                     raise errors.whack_data_conflict("回收站里的这一条和现在的记录对不上，没有恢复") from exc
@@ -742,7 +758,7 @@ class Cleanup:
             shutil.rmtree(folder)
             self._drop_empty_trash()
         logger.info("whack records brought back from %s: %d moles, %d taps", name, info["moles"], info["clicks"])
-        return info, (top[0], top[1])
+        return info, (top[0], top[1], top[2])
 
     # -- 彻底删除 ------------------------------------------------------------------------------
 

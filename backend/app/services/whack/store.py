@@ -153,9 +153,20 @@ CREATE TABLE IF NOT EXISTS purges (
 );
 CREATE INDEX IF NOT EXISTS purges_by_session ON purges (session_id);
 CREATE TABLE IF NOT EXISTS meta (
-    key TEXT PRIMARY KEY,                -- last_session, last_mole: the highest ids ever handed out
+    key TEXT PRIMARY KEY,                -- last_session, last_mole, last_bonus: the highest ids ever handed out
     value INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS bonus_events (
+    id INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    class_name TEXT NOT NULL,            -- 随机奖励的类别：钥匙奖励
+    t_appear REAL NOT NULL,              -- 第一次被认出的那一帧（场次的时钟）
+    stake INTEGER,                       -- 它来的时候的倍率；NULL：没读到
+    reward INTEGER,                      -- 宝库开出的金币（结算牌子上读到的）；NULL：还没读到，或没读出来
+    payout REAL,                         -- 倍数 = reward ÷ stake；NULL：算不出来
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS bonus_events_by_session ON bonus_events (session_id, t_appear);
 """
 SCHEMA = "PRAGMA journal_mode = WAL;" + TABLES
 # 在最早的数据库写出之后才出现的列：缺少某列的表会补上它
@@ -163,7 +174,7 @@ ADDED_COLUMNS = (("clicks", "stake", "INTEGER"), ("clicks", "balance", "INTEGER"
                  ("mole_events", "reward", "INTEGER"), ("mole_events", "reward_stake", "INTEGER"),
                  ("mole_events", "payout", "REAL"))
 # meta key → 它记录其 id 的表
-ID_KEYS = (("last_session", "sessions"), ("last_mole", "mole_events"))
+ID_KEYS = (("last_session", "sessions"), ("last_mole", "mole_events"), ("last_bonus", "bonus_events"))
 
 
 def _now() -> str:
@@ -221,6 +232,27 @@ class _Reward:
     mole_id: int
     amount: int
     stake: int | None
+    payout: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Bonus:
+    """一次随机奖励（钥匙）：它来的时候的倍率；宝库开出多少之后补上（_BonusReward）。"""
+
+    bonus_id: int
+    session_id: int
+    class_name: str
+    t_appear: float
+    stake: int | None
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class _BonusReward:
+    """一次随机奖励的宝库开奖读完了：开出多少金币，以及由此得出的倍数。"""
+
+    bonus_id: int
+    amount: int
     payout: float | None
 
 
@@ -466,14 +498,15 @@ class WhackStore:
         self._thread: threading.Thread | None = None
         self._next_session = 0
         self._next_mole = 0
+        self._next_bonus = 0
         self.error: str | None = None  # 最后一次失败的写入，供页面显示
         self.written = 0
         self._schema_lock = threading.Lock()
         self._schema_ready = False
         # 被整个移出的场次（数据管理）：它的迟到结果没有可归属的场次，会被丢弃
         self._gone: frozenset[int] = frozenset()
-        # 在数据库之外（回收站）保存的最大场次 id 和地鼠 id：新的也要越过它们
-        self.id_floor: Callable[[], tuple[int, int]] | None = None
+        # 在数据库之外（回收站）保存的最大场次 id、地鼠 id 和随机奖励 id：新的也要越过它们
+        self.id_floor: Callable[[], tuple[int, int, int]] | None = None
 
     # -- 写入 ------------------------------------------------------------------------------
 
@@ -514,23 +547,26 @@ class WhackStore:
                 # 绝不重复使用 id：越过现有的最大 id，也越过之后被移出的那些
                 self._next_session = max(self._next_session, last_id(connection, "sessions", "last_session"))
                 self._next_mole = max(self._next_mole, last_id(connection, "mole_events", "last_mole"))
+                self._next_bonus = max(self._next_bonus, last_id(connection, "bonus_events", "last_bonus"))
             finally:
                 connection.close()
         except sqlite3.Error as exc:
             logger.exception("cannot open %s", self.path)
             raise errors.internal_error(f"cannot open {self.path}: {exc}") from exc
         if self.id_floor is not None:
-            session_floor, mole_floor = self.id_floor()
+            session_floor, mole_floor, bonus_floor = self.id_floor()
             self._next_session = max(self._next_session, session_floor)
             self._next_mole = max(self._next_mole, mole_floor)
+            self._next_bonus = max(self._next_bonus, bonus_floor)
         self._thread = threading.Thread(target=self._run, name="whack-store", daemon=True)
         self._thread.start()
 
-    def raise_ids(self, session_id: int, mole_id: int) -> None:
+    def raise_ids(self, session_id: int, mole_id: int, bonus_id: int = 0) -> None:
         """记录被移回（数据管理）时带来的 id 最大到这些：接下来的 id 排在它们之后。"""
         with self._lock:
             self._next_session = max(self._next_session, session_id)
             self._next_mole = max(self._next_mole, mole_id)
+            self._next_bonus = max(self._next_bonus, bonus_id)
 
     def forget_sessions(self, session_ids: Iterable[int]) -> None:
         """这些场次被整个移出了：循环仍为它们交出的内容会被丢弃。"""
@@ -566,6 +602,21 @@ class WhackStore:
         with self._lock:
             self._open_locked()
         self._queue.put(_Reward(mole_id, amount, stake, payout))
+
+    def record_bonus(self, session_id: int, class_name: str, t_appear: float, stake: int | None) -> int:
+        """一次随机奖励（钥匙）：它第一次被认出的时间和那时的倍率。返回它的 id；宝库开出多少之后用 bonus_reward 补上。"""
+        with self._lock:
+            self._open_locked()
+            self._next_bonus += 1
+            bonus_id = self._next_bonus
+        self._queue.put(_Bonus(bonus_id, session_id, class_name, t_appear, stake, _now()))
+        return bonus_id
+
+    def bonus_reward(self, bonus_id: int, amount: int, payout: float | None) -> None:
+        """一次已经记下的随机奖励，宝库开出了多少金币（结算牌子上读到的），以及倍数。"""
+        with self._lock:
+            self._open_locked()
+        self._queue.put(_BonusReward(bonus_id, amount, payout))
 
     def flush(self, timeout: float = 10.0) -> bool:
         """等待到目前为止交出的一切都已写入。"""
@@ -635,6 +686,17 @@ class WhackStore:
             elif isinstance(item, _Reward):
                 connection.execute("UPDATE mole_events SET reward = ?, reward_stake = ?, payout = ? WHERE id = ?",
                                    (item.amount, item.stake, item.payout, item.mole_id))
+            elif isinstance(item, _Bonus):
+                if item.session_id in self._gone:
+                    logger.info("a late bonus of session %d is dropped: the session was taken out", item.session_id)
+                else:
+                    connection.execute(
+                        "INSERT INTO bonus_events (id, session_id, class_name, t_appear, stake, created_at)"
+                        " VALUES (?, ?, ?, ?, ?, ?)",
+                        (item.bonus_id, item.session_id, item.class_name, item.t_appear, item.stake, item.created_at))
+            elif isinstance(item, _BonusReward):
+                connection.execute("UPDATE bonus_events SET reward = ?, payout = ? WHERE id = ?",
+                                   (item.amount, item.payout, item.bonus_id))
             elif isinstance(item, _Mole):
                 if item.settled.session_id in self._gone:
                     logger.info("a late record of session %d is dropped: the session was taken out",
@@ -1042,13 +1104,20 @@ class WhackStore:
 
     def known(self, mole_ids: Iterable[int]) -> set[int]:
         """这些地鼠中哪些在数据库里（少量 id：页面显示为最近的那些）。"""
-        ids = sorted(set(mole_ids))
+        return self._known("mole_events", mole_ids)
+
+    def known_bonuses(self, bonus_ids: Iterable[int]) -> set[int]:
+        """这些随机奖励中哪些在数据库里（少量 id：页面显示为最近的那些）。"""
+        return self._known("bonus_events", bonus_ids)
+
+    def _known(self, table: str, record_ids: Iterable[int]) -> set[int]:
+        ids = sorted(set(record_ids))
         connection = self._reader() if ids else None
         if connection is None:
             return set()
         try:
             marks = ", ".join("?" * len(ids))
-            return {row[0] for row in connection.execute(f"SELECT id FROM mole_events WHERE id IN ({marks})", ids)}
+            return {row[0] for row in connection.execute(f"SELECT id FROM {table} WHERE id IN ({marks})", ids)}
         finally:
             connection.close()
 

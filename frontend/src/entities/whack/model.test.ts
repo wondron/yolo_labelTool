@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackConfigWire, WhackStakeWire, WhackStatusWire } from '../../shared/api'
 import {
+  bonusNote, bonusSource,
   clampTunable, evidenceNote, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, payoutCell,
   payoutSource, payoutText, reasonLabel, resultOf,
   slotLabel, statusTitle,
@@ -58,6 +59,12 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
         effect_class: '小怪打掉', effect_role: 'kill_self', at: '2026-12-06T10:00:22+08:00',
         reward: null, reward_stake: null, payout: 10 },
     ],
+    bonuses: [
+      { id: 2, session_id: 3, class_name: '钥匙奖励', at: '2026-12-06T10:00:20+08:00', stake: 100, reward: null,
+        payout: null },
+      { id: 1, session_id: 3, class_name: '钥匙奖励', at: '2026-12-06T10:00:05+08:00', stake: 100, reward: 5000,
+        payout: 50 },
+    ],
     calibration: null,
     clip: { frames: 98, seconds: 9.8, bytes: 5_200_000, keep_seconds: 10, fps: 10 },
     lowconf: { session_id: 3, saved: 12, full: false, video_key: '打地鼠低置信度_第3次_09da66d8',
@@ -103,6 +110,17 @@ describe('whack status', () => {
     // 「倍数」一格只写数字，从哪来放在提示里
     expect(mapped.recent.map(payoutCell)).toEqual(['', '', '120', '10'])
     expect(mapped.recent.map(payoutSource)).toEqual(['', '', '结算页上赢 12,000 ÷ 倍率 100', '小怪的倍数是固定的'])
+    // 钥匙奖励：宝库开出多少，读完结算牌子才有
+    expect(mapped.bonuses).toEqual([
+      { id: 2, sessionId: 3, className: '钥匙奖励', at: '2026-12-06T10:00:20+08:00', stake: 100, reward: null,
+        payout: null },
+      { id: 1, sessionId: 3, className: '钥匙奖励', at: '2026-12-06T10:00:05+08:00', stake: 100, reward: 5000,
+        payout: 50 },
+    ])
+    expect(mapped.bonuses.map(bonusNote)).toEqual(['宝库开出多少还没读到', '宝库开出 5,000 ÷ 倍率 100'])
+    // 旧后端不报钥匙奖励：当作没有
+    const { bonuses: __, ...older } = status()
+    expect(toWhackStatus(older)?.bonuses).toEqual([])
     expect(mapped.rewardShowing).toBe(false)
     expect(mapped.rewardDue).toBe(true)
     expect(mapped.layout?.points).toHaveLength(2)
@@ -148,6 +166,19 @@ describe('whack status', () => {
     expect(toWhackStatus({ ...status(), lowconf: { saved: 1, dropped: 0, full: 'no' } })).toBeNull()
     expect(toWhackStatus({ ...status(), stake: { ...STAKE, why: 'bored' } })).toBeNull()
     expect(toWhackStatus({ ...status(), stake: { ...STAKE, changing: { target: 1000 } } })).toBeNull()
+    expect(toWhackStatus({ ...status(), bonuses: [{ id: 1, session_id: 3, class_name: '钥匙奖励' }] })).toBeNull()
+    expect(toWhackStatus({ ...status(), bonuses: null })).toBeNull()
+  })
+
+  it('says what a key brought', () => {
+    const base = { id: 1, sessionId: 3, className: '钥匙奖励', at: '2026-12-06T10:00:05+08:00' }
+    const paid = { ...base, stake: 1000, reward: 1_000_000, payout: 1000 }
+    expect(bonusNote(paid)).toBe('宝库开出 1,000,000 ÷ 倍率 1,000')
+    expect(bonusSource(paid)).toContain('小奖 50 倍')
+    const unknownStake = { ...base, stake: null, reward: 5000, payout: null }
+    expect(bonusNote(unknownStake)).toBe('宝库开出 5,000，倍率没读到')
+    expect(bonusSource(unknownStake)).toBe('宝库开出 5,000，倍率没读到：算不出倍数')
+    expect(bonusSource({ ...base, stake: 100, reward: null, payout: null })).toContain('还没读到，或者没读出来')
   })
 
   it('takes a backend that does not read the stake', () => {

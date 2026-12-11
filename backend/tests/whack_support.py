@@ -340,6 +340,10 @@ class FakeGame(Controller):
     settlements: dict[int, int] = field(default_factory=dict)
     settle_delay: float = 0.1
     settle_length: float = 1.5
+    # 随机奖励：(游戏开始后的秒数, 宝库开出多少)。那时钥匙在画面中间出现 key_length 秒（飞过和宝库开奖），
+    # 隔 settle_delay 是写着开出多少的「奖励结算」
+    keys: list[tuple[float, int]] = field(default_factory=list)
+    key_length: float = 1.2
     door: tuple[float, float, float, float] | None = None  # 这里的点击会进入下一个房间
     next_room: list[Spawn] = field(default_factory=list)  # 它的脚本，从它加载完成起
     loading: float = 0.2
@@ -360,6 +364,7 @@ class FakeGame(Controller):
     _animals: list[_Animal] = field(default_factory=list)
     _effects: list[_Effect] = field(default_factory=list)
     _next: int = 0
+    _next_key: int = 0
     _t0: float = 0.0
     _alive: bool = False
 
@@ -390,7 +395,8 @@ class FakeGame(Controller):
     @property
     def over(self) -> bool:
         with self._lock:
-            return self._next >= len(self.script) and not self._animals and not self._effects
+            return (self._next >= len(self.script) and self._next_key >= len(self.keys) and not self._animals
+                    and not self._effects)
 
     def _box(self, spawn: Spawn) -> tuple[float, float, float, float]:
         if spawn.hole < 0:
@@ -407,6 +413,12 @@ class FakeGame(Controller):
                     spawn = self.script[self._next]
                     self._animals.append(_Animal(spawn, self._box(spawn), now, spawn.hits))
                     self._next += 1
+                while self._next_key < len(self.keys) and self.keys[self._next_key][0] <= now:
+                    amount = self.keys[self._next_key][1]
+                    self._effects.append(_Effect(KEY, REWARD_BOX, now, now + self.key_length))
+                    at = now + self.key_length + self.settle_delay
+                    self._effects.append(_Effect(SETTLEMENT, SETTLE_BOX, at, at + self.settle_length, amount))
+                    self._next_key += 1
                 for animal in [a for a in self._animals if now - a.born >= a.spawn.lifetime]:
                     self._animals.remove(animal)
                     self.escapes.append(Kill(animal.spawn.class_id, animal.taps))

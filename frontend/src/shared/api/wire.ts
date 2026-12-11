@@ -664,6 +664,22 @@ export type WhackRecentWire = {
   payout?: number | null
 }
 
+/** 一次随机奖励（「钥匙奖励」）：钥匙飞过，接着是宝库开奖，最后是写着开出多少的「奖励结算」。 */
+export type WhackBonusWire = {
+  /** 它的记录；没能写进数据库时为 null。 */
+  id: number | null
+  session_id: number
+  /** 模型的类别名：钥匙奖励。 */
+  class_name: string
+  at: string
+  /** 那时的倍率：最后一下点击的（钥匙是一下攻击带来的）；没读到时为 null。 */
+  stake: number | null
+  /** 宝库开出的金币，结算牌子上读到的；还没读到或没读出来时为 null。 */
+  reward: number | null
+  /** 倍数：reward ÷ stake。 */
+  payout: number | null
+}
+
 export type WhackCalibrationWire = {
   status: WhackCalibrationStatusWire
   seconds: number
@@ -934,7 +950,10 @@ export type WhackStatusWire = {
   /** 我们点过的大怪被打倒了，它的奖励还没出来（也还没判定被抢）：这期间不点。 */
   reward_due: boolean
   layout: WhackLayoutWire
+  /** 最近判定的动物，最新的在前：小怪、大怪各最多 30 只。 */
   recent: WhackRecentWire[]
+  /** 最近的随机奖励（钥匙），最新的在前，最多 30 次；旧后端没有。 */
+  bonuses?: WhackBonusWire[]
   calibration: WhackCalibrationWire | null
   clip: WhackClipWire
   lowconf: WhackLowconfWire

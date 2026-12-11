@@ -188,6 +188,17 @@
 .wk-tone-ended { border-color: #9fd6f5; background: #f3faff; }
 .wk-tone-cooldown { background: #f8f9fb; }
 .wk-subhead { margin: 18px 0 8px; color: #223046; font-size: 13px; font-weight: 700; }
+/* 「最近判定」的标题和它的类型筛选在一行 */
+.wk-recent-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 18px 0 8px; }
+.wk-recent-head > .wk-subhead { margin: 0; }
+.wk-recent-filter { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; }
+.wk-recent-filter select {
+  height: 28px; max-width: min(240px, 60vw); padding: 0 6px; border: 1px solid #d7e0ee; border-radius: 8px;
+  background: #fff; color: #223046; font-size: 13px; font-weight: 600; text-overflow: ellipsis;
+}
+.wk-recent-count { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.wk-result-bonus { color: #a16207; font-weight: 600; }
+.mg-table td.wk-dim { color: var(--muted); }
 .wk-recent { max-height: 320px; overflow-y: auto; border: 1px solid var(--border); border-radius: 9px; }
 .wk-recent .mg-table { font-size: 13px; }
 .wk-recent .mg-table th, .wk-recent .mg-table td { padding: 7px 12px; }

@@ -75,11 +75,20 @@ from app.services.whack.hud import (
     wanted,
 )
 from app.services.whack.lowconf import HardFrame, HardFrameKeeper, UnsurePicker
-from app.services.whack.payout import Amounts, PayoutWatch, payout_of
+from app.services.whack.payout import Amounts, PayoutWatch, bonus_payout_of, payout_of
 from app.services.whack.render import encode_jpeg, render
 from app.services.whack.scheduler import Scheduler
 from app.services.whack.store import SessionInfo, WhackStore
-from app.services.whack.tracker import EFFECT_ROLES, TARGET_ROLES, Click, Settled, SlotView, Tracker, regions_of
+from app.services.whack.tracker import (
+    EFFECT_ROLES,
+    TARGET_ROLES,
+    Bonus,
+    Click,
+    Settled,
+    SlotView,
+    Tracker,
+    regions_of,
+)
 
 logger = logging.getLogger("whack")
 
@@ -217,14 +226,19 @@ class _StakeJob:
 
 @dataclass(frozen=True, slots=True)
 class _Paid:
-    """我们打掉的一只有结算页的大怪：它的记录，和打倒它时的倍率。结算牌子上的数读完后补到记录上。"""
+    """我们打掉的一只有结算页的大怪，或者一次随机奖励（钥匙）：它的记录，和那时的倍率。结算牌子上的数读完后
+    补到记录上。"""
 
-    mole_id: int
+    record_id: int  # 大怪：mole_events 的 id；随机奖励：bonus_events 的 id
     stake: int | None
     class_name: str | None
+    bonus: bool = False  # 随机奖励：牌子上是宝库开出的
 
 
-_PAID_KEPT = 8  # 最多记着这么多只还没读到结算的大怪：更早的，它们的奖励页早就过去了
+_PAID_KEPT = 8  # 最多记着这么多个还没读到结算的：更早的，它们的奖励页早就过去了
+# 最近判定：小怪、大怪各留这么多只。页面能按类型筛选，大怪不会被一大串小怪挤出去
+_RECENT_KEPT = 30
+_BONUSES_KEPT = 30  # 最近的随机奖励（钥匙）留这么多次
 
 
 @dataclass(eq=False, slots=True)
@@ -263,10 +277,11 @@ class _Run:
     stake_failures: int = 0  # 连续失败的更改次数
     stake_retry_at: float = -math.inf
     stake_changes: int = 0  # 这个连接上完成的更改次数
-    # 大怪的倍数（app.services.whack.payout）：我们打掉、结算还没读完的大怪，按它在跟踪器里的 uid；
-    # 以及屏幕上是其中某一只的奖励页时，到目前为止在它的结算牌子上读到的数
+    # 大怪的倍数（app.services.whack.payout）：我们打掉、结算还没读完的大怪和随机奖励，按它在跟踪器里的
+    # uid；以及屏幕上是其中某一个的奖励页时，到目前为止在它的结算牌子上读到的数
     paid: dict[int, _Paid] = field(default_factory=dict)
     payout: PayoutWatch | None = None
+    tap_stake: int | None = None  # 最后一下点在动物上的点击的倍率：随机奖励是那一下攻击带来的，按它记
     frames: int = 0
     fps: float = 0.0
     detect_ms: float = 0.0
@@ -352,7 +367,8 @@ class WhackEngine:
         self._scheduler = Scheduler()
         self._abort = threading.Event()  # 提前截断按下
         self._cancel_connect = threading.Event()
-        self._recent: deque[dict[str, Any]] = deque(maxlen=30)
+        self._recent: deque[dict[str, Any]] = deque()  # 小怪、大怪各最多 _RECENT_KEPT 只，最新的在前
+        self._bonus_recent: deque[dict[str, Any]] = deque(maxlen=_BONUSES_KEPT)  # 随机奖励，最新的在前
         self._taps_shown: deque[tuple[float, float, float]] = deque(maxlen=16)
         self._calibration: _Calibration | None = None
         self._names_cache: dict[int, str] | None = None
@@ -646,9 +662,7 @@ class WhackEngine:
         except errors.AppError as exc:
             self.store.error = exc.detail
         if ours and not plain and mole_id is not None and run is not None:
-            run.paid[settled.uid] = _Paid(mole_id, stake, settled.class_name)
-            while len(run.paid) > _PAID_KEPT:
-                del run.paid[next(iter(run.paid))]
+            self._await_payout(run, settled.uid, _Paid(mole_id, stake, settled.class_name))
         for session in (self._session, self._ended):
             if session is not None and session.id == settled.session_id:
                 if settled.outcome is MoleOutcome.KILLED and settled.effect_role is ClassRole.KILL_OTHER:
@@ -669,11 +683,47 @@ class WhackEngine:
             "reward": None, "reward_stake": stake,
             "payout": payout if payout is not None else small_payout(settled.slot, settled.class_name, role),
         })
+        boss = settled.slot < 0
+        same = [item for item in self._recent if (item["slot"] < 0) == boss]
+        if len(same) > _RECENT_KEPT:  # 同一类（小怪或大怪）里最旧的那只让位
+            oldest = same[-1]
+            self._recent = deque(item for item in self._recent if item is not oldest)
+
+    @staticmethod
+    def _await_payout(run: _Run, uid: int, paid: _Paid) -> None:
+        """持锁：等着读 uid（大怪或随机奖励）的结算牌子。"""
+        run.paid[uid] = paid
+        while len(run.paid) > _PAID_KEPT:
+            del run.paid[next(iter(run.paid))]
+
+    def _record_bonus(self, run: _Run, bonus: Bonus) -> None:
+        """持锁：跟踪器在场次中认出了一次随机奖励（钥匙）。记下它和那时的倍率：钥匙是一下攻击带来的，按最后
+        一下点击的倍率（不知道时用游戏显示的）；宝库开奖那一页的结算牌子读完后补上开出了多少（_pay）。"""
+        if bonus.session_id is None:
+            return
+        name = run.names.get(bonus.class_id, str(bonus.class_id))
+        stake = run.tap_stake
+        if stake is None and run.hud_fits:
+            stake = run.hud.stake
+        bonus_id = None
+        try:
+            bonus_id = self.store.record_bonus(bonus.session_id, name, bonus.t_first, stake)
+        except errors.AppError as exc:
+            self.store.error = exc.detail
+        if bonus_id is not None:
+            self._await_payout(run, bonus.uid, _Paid(bonus_id, stake, name, bonus=True))
+        self._bonus_recent.appendleft({
+            "id": bonus_id, "session_id": bonus.session_id, "class_name": name, "at": _now(), "stake": stake,
+            "reward": None, "payout": None,
+        })
+        logger.info("a bonus (%s) came at stake %s: bonus %s", name, stake, bonus_id)
 
     def _follow_payout(self, run: _Run, frame: Frame) -> None:
-        """持锁，跟踪器看过这一帧之后。屏幕上是我们打掉的某只大怪的奖励页时，读它的结算牌子上的数；
-        这一页过去之后，把它赢了多少记到它的记录上。"""
+        """持锁，跟踪器看过这一帧之后。屏幕上是我们打掉的某只大怪的奖励页，或者某次随机奖励（钥匙）的宝库
+        开奖时，读结算牌子上的数；这一页过去之后，把赢了多少记到它的记录上。"""
         owner = run.tracker.paying
+        if owner is None:
+            owner = run.tracker.bonus_paying
         watch = run.payout
         if watch is not None and watch.uid != owner:  # 它的奖励页结束了，或者换成了另一只的
             run.payout = None
@@ -695,27 +745,34 @@ class WhackEngine:
             run.payout.see(frame.t, value)
 
     def _pay(self, run: _Run, watch: PayoutWatch) -> None:
-        """持锁：一只大怪的奖励页结束了。它的结算牌子上停住过的数里最大的那个就是它赢的；
-        除以打倒它时的倍率是它的倍数。"""
+        """持锁：一只大怪的奖励页（或一次随机奖励的宝库开奖）结束了。它的结算牌子上停住过的数里最大的那个
+        就是赢的；除以那时的倍率是倍数。"""
         paid = run.paid.pop(watch.uid, None)
         if paid is None:
             return
+        what = "bonus" if paid.bonus else "mole"
         amount = watch.amount
         if amount is None:
-            logger.info("the settlement of %s (mole %d) was not read: %d readings, none of them held",
-                        paid.class_name, paid.mole_id, watch.reads)
+            logger.info("the settlement of %s (%s %d) was not read: %d readings, none of them held",
+                        paid.class_name, what, paid.record_id, watch.reads)
             return
-        payout = payout_of(amount, paid.stake)
         try:
-            self.store.reward(paid.mole_id, amount, paid.stake, payout)
+            if paid.bonus:
+                payout = bonus_payout_of(amount, paid.stake)
+                self.store.bonus_reward(paid.record_id, amount, payout)
+            else:
+                payout = payout_of(amount, paid.stake)
+                self.store.reward(paid.record_id, amount, paid.stake, payout)
         except errors.AppError as exc:
             self.store.error = exc.detail
             return
-        for item in self._recent:
-            if item["id"] == paid.mole_id:
-                item.update(reward=amount, reward_stake=paid.stake, payout=payout)
+        for item in self._bonus_recent if paid.bonus else self._recent:
+            if item["id"] == paid.record_id:
+                item.update(reward=amount, payout=payout)
+                if not paid.bonus:
+                    item["reward_stake"] = paid.stake
                 break
-        logger.info("%s (mole %d) paid %d at stake %s: payout %s", paid.class_name, paid.mole_id, amount,
+        logger.info("%s (%s %d) paid %d at stake %s: payout %s", paid.class_name, what, paid.record_id, amount,
                     paid.stake, payout)
 
     # -- 线程 --------------------------------------------------------------------------
@@ -805,6 +862,8 @@ class WhackEngine:
                 for settled in run.tracker.update(t=frame.t, width=frame.width, height=frame.height,
                                                   detections=found, image=frame.image):
                     self._record(settled)
+                for bonus in run.tracker.take_bonuses():
+                    self._record_bonus(run, bonus)
                 self._follow_payout(run, frame)
             self._gather(run, frame, found, now)
             self._latest = _Latest(frame, found, run.tracker.view(now), run.tracker.reward_showing,
@@ -847,6 +906,7 @@ class WhackEngine:
                         if run.tracker.add_click(target.uid, click):
                             self._scheduler.record(target, now)
                             run.tap_busy = True
+                            run.tap_stake = have
                             session.taps += 1
                             order = click
         if order is not None:
@@ -1585,17 +1645,21 @@ class WhackEngine:
                 if self._ended is not None and self._ended.id in whole:
                     self._ended = None
                 shown = [item["id"] for item in self._recent if item["id"] is not None]
+                bonuses = [item["id"] for item in self._bonus_recent if item["id"] is not None]
             known = self.store.known(shown)
+            known_bonuses = self.store.known_bonuses(bonuses)
             with self._lock:  # 页面不再列出它无法打开的结果
-                self._recent = deque((item for item in self._recent if item["id"] is None or item["id"] in known),
-                                     maxlen=self._recent.maxlen)
+                self._recent = deque(item for item in self._recent if item["id"] is None or item["id"] in known)
+                self._bonus_recent = deque(
+                    (item for item in self._bonus_recent if item["id"] is None or item["id"] in known_bonuses),
+                    maxlen=self._bonus_recent.maxlen)
         return entry
 
     def restore_records(self, name: str) -> dict[str, Any]:
         """把回收站的一个条目放回数据库：条目原来的样子。"""
         with self._quiet():
-            entry, (session_id, mole_id) = self.cleanup.restore(name)
-            self.store.raise_ids(session_id, mole_id)
+            entry, (session_id, mole_id, bonus_id) = self.cleanup.restore(name)
+            self.store.raise_ids(session_id, mole_id, bonus_id)
             self.store.recall_sessions(entry["session_ids"])
         return entry
 
@@ -1711,6 +1775,7 @@ class WhackEngine:
                     "regions": [{"slot": region.slot, "holes": list(region.holes)} for region in regions_of(holes)],
                 },
                 "recent": list(self._recent),
+                "bonuses": list(self._bonus_recent),
                 "calibration": ({
                     "status": calibration.status, "seconds": calibration.seconds,
                     "elapsed_s": round(min(now - calibration.t_start, calibration.seconds), 1),

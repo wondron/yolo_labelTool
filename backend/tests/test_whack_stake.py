@@ -561,9 +561,10 @@ class PayoutCase(StakeCase):
     记到它的记录上。游戏（tests.whack_support.FakeGame）把牌子画进每一帧。"""
 
     def play(self, script: list[Spawn], *, stake: int = 1000, settlements: dict[int, int] | None = None,
-             **config) -> tuple[FakeGame, int]:
+             keys: list[tuple[float, int]] | None = None, **config) -> tuple[FakeGame, int]:
         game = self.game(script, stake=stake)
         game.settlements = dict(settlements or {})
+        game.keys = list(keys or [])
         response = self.client.put("/api/whack/config", json={**FAST_CONFIG, **config})
         self.assertEqual(response.status_code, 200, response.text)
         self.connect(game, GameDetector(game, names=SETTLED_NAMES))
@@ -609,6 +610,41 @@ class PayoutCase(StakeCase):
         status = self.wait_for(lambda status: any(item["reward"] is not None for item in status["recent"]), timeout=15)
         [recent] = [item for item in status["recent"] if item["class_name"] == "狮子"]
         self.assertEqual((recent["reward"], recent["reward_stake"], recent["payout"]), (12_300, 100, 123.0))
+
+    def test_what_the_vault_paid_for_a_key(self) -> None:
+        """钥匙（随机奖励）来了：记下它和最后一下点击的倍率；宝库开奖后结算牌子上的数是它开出的，除以倍率是
+        倍数。它单独列在 bonuses 里，不混进最近判定的动物，也不算进统计。"""
+        game, session = self.play([Spawn(0.3, 0, MOUSE, 2), Spawn(0.3, 9, DOG, 999, lifetime=LONG)], stake=100,
+                                  keys=[(1.5, 5000)])
+        status = self.wait_for(lambda status: any(item["reward"] is not None for item in status["bonuses"]),
+                               timeout=15)
+        [bonus] = status["bonuses"]
+        self.assertEqual((bonus["session_id"], bonus["class_name"], bonus["stake"], bonus["reward"], bonus["payout"]),
+                         (session, "钥匙奖励", 100, 5000, 50.0))
+        self.assertNotIn("钥匙奖励", {item["class_name"] for item in status["recent"]})
+        self.client.post("/api/whack/stop")
+        self.assertTrue(self.engine.store.flush())
+        connection = sqlite3.connect(self.engine.store.path)
+        try:
+            rows = connection.execute("SELECT id, session_id, class_name, stake, reward, payout FROM bonus_events"
+                                      ).fetchall()
+        finally:
+            connection.close()
+        self.assertEqual(rows, [(bonus["id"], session, "钥匙奖励", 100, 5000, 50.0)])
+        stats = self.client.get("/api/whack/stats", params={"session_id": session}).json()
+        self.assertNotIn("钥匙奖励", {item["class_name"] for item in stats["classes"]})
+        self.assertEqual({event["class_name"] for event in self.events(session)}, {"老鼠", "小狗"})
+
+    def test_a_key_and_a_boss_each_get_their_own_settlement(self) -> None:
+        """狮子的奖励页和钥匙的宝库开奖前后脚：各自的结算牌子记到各自头上。"""
+        game, session = self.play([Spawn(0.3, -2, LION, 3), Spawn(0.3, 9, DOG, 999, lifetime=LONG)], stake=100,
+                                  settlements={LION: 12_300}, keys=[(6.0, 10_000)])
+        status = self.wait_for(lambda status: any(item["reward"] is not None for item in status["bonuses"])
+                               and any(item["reward"] is not None for item in status["recent"]), timeout=20)
+        [lion] = [item for item in status["recent"] if item["class_name"] == "狮子"]
+        [bonus] = status["bonuses"]
+        self.assertEqual((lion["reward"], lion["reward_stake"], lion["payout"]), (12_300, 100, 123.0))
+        self.assertEqual((bonus["reward"], bonus["stake"], bonus["payout"]), (10_000, 100, 100.0))
 
     def test_a_boss_without_a_settlement_page_is_counted_at_the_default(self) -> None:
         game, session = self.play([Spawn(0.3, -3, BEAR, 4)], stake=100)

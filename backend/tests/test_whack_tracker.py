@@ -1697,13 +1697,15 @@ class SettlementCase(_Lifetimes):
         self.assertEqual((self.tracker.paying, self.tracker.settlement), (None, None))
 
     def test_the_page_after_a_key_is_nobodys(self) -> None:
-        """钥匙后面的结算是宝库的，不是哪只大怪的。"""
+        """钥匙后面的结算是宝库的，不是哪只大怪的：它是这次随机奖励的。"""
         feed = self.feed
         feed.frames(10, mouse(0))
         feed.seconds(1.0, key())
+        [bonus] = self.tracker.take_bonuses()
         self.assertIsNone(self.tracker.paying)
         feed.seconds(1.0, settlement())
         self.assertIsNone(self.tracker.paying)
+        self.assertEqual(self.tracker.bonus_paying, bonus.uid)
         self.assertIsNotNone(self.tracker.settlement)
 
     def test_a_key_after_a_boss_reward_ends_its_page(self) -> None:
@@ -1712,9 +1714,123 @@ class SettlementCase(_Lifetimes):
         feed.seconds(1.0, reward())
         self.assertEqual(self.tracker.paying, lion)
         feed.seconds(0.5, key())
+        [bonus] = self.tracker.take_bonuses()
         self.assertIsNone(self.tracker.paying)
         feed.seconds(1.0, settlement())  # 这是宝库的结算
-        self.assertIsNone(self.tracker.paying)
+        self.assertEqual((self.tracker.paying, self.tracker.bonus_paying), (None, bonus.uid))
+
+    # -- 随机奖励（钥匙）：来了几次，宝库开奖是哪一次的 ---------------------------------------------
+
+    def test_a_key_comes_once_through_its_vault(self) -> None:
+        """钥匙在亮着的棋盘上飞（中间有半秒认不出），接着是宝库开奖（也认成钥匙），然后是写着开出多少的
+        结算：一次随机奖励，认出第三帧时交出来；整个奖励页都是它的，结算一消失就不是了。"""
+        feed = self.feed
+        feed.frames(10, mouse(0))
+        [mouse_up] = self.tracker.targets()
+        feed.frames(2, key(), mouse(0))
+        self.assertEqual(self.tracker.take_bonuses(), [])  # 两帧可能是误读
+        feed.frame(key(), mouse(0))
+        [bonus] = self.tracker.take_bonuses()
+        self.assertNotEqual(bonus.uid, mouse_up.uid)  # 和动物的 uid 取自同一个计数
+        self.assertEqual((bonus.class_id, bonus.session_id, bonus.frames, bonus.counted), (KEY, 1, 3, True))
+        self.assertAlmostEqual(bonus.t_first, feed.t - 2 * feed.dt)
+        self.assertEqual(self.tracker.bonus_paying, bonus.uid)
+        feed.seconds(1.5, key(), mouse(0))
+        feed.seconds(0.5, mouse(0))  # 飞着的钥匙认不出的那一会儿
+        feed.seconds(3.0, key())  # 宝库开奖
+        feed.seconds(0.3)
+        feed.seconds(2.0, settlement())
+        self.assertEqual(self.tracker.take_bonuses(), [])  # 还是那一次
+        self.assertEqual((self.tracker.paying, self.tracker.bonus_paying), (None, bonus.uid))
+        feed.seconds(1.0, mouse(0))
+        self.assertIsNone(self.tracker.bonus_paying)
+
+    def test_a_key_misread_as_a_boss_reward_is_still_one(self) -> None:
+        """宝库开出的奖被读成「狮子奖励」好几秒，然后又认出钥匙：一直在同一个奖励页里，还是那一次。"""
+        feed = self.feed
+        feed.seconds(1.0, key())
+        [bonus] = self.tracker.take_bonuses()
+        feed.seconds(6.0, reward())
+        feed.seconds(0.5, key())
+        feed.seconds(1.5, settlement())
+        self.assertEqual(self.tracker.take_bonuses(), [])
+        self.assertEqual(self.tracker.bonus_paying, bonus.uid)
+
+    def test_a_key_lost_for_a_while_is_still_the_same(self) -> None:
+        """钥匙有两秒没认出来（棋盘露出来了，奖励页断了），然后宝库开奖：还是那一次，开奖是它的。"""
+        feed = self.feed
+        feed.seconds(1.0, key())
+        [bonus] = self.tracker.take_bonuses()
+        feed.seconds(2.0, mouse(0))
+        self.assertIsNone(self.tracker.bonus_paying)  # 这时没有奖励页
+        feed.seconds(2.0, key())
+        feed.seconds(1.5, settlement())
+        self.assertEqual(self.tracker.take_bonuses(), [])
+        self.assertEqual(self.tracker.bonus_paying, bonus.uid)
+
+    def test_a_key_again_later_is_another_bonus(self) -> None:
+        feed = self.feed
+        feed.seconds(1.0, key())
+        feed.seconds(1.5, settlement())
+        feed.seconds(6.0, mouse(0))
+        feed.seconds(1.0, key())
+        first, second = self.tracker.take_bonuses()
+        self.assertNotEqual(first.uid, second.uid)
+        self.assertEqual(self.tracker.bonus_paying, second.uid)
+
+    def test_a_page_without_the_key_is_not_its_vault(self) -> None:
+        """宝库开奖过去了，后来又出来的奖励页里没有钥匙（单独的结算、别人打倒的大怪的奖励）：不是它的。"""
+        feed = self.feed
+        feed.seconds(1.0, key())
+        [bonus] = self.tracker.take_bonuses()
+        feed.seconds(1.5, settlement())
+        self.assertEqual(self.tracker.bonus_paying, bonus.uid)
+        feed.seconds(1.0, mouse(0))
+        feed.seconds(1.0, settlement())
+        self.assertIsNone(self.tracker.bonus_paying)
+        feed.seconds(1.0, mouse(0))
+        feed.seconds(1.0, reward())
+        self.assertIsNone(self.tracker.bonus_paying)
+
+    def test_a_flicker_of_a_key_is_no_bonus(self) -> None:
+        feed = self.feed
+        feed.frames(10, mouse(0))
+        feed.frames(2, key(), mouse(0))
+        feed.seconds(1.0, mouse(0))
+        feed.seconds(1.0, settlement())
+        self.assertEqual(self.tracker.take_bonuses(), [])
+        self.assertIsNone(self.tracker.bonus_paying)
+
+    def test_a_boss_reward_after_the_key_takes_the_page(self) -> None:
+        """钥匙之后才出来的是我们打倒的狮子的奖励：这一页是狮子的，结算牌子上的数是它赢的。"""
+        feed = self.feed
+        lion = self.knock_down()
+        feed.seconds(0.5, key())
+        [bonus] = self.tracker.take_bonuses()
+        self.assertEqual(self.tracker.bonus_paying, bonus.uid)
+        feed.seconds(1.0, reward())
+        feed.seconds(1.0, settlement())
+        self.assertEqual((self.tracker.paying, self.tracker.bonus_paying), (lion, None))
+
+    def test_a_key_outside_a_session_is_not_handed_over(self) -> None:
+        feed = self.feed
+        self.tracker.end_session(feed.t)
+        feed.seconds(1.0, key())
+        self.assertEqual(self.tracker.take_bonuses(), [])
+        self.tracker.begin_session(2)
+        feed.seconds(1.0, settlement())  # 同一个奖励页：它在场次开始之前就来了
+        feed.seconds(1.0, mouse(0))
+        self.assertEqual(self.tracker.take_bonuses(), [])
+
+    def test_leaving_the_board_forgets_the_key(self) -> None:
+        feed = self.feed
+        feed.seconds(1.0, key())
+        [first] = self.tracker.take_bonuses()
+        self.tracker.leave(feed.t)
+        self.assertIsNone(self.tracker.bonus_paying)
+        feed.frames(3, key())  # 另一个棋盘上：又一次
+        [second] = self.tracker.take_bonuses()
+        self.assertNotEqual(first.uid, second.uid)
 
     def test_the_treasure_read_as_a_reward_is_not_for_a_boss_we_never_tapped(self) -> None:
         """狮子刚出来就飞来一把钥匙（宝库），开奖期间点不了，狮子一下都没点过。模型把宝库开出的奖读成了

@@ -1,12 +1,16 @@
-import type { CSSProperties } from 'react'
+import { useState, type CSSProperties } from 'react'
 import { ChartColumn, Gift } from 'lucide-react'
 import {
-  HOLE_STATE_LABELS, RESULT_LABELS, evidenceNote, forecastTitle, forecastText, payoutCell, payoutSource, reasonLabel,
-  slotLabel, tapsText,
-  type WhackForecast,
+  HOLE_STATE_LABELS, RESULT_LABELS, bonusNote, bonusSource, evidenceNote, forecastTitle, forecastText, payoutCell,
+  payoutSource, payoutText, reasonLabel, slotLabel, tapsText,
+  type WhackBonus, type WhackForecast,
   type WhackHoleState, type WhackRecent, type WhackRegion, type WhackSlot, type WhackStatus,
 } from '../../entities/whack'
 import { around, boardGeometry, type BoardGeometry } from './board'
+import {
+  ALL_RECENT, BONUS_KIND, RECENT_KIND_LABELS, RECENT_SHOWN, classFilter, emptyNote, filterRows, kindFilter,
+  loadRecentFilter, missingClass, recentGroups, recentRows, saveRecentFilter, type RecentFilter,
+} from './recent'
 
 /** The colours the preview draws the holes and boss places in. */
 export const STATE_COLORS: Record<WhackHoleState, string> = {
@@ -217,6 +221,115 @@ function PayoutCell({ entry }: { entry: WhackRecent }) {
   )
 }
 
+function MoleRow({ entry, regions }: { entry: WhackRecent; regions: readonly WhackRegion[] }) {
+  return (
+    <tr>
+      <td className="wk-nowrap">{clockTime(entry.at)}</td>
+      <td className="wk-nowrap">{slotLabel(entry.slot, regions)}</td>
+      <td>{entry.className ?? '未知'}</td>
+      <td className={`wk-nowrap wk-result-${entry.result}`}>{RESULT_LABELS[entry.result]}</td>
+      <td className="mg-number">{entry.clicks}</td>
+      <PayoutCell entry={entry} />
+      <td className="wk-muted wk-nowrap">{resultNote(entry)}</td>
+    </tr>
+  )
+}
+
+/** 一次随机奖励（钥匙）：不在哪个洞，也没点它；倍数是宝库开出的 ÷ 那时的倍率，宝库的结算牌子读完才有。 */
+function BonusRow({ entry }: { entry: WhackBonus }) {
+  const payout = entry.payout
+  return (
+    <tr>
+      <td className="wk-nowrap">{clockTime(entry.at)}</td>
+      <td className="wk-nowrap wk-dim">—</td>
+      <td>{entry.className}</td>
+      <td className="wk-nowrap wk-result-bonus">宝库开奖</td>
+      <td className="mg-number" />
+      <td className={`mg-number wk-payout ${payout !== null ? 'wk-payout-boss' : 'wk-payout-none'}`}
+        title={bonusSource(entry)}>
+        {payout !== null ? payoutText(payout) : '—'}
+      </td>
+      <td className="wk-muted wk-nowrap">{bonusNote(entry)}</td>
+    </tr>
+  )
+}
+
+const FILTER_TITLE = `不筛选时列出最新的 ${RECENT_SHOWN} 条；筛选时列出页面留着的里面符合的全部`
+  + '（小怪、大怪各最近 30 只，钥匙奖励最近 30 次）。选的类型下次打开页面还在'
+
+/** 「最近判定」：动物和随机奖励（钥匙），最新的在前；可以只看一类（全部小怪、全部大怪）或一个类型。 */
+function RecentSection({ recent, bonuses, regions }: {
+  recent: readonly WhackRecent[]
+  bonuses: readonly WhackBonus[]
+  regions: readonly WhackRegion[]
+}) {
+  const [filter, setFilter] = useState<RecentFilter>(loadRecentFilter)
+  const rows = recentRows(recent, bonuses)
+  const groups = recentGroups(recent, bonuses)
+  const missing = missingClass(filter, groups)
+  const shown = filterRows(rows, filter)
+
+  function choose(value: RecentFilter) {
+    setFilter(value)
+    saveRecentFilter(value)
+  }
+
+  return (
+    <>
+      <div className="wk-recent-head">
+        <h3 className="wk-subhead">最近判定</h3>
+        {rows.length > 0 && (
+          <label className="wk-recent-filter" title={FILTER_TITLE}>类型
+            <select value={filter} onChange={event => choose(event.target.value)}>
+              <option value={ALL_RECENT}>全部类型</option>
+              {missing !== null && <option value={classFilter(missing)}>{missing}</option>}
+              {groups.map(group => (
+                <optgroup key={group.kind} label={RECENT_KIND_LABELS[group.kind]}>
+                  {/* 随机奖励一般只有钥匙一种：它就是全部 */}
+                  {(group.kind !== BONUS_KIND || group.classes.length > 1 || filter === kindFilter(BONUS_KIND)) && (
+                    <option value={kindFilter(group.kind)}>全部{RECENT_KIND_LABELS[group.kind]}</option>
+                  )}
+                  {group.classes.map(name => <option key={name} value={classFilter(name)}>{name}</option>)}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+        )}
+        {rows.length > 0 && filter !== ALL_RECENT && <span className="wk-recent-count">{shown.length} 条</span>}
+      </div>
+      {rows.length === 0 ? (
+        <p className="wk-muted">
+          {'每只判定后出现在这里：打掉、被抢、超时，或判断不了（不确定，不计入统计）。我们打掉的写着倍数：赢了倍率的几倍。'
+            + '钥匙奖励也列在这里，宝库开出多少读完结算牌子后补上。'}
+        </p>
+      ) : shown.length === 0 ? (
+        <p className="wk-muted">{emptyNote(filter)}</p>
+      ) : (
+        <div className="mg-table-scroll wk-recent">
+          <table className="mg-table">
+            <thead>
+              <tr>
+                <th>时间</th><th>位置</th><th>类型</th><th>结果</th><th className="mg-number">点了</th>
+                <th className="mg-number"
+                  title={'我们打掉的这一只赢了倍率的几倍：小怪是固定的；大怪是结算页上赢得的金币 ÷ 打倒它时的倍率，'
+                    + '结算页读完才有。钥匙奖励是宝库开出的金币 ÷ 那时的倍率'}>
+                  倍数
+                </th>
+                <th>说明</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map(row => row.type === 'mole'
+                ? <MoleRow key={row.key} entry={row.entry} regions={regions} />
+                : <BonusRow key={row.key} entry={row.entry} />)}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  )
+}
+
 /**
  * Each hole's state machine laid out as the game shows the holes, the boss places, and what was decided last.
  * Whoever stands in a hole shows its taps so far against what its type takes (from the records).
@@ -232,7 +345,6 @@ export function SlotsSection({ whack, forecasts, onStats }: {
   const holes = slots.filter(slot => slot.slot >= 0)
   const places = slots.filter(slot => slot.slot < 0)
   const fits = geometry !== null && holes.every(slot => slot.slot < geometry.cells.length)
-  const recent = whack?.recent ?? []
   return (
     <section className="mg-panel">
       <div className="mg-panel-heading">
@@ -286,40 +398,7 @@ export function SlotsSection({ whack, forecasts, onStats }: {
           </>
         )}
 
-        <h3 className="wk-subhead">最近判定</h3>
-        {recent.length === 0 ? (
-          <p className="wk-muted">
-            每只判定后出现在这里：打掉、被抢、超时，或判断不了（不确定，不计入统计）。我们打掉的写着倍数：赢了倍率的几倍。
-          </p>
-        ) : (
-          <div className="mg-table-scroll wk-recent">
-            <table className="mg-table">
-              <thead>
-                <tr>
-                  <th>时间</th><th>位置</th><th>类型</th><th>结果</th><th className="mg-number">点了</th>
-                  <th className="mg-number"
-                    title="我们打掉的这一只赢了倍率的几倍：小怪是固定的；大怪是结算页上赢得的金币 ÷ 打倒它时的倍率，结算页读完才有">
-                    倍数
-                  </th>
-                  <th>说明</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recent.map((entry, index) => (
-                  <tr key={entry.id ?? `recent-${index}`}>
-                    <td className="wk-nowrap">{clockTime(entry.at)}</td>
-                    <td className="wk-nowrap">{slotLabel(entry.slot, regions)}</td>
-                    <td>{entry.className ?? '未知'}</td>
-                    <td className={`wk-nowrap wk-result-${entry.result}`}>{RESULT_LABELS[entry.result]}</td>
-                    <td className="mg-number">{entry.clicks}</td>
-                    <PayoutCell entry={entry} />
-                    <td className="wk-muted wk-nowrap">{resultNote(entry)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+        <RecentSection recent={whack?.recent ?? []} bonuses={whack?.bonuses ?? []} regions={regions} />
       </div>
     </section>
   )

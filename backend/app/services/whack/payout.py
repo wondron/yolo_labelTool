@@ -25,6 +25,9 @@
     Amounts       读一帧：框里写着的数
     PayoutWatch   一只大怪的奖励页期间的各次读数 → 它赢了多少
     payout_of     赢得的金币和倍率 → 倍数；不像话的（比如把倍率本身读成了奖励）不算
+    bonus_payout_of  随机奖励（钥匙）的宝库开出的金币和倍率 → 倍数
+
+随机奖励（钥匙）的宝库开奖后面也是「奖励结算」，写着宝库开出多少，读法一样。
 """
 
 from __future__ import annotations
@@ -230,3 +233,11 @@ def payout_of(amount: int | None, stake: int | None) -> float | None:
         return None
     value = amount / stake
     return round(value, 2) if PAYOUT_RANGE[0] <= value <= PAYOUT_RANGE[1] else None
+
+
+def bonus_payout_of(amount: int | None, stake: int | None) -> float | None:
+    """宝库开出的金币 ÷ 倍率：这次随机奖励的倍数。规则里小奖 50 倍、大奖 100 倍，巨奖是奖池的一成，没有上限，
+    所以不像大怪那样卡范围。哪个不知道时为 None。"""
+    if amount is None or not stake or stake <= 0:
+        return None
+    return round(amount / stake, 2)

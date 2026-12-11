@@ -29,12 +29,15 @@ class CleanupCase(unittest.TestCase):
         self.cleanup = Cleanup(self.store)
 
     def session(self, t_start: float, moles: list[tuple[float, int]], *, keyframes: bool = True,
-                store: WhackStore | None = None) -> int:
-        """一个场次，及其地鼠首次出现的时间（场次开始后的秒数，打掉它所用的点击）。"""
+                store: WhackStore | None = None, bonuses: tuple[float, ...] = ()) -> int:
+        """一个场次，及其地鼠首次出现的时间（场次开始后的秒数，打掉它所用的点击），以及钥匙（随机奖励）
+        来的时间（场次开始后的秒数；倍率 100，宝库开出 5,000）。"""
         store = store or self.store
         session = store.begin_session(INFO, t_start)
         for at, taps in moles:
             store.record(settled(session, "老鼠", taps, at=t_start + at), keyframes=keyframes)
+        for at in bonuses:
+            store.bonus_reward(store.record_bonus(session, "钥匙奖励", t_start + at, 100), 5000, 50.0)
         store.end_session(session, t_start + LENGTH)
         self.assertTrue(store.flush())
         self.assertIsNone(store.error)
@@ -68,7 +71,12 @@ class CleanupCase(unittest.TestCase):
                     " FROM clicks ORDER BY mole_id, n").fetchall(),
                 "purges": connection.execute(
                     "SELECT session_id, t_from, t_to, trash FROM purges ORDER BY session_id, t_from").fetchall(),
+                "bonus_events": connection.execute("SELECT * FROM bonus_events ORDER BY id").fetchall(),
             }
+
+    def bonus_ids(self, store: WhackStore | None = None) -> list[int]:
+        with closing(sqlite3.connect((store or self.store).path)) as connection:
+            return [row[0] for row in connection.execute("SELECT id FROM bonus_events ORDER BY id")]
 
     def pictures(self, root: Path | None = None) -> list[str]:
         root = root or self.directory / "keyframes"
@@ -117,10 +125,11 @@ class PurgeCase(CleanupCase):
         self.assertFalse(self.directory.exists())  # 查看没有产生任何东西
 
     def test_a_session_goes_to_the_trash_and_comes_back(self) -> None:
-        first = self.session(100.0, [(10, 3), (20, 2), (300, 4)])
-        second = self.session(1000.0, [(5, 1), (50, 2)])
+        first = self.session(100.0, [(10, 3), (20, 2), (300, 4)], bonuses=(15.0, 500.0))
+        second = self.session(1000.0, [(5, 1), (50, 2)], bonuses=(40.0,))
         before, pictures, began = self.tables(), self.pictures(), self.started(first)
         self.assertEqual(len(pictures), 15)  # 每种三张：它出现时、它最后被看到时、它的特效
+        self.assertEqual(self.bonus_ids(), [1, 2, 3])
 
         entry = self.cleanup.purge(selection("sessions", session_ids=[first, 99]))  # 99：没有这个
         self.assertEqual((entry["scope"], entry["session_ids"], entry["whole_session_ids"]), ("sessions", [first], [first]))
@@ -131,14 +140,16 @@ class PurgeCase(CleanupCase):
         self.assertEqual([row["id"] for row in self.store.sessions()], [second])
         self.assertEqual(self.store.stats()["total_moles"], 2)
         self.assertEqual(self.store.events(session_id=first), [])
+        self.assertEqual(self.bonus_ids(), [3])  # 钥匙随它的场次一起移出
         self.assertEqual({path.split("/")[0] for path in self.pictures()}, {str(second)})
         folder = self.directory / "trash" / entry["name"]
         self.assertEqual(len(self.pictures(folder / "keyframes")), 9)
         self.assertEqual(self.cleanup.entries(), [entry])
         self.assertGreater(entry["bytes"], (folder / "whack.db").stat().st_size)  # 图片也计入
+        self.assertEqual(self.cleanup.highest_ids(), (first, 3, 2))
 
         restored, top = self.cleanup.restore(entry["name"])
-        self.assertEqual((restored, top), (entry, (first, 3)))
+        self.assertEqual((restored, top), (entry, (first, 3, 2)))
         self.assertEqual(self.tables(), before)
         self.assertEqual(self.pictures(), pictures)
         self.assertEqual(self.cleanup.entries(), [])
@@ -146,7 +157,7 @@ class PurgeCase(CleanupCase):
         self.assertEqual(self.store.keyframe(first, "1_appear.jpg").name, "1_appear.jpg")
 
     def test_a_stretch_of_time_leaves_the_session_with_less(self) -> None:
-        session = self.session(100.0, [(10, 3), (130, 2), (200, 5), (400, 1)])
+        session = self.session(100.0, [(10, 3), (130, 2), (200, 5), (400, 1)], bonuses=(125.0, 350.0))
         before, pictures = self.tables(), self.pictures()
         picked = self.stretch(session, 120, 300)
 
@@ -164,6 +175,7 @@ class PurgeCase(CleanupCase):
         [row] = self.store.sessions()
         self.assertEqual((row["moles"], row["clicks"], row["lasted_s"], row["purged_s"]), (2, 4, 600.0, 180.0))
         self.assertEqual([event["id"] for event in self.store.events()], [4, 1])
+        self.assertEqual(self.bonus_ids(), [2])  # 这一段里来的钥匙也移出了，之后的那把还在
         self.assertEqual(self.tables()["purges"], [(session, 220.0, 400.0, entry["name"])])
         self.assertEqual(self.pictures(), [f"{session}/{mole}_{kind}.jpg" for mole in (1, 4)
                                            for kind in ("appear", "effect", "last")])
@@ -259,7 +271,7 @@ class PurgeCase(CleanupCase):
         self.assertEqual(self.tables(), before)
 
     def test_a_part_waits_for_its_session(self) -> None:
-        session = self.session(100.0, [(10, 3), (130, 2), (400, 1)])
+        session = self.session(100.0, [(10, 3), (130, 2), (400, 1)], bonuses=(125.0, 500.0))
         before, pictures = self.tables(), self.pictures()
         part = self.cleanup.purge(self.stretch(session, 120, 300))
         whole = self.cleanup.purge(selection("sessions", session_ids=[session]))
@@ -368,18 +380,32 @@ class IdsCase(CleanupCase):
 
     def test_ids_go_past_those_in_the_trash(self) -> None:
         """即使数据库被手工丢弃：回收站里的内容仍能恢复。"""
-        first = self.session(100.0, [(10, 3), (20, 2)])
+        first = self.session(100.0, [(10, 3), (20, 2)], bonuses=(15.0, 30.0))
         entry = self.cleanup.purge(selection("all"))
         self.store.close()
         for path in self.directory.glob("whack.db*"):
             path.unlink()
         store, cleanup = self.restarted()
-        second = self.session(1000.0, [(5, 1)], store=store)
+        second = self.session(1000.0, [(5, 1)], store=store, bonuses=(10.0,))
         self.assertEqual(second, first + 1)
         self.assertEqual([event["id"] for event in store.events()], [3])
+        self.assertEqual(self.bonus_ids(store), [3])
         cleanup.restore(entry["name"])
         self.assertEqual([event["id"] for event in store.events()], [3, 2, 1])
         self.assertEqual([row["id"] for row in store.sessions()], [second, first])
+        self.assertEqual(self.bonus_ids(store), [1, 2, 3])
+
+    def test_an_entry_from_before_bonuses(self) -> None:
+        """有随机奖励记录之前移出的条目没有它们的表：照样数得出 id，也照样能恢复。"""
+        first = self.session(100.0, [(10, 3), (20, 2)])
+        before = self.tables()
+        entry = self.cleanup.purge(selection("all"))
+        with closing(sqlite3.connect(self.directory / "trash" / entry["name"] / "whack.db")) as old, old:
+            old.execute("DROP TABLE bonus_events")
+        self.assertEqual(self.cleanup.highest_ids(), (first, 2, 0))
+        _, top = self.cleanup.restore(entry["name"])
+        self.assertEqual(top, (first, 2, 0))
+        self.assertEqual(self.tables(), before)
 
     def test_what_does_not_fit_stays_in_the_trash(self) -> None:
         """来自别处的条目，其 id 在这里对应其他记录。"""

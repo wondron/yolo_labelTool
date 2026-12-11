@@ -443,6 +443,18 @@ class WhackRecentItem(BaseModel):
     payout: float | None = Field(None, description="倍数：reward ÷ reward_stake；白熊、龙龟按默认倍数；我们打掉的小怪是它固定的倍数")
 
 
+class WhackBonusItem(BaseModel):
+    """一次随机奖励（「钥匙奖励」）：钥匙飞过，接着是宝库开奖，最后是写着开出多少的「奖励结算」。"""
+
+    id: int | None = Field(description="它的记录（bonus_events）；没能写进数据库时为 null")
+    session_id: int
+    class_name: str = Field(description="模型的类别名：钥匙奖励")
+    at: str = Field(description="它被认出来的时刻（本地时间）")
+    stake: int | None = Field(description="那时的倍率：最后一下点击的（钥匙是一下攻击带来的）；没读到时为 null")
+    reward: int | None = Field(description="宝库开出的金币，结算牌子上读到的；还没读到或没读出来时为 null")
+    payout: float | None = Field(description="倍数：reward ÷ stake；哪个不知道时为 null")
+
+
 class WhackCalibrationItem(BaseModel):
     status: Literal["running", "computing", "done", "failed"]
     seconds: float
@@ -590,7 +602,9 @@ class WhackStatusResponse(BaseModel):
         description="奖励页（大怪的「X奖励」、钥匙这类随机奖励，或它们后面的「奖励结算」）正在屏幕上：屏幕点不了，暂停点击")
     reward_due: bool = Field(description="我们点过的大怪被打倒了，它的奖励还没出来（也还没判定被抢）：暂停点击")
     layout: WhackLayoutItem
-    recent: list[WhackRecentItem]
+    recent: list[WhackRecentItem] = Field(description="最近判定的动物，最新的在前：小怪、大怪各最多 30 只")
+    bonuses: list[WhackBonusItem] = Field(
+        default_factory=list, description="最近的随机奖励（钥匙），最新的在前，最多 30 次")
     calibration: WhackCalibrationItem | None
     clip: WhackClipItem
     lowconf: WhackLowconfItem
