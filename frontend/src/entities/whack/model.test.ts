@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackConfigWire, WhackStakeWire, WhackStatusWire } from '../../shared/api'
 import {
-  clampTunable, evidenceNote, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, payoutNote,
-  payoutText, reasonLabel, resultOf,
+  clampTunable, evidenceNote, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, payoutCell,
+  payoutSource, payoutText, reasonLabel, resultOf,
   slotLabel, statusTitle,
   toConfigPatch, toHolesBody, toWhackConfigState, toWhackEventDetail, toWhackHolesState, toWhackSessions,
   toWhackKeptClip, toWhackStats, toWhackStatus, toWhackTrend,
@@ -54,6 +54,9 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
       { id: 9, session_id: 3, slot: -4, class_name: '牛魔王', outcome: 'killed', reason: null, clicks: 40,
         effect_class: '牛魔王奖励', effect_role: 'kill_self', at: '2026-12-06T10:00:21+08:00',
         reward: 12000, reward_stake: 100, payout: 120 },
+      { id: 10, session_id: 3, slot: 2, class_name: '野猪', outcome: 'killed', reason: null, clicks: 9,
+        effect_class: '小怪打掉', effect_role: 'kill_self', at: '2026-12-06T10:00:22+08:00',
+        reward: null, reward_stake: null, payout: 10 },
     ],
     calibration: null,
     clip: { frames: 98, seconds: 9.8, bytes: 5_200_000, keep_seconds: 10, fps: 10 },
@@ -92,12 +95,14 @@ describe('whack status', () => {
     expect(mapped.slots[1].state).toBe('beaten')
     expect(mapped.slots[1].lastResult).toBe('stolen')
     expect(mapped.recent[0].reason).toBe('frame_gap')
-    expect(mapped.recent.map(entry => entry.result)).toEqual(['uncertain', 'stolen', 'killed'])
-    // 我们打掉的大怪带着赢了多少和倍数；别的（和旧后端的）没有
+    expect(mapped.recent.map(entry => entry.result)).toEqual(['uncertain', 'stolen', 'killed', 'killed'])
+    // 我们打掉的带着倍数：大怪还有赢了多少，小怪的是固定的；别的（和旧后端的）没有
     expect(mapped.recent.map(entry => [entry.reward, entry.rewardStake, entry.payout])).toEqual([
-      [null, null, null], [null, null, null], [12000, 100, 120],
+      [null, null, null], [null, null, null], [12000, 100, 120], [null, null, 10],
     ])
-    expect(mapped.recent.map(payoutNote)).toEqual(['', '', '赢 12,000 ÷ 倍率 100 = 120 倍'])
+    // 「倍数」一格只写数字，从哪来放在提示里
+    expect(mapped.recent.map(payoutCell)).toEqual(['', '', '120', '10'])
+    expect(mapped.recent.map(payoutSource)).toEqual(['', '', '结算页上赢 12,000 ÷ 倍率 100', '小怪的倍数是固定的'])
     expect(mapped.rewardShowing).toBe(false)
     expect(mapped.rewardDue).toBe(true)
     expect(mapped.layout?.points).toHaveLength(2)
@@ -437,18 +442,38 @@ describe('whack records', () => {
     expect(stats.classes[1].payout?.read).toBe(0)
     // 没有、一只都没有、或者不是那么回事：都当作没有
     expect(stats.classes.slice(2).map(item => item.payout)).toEqual([null, null, null])
-    expect([payoutText(111.13), payoutText(85), payoutText(57.6)]).toEqual(['111.1 倍', '85 倍', '57.6 倍'])
   })
 
-  it('says what a boss paid', () => {
-    expect(payoutNote({ reward: 5760, rewardStake: 100, payout: 57.6 })).toBe('赢 5,760 ÷ 倍率 100 = 57.6 倍')
-    expect(payoutNote({ reward: 123_400, rewardStake: 1000, payout: 123.4 })).toBe('赢 123,400 ÷ 倍率 1,000 = 123.4 倍')
-    // 结算页读出了金币，倍率不知道（或算出来的倍数不像话）：只说赢了多少
-    expect(payoutNote({ reward: 12000, rewardStake: null, payout: null })).toBe('赢 12,000')
-    expect(payoutNote({ reward: 12000, rewardStake: 100000, payout: null })).toBe('赢 12,000')
+  it('shows a payout as a bare number and says where it came from', () => {
+    expect([payoutText(111.13), payoutText(85), payoutText(57.6), payoutText(2), payoutText(1260)])
+      .toEqual(['111.1', '85', '57.6', '2', '1,260'])
+    const boss = { slot: -2, result: 'killed' as const, reward: 5760, rewardStake: 100, payout: 57.6 }
+    expect([payoutCell(boss), payoutSource(boss)]).toEqual(['57.6', '结算页上赢 5,760 ÷ 倍率 100'])
+    expect(payoutSource({ ...boss, reward: 123_400, rewardStake: 1000, payout: 123.4 }))
+      .toBe('结算页上赢 123,400 ÷ 倍率 1,000')
+    // 结算页读出了金币，倍率不知道（或算出来的倍数不像话）：没有数字，提示里说赢了多少
+    const odd = { ...boss, rewardStake: 100000, payout: null }
+    expect([payoutCell(odd), payoutSource(odd)]).toEqual(['—', '结算页上赢 5,760，倍率不知道，或者算出来的倍数不像话'])
     // 白熊、龙龟：没有结算页，按默认倍数
-    expect(payoutNote({ reward: null, rewardStake: 100, payout: 85 })).toBe('按 85 倍记')
-    expect(payoutNote({ reward: null, rewardStake: 100, payout: null })).toBe('')
+    const bear = { ...boss, reward: null, payout: 85 }
+    expect([payoutCell(bear), payoutSource(bear)])
+      .toEqual(['85', '它的奖励后面没有结算页，按「参数 → 判定」里的默认倍数记'])
+    // 打掉了，结算页还没读到（或者没读出来）
+    const waiting = { ...boss, reward: null, payout: null }
+    expect([payoutCell(waiting), payoutSource(waiting)]).toEqual(['—', '结算页上赢了多少还没读到，或者没读出来'])
+    // 小怪：固定的；表里没有的类别没有
+    const mouse = { slot: 3, result: 'killed' as const, reward: null, rewardStake: null, payout: 2 }
+    expect([payoutCell(mouse), payoutSource(mouse)]).toEqual(['2', '小怪的倍数是固定的'])
+    const unknown = { ...mouse, payout: null }
+    expect([payoutCell(unknown), payoutSource(unknown)]).toEqual(['—', '这一类没有固定的倍数'])
+    // 记成不确定、特效却是我们的：照样有倍数
+    expect(payoutCell({ ...mouse, result: 'uncertain' })).toBe('2')
+    // 被抢、超时、不确定又没有倍数的：什么都不写
+    for (const result of ['stolen', 'escaped', 'uncertain'] as const) {
+      for (const entry of [{ ...waiting, result }, { ...unknown, result }]) {
+        expect([payoutCell(entry), payoutSource(entry)]).toEqual(['', ''])
+      }
+    }
   })
 
   it('keeps keyframe links on our own API only', () => {
@@ -471,7 +496,7 @@ describe('whack records', () => {
     expect(event.taps[0].tDown).toBe(1.021)
     expect(event.taps.map(tap => [tap.stake, tap.balance])).toEqual([[1000, 2_350_000], [null, null]])
     expect(event.result).toBe('killed')
-    expect([event.reward, event.rewardStake, event.payout]).toEqual([null, null, null])  // 小怪没有
+    expect([event.reward, event.rewardStake, event.payout]).toEqual([null, null, null])  // 旧后端没给
     const boss = toWhackEventDetail({
       id: 13, session_id: 3, slot: -2, class_name: '火焰鸟', vote_share: 1, votes: { 火焰鸟: 900 }, frames: 900,
       outcome: 'killed', reason: null, effect_class: '火焰鸟奖励', effect_role: 'kill_self', clicks: 79,

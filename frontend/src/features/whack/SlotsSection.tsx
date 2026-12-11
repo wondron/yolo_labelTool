@@ -1,8 +1,8 @@
 import type { CSSProperties } from 'react'
 import { ChartColumn, Gift } from 'lucide-react'
 import {
-  HOLE_STATE_LABELS, RESULT_LABELS, evidenceNote, forecastTitle, forecastText, payoutNote, reasonLabel, slotLabel,
-  tapsText,
+  HOLE_STATE_LABELS, RESULT_LABELS, evidenceNote, forecastTitle, forecastText, payoutCell, payoutSource, reasonLabel,
+  slotLabel, tapsText,
   type WhackForecast,
   type WhackHoleState, type WhackRecent, type WhackRegion, type WhackSlot, type WhackStatus,
 } from '../../entities/whack'
@@ -204,9 +204,17 @@ function BossPlaces({ places, geometry, regions, forecasts }: {
 }
 
 function resultNote(entry: WhackRecent): string {
-  const note = entry.result === 'uncertain' ? reasonLabel(entry.reason) : evidenceNote(entry.result, entry.effectClass)
-  // 我们打掉的大怪：赢了多少、是多少倍（结算页读完后才有）
-  return [note, payoutNote(entry)].filter(Boolean).join(' · ')
+  if (entry.result === 'uncertain') return reasonLabel(entry.reason)
+  return evidenceNote(entry.result, entry.effectClass)
+}
+
+/** 「倍数」一格只写数字，大怪的醒目一些；鼠标停在上面说它从哪来。大怪的要等结算页读完才有。 */
+function PayoutCell({ entry }: { entry: WhackRecent }) {
+  const shown = entry.payout !== null
+  const tone = shown ? (entry.slot < 0 ? ' wk-payout-boss' : '') : ' wk-payout-none'
+  return (
+    <td className={`mg-number wk-payout${tone}`} title={payoutSource(entry) || undefined}>{payoutCell(entry)}</td>
+  )
 }
 
 /**
@@ -280,12 +288,21 @@ export function SlotsSection({ whack, forecasts, onStats }: {
 
         <h3 className="wk-subhead">最近判定</h3>
         {recent.length === 0 ? (
-          <p className="wk-muted">每只判定后出现在这里：打掉、被抢、超时，或判断不了（不确定，不计入统计）。</p>
+          <p className="wk-muted">
+            每只判定后出现在这里：打掉、被抢、超时，或判断不了（不确定，不计入统计）。我们打掉的写着倍数：赢了倍率的几倍。
+          </p>
         ) : (
           <div className="mg-table-scroll wk-recent">
             <table className="mg-table">
               <thead>
-                <tr><th>时间</th><th>位置</th><th>类型</th><th>结果</th><th className="mg-number">点了</th><th>说明</th></tr>
+                <tr>
+                  <th>时间</th><th>位置</th><th>类型</th><th>结果</th><th className="mg-number">点了</th>
+                  <th className="mg-number"
+                    title="我们打掉的这一只赢了倍率的几倍：小怪是固定的；大怪是结算页上赢得的金币 ÷ 打倒它时的倍率，结算页读完才有">
+                    倍数
+                  </th>
+                  <th>说明</th>
+                </tr>
               </thead>
               <tbody>
                 {recent.map((entry, index) => (
@@ -295,6 +312,7 @@ export function SlotsSection({ whack, forecasts, onStats }: {
                     <td>{entry.className ?? '未知'}</td>
                     <td className={`wk-nowrap wk-result-${entry.result}`}>{RESULT_LABELS[entry.result]}</td>
                     <td className="mg-number">{entry.clicks}</td>
+                    <PayoutCell entry={entry} />
                     <td className="wk-muted wk-nowrap">{resultNote(entry)}</td>
                   </tr>
                 ))}

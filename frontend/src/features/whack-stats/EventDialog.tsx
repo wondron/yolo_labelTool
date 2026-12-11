@@ -2,11 +2,13 @@ import { useEffect, useState } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import { Dialog } from '../../components/Dialog'
 import {
-  RESULT_LABELS, STOLEN_UNSEEN, getWhackEvent, payoutNote, reasonLabel, slotLabel, stakeText, whackKeyframeUrl,
+  RESULT_LABELS, STOLEN_UNSEEN, getWhackEvent, payoutCell, payoutSource, reasonLabel, slotLabel, stakeText,
+  whackKeyframeUrl,
   type WhackEventDetail,
   type WhackRegion,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
+import { payoutTone } from './format'
 
 function ms(value: number | null): string {
   return value === null ? '—' : `${Math.round(value)} ms`
@@ -49,6 +51,8 @@ export function EventDialog({ id, regions, onClose }: {
   const title = event ? `${slotLabel(event.slot, regions)} · ${event.className ?? '类型未知'} · ${RESULT_LABELS[event.result]}` : '地鼠记录'
   // The game's stake and the balance were read off the frame of each tap: not in the records from before that
   const staked = event?.taps.some(tap => tap.stake !== null || tap.balance !== null) ?? false
+  // 倍数从哪来：小怪固定；大怪是结算页上赢的金币 ÷ 倍率，或按默认倍数记
+  const source = event ? payoutSource(event) : ''
   return (
     <Dialog title={title} wide onClose={onClose}>
       <div className="dialog-content ws-event">
@@ -59,19 +63,15 @@ export function EventDialog({ id, regions, onClose }: {
             <dl className="ws-facts">
               <div><dt>结果</dt><dd>{RESULT_LABELS[event.result]}{event.reason ? `：${reasonLabel(event.reason)}` : ''}</dd></div>
               <div><dt>点了</dt><dd>{event.clicks} 下</dd></div>
+              {(event.result === 'killed' || event.payout !== null || event.reward !== null) && (
+                <div><dt>倍数</dt><dd>
+                  <span className={payoutTone(event)}>{payoutCell(event) || '—'}</span>
+                  {source && <small>（{source}）</small>}
+                </dd></div>
+              )}
               <div><dt>特效</dt><dd>
                 {event.effectClass ?? (event.result === 'stolen' ? `没有（${STOLEN_UNSEEN}）` : '—')}
               </dd></div>
-              {(event.reward !== null || event.payout !== null) && (
-                <div><dt>倍数</dt><dd>
-                  {payoutNote(event)}
-                  <small>
-                    {event.reward !== null
-                      ? '（结算页上赢得的金币 ÷ 打倒它时的倍率）'
-                      : '（它的奖励后面没有结算页，按「参数 → 判定」里的默认倍数记）'}
-                  </small>
-                </dd></div>
-              )}
               <div><dt>类型投票</dt><dd>
                 {event.votes.map(vote => `${vote.name} ${vote.frames} 帧`).join(' · ') || '—'}
                 <small>（{event.className ?? '未知'} 占 {Math.round(event.voteShare * 100)}%，共 {event.frames} 帧）</small>

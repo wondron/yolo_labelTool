@@ -55,7 +55,7 @@ from app.core.enums import ClassRole, MoleOutcome, WhackState
 from app.services.whack.calibrate import cluster_holes
 from app.services.whack.cleanup import Cleanup, Selection
 from app.services.whack.clip import ClipBuffer, ClipFrame
-from app.services.whack.config import DEFAULT_HOLES, NO_SETTLEMENT, ConfigFiles, Holes, WhackConfig
+from app.services.whack.config import DEFAULT_HOLES, NO_SETTLEMENT, ConfigFiles, Holes, WhackConfig, small_payout
 from app.services.whack.flows import SURE_S, Flow, FlowStep, FlowWatcher, Sighting, Table, Trigger, met
 from app.services.whack.hud import (
     BOSSES,
@@ -659,12 +659,14 @@ class WhackEngine:
                 else:
                     session.uncertain += 1
                 break
+        role = settled.effect_role.value if settled.effect_role else None
         self._recent.appendleft({
             "id": mole_id, "session_id": settled.session_id, "slot": settled.slot,
             "class_name": settled.class_name, "outcome": settled.outcome.value, "reason": settled.reason,
-            "clicks": len(settled.clicks), "effect_class": settled.effect_class,
-            "effect_role": settled.effect_role.value if settled.effect_role else None, "at": _now(),
-            "reward": None, "reward_stake": stake, "payout": payout,
+            "clicks": len(settled.clicks), "effect_class": settled.effect_class, "effect_role": role, "at": _now(),
+            # 小怪的倍数是固定的，不存进记录：和读记录时一样按类别给出
+            "reward": None, "reward_stake": stake,
+            "payout": payout if payout is not None else small_payout(settled.slot, settled.class_name, role),
         })
 
     def _follow_payout(self, run: _Run, frame: Frame) -> None:

@@ -196,6 +196,10 @@
 .wk-result-stolen { color: #c2410c; font-weight: 600; }
 .wk-result-escaped { color: #5f6d80; }
 .wk-result-uncertain { color: #8a5f2c; }
+/* 最近判定的「倍数」：只写数字；大怪的醒目一些，还没有的「—」淡一些（.mg-table td 自带颜色，要比它具体） */
+.wk-payout { white-space: nowrap; }
+.mg-table td.wk-payout-boss { color: #a16207; font-weight: 700; }
+.mg-table td.wk-payout-none { color: var(--muted); }
 
 /* Parameters: four pages in one panel; the page scrolls inside it, what is not saved shows at its foot */
 .wk-params { display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; }

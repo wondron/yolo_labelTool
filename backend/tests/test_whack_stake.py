@@ -11,6 +11,7 @@ import time
 import unittest
 from pathlib import Path
 
+from app.core.enums import ClassRole, MoleOutcome
 from app.services.whack.hud import DEFAULT_HUD
 from app.services.whack.store import WhackStore
 from tests.test_whack_api import WhackCase
@@ -474,7 +475,8 @@ class RecordCase(unittest.TestCase):
         self.assertTrue(store.flush())
         self.assertEqual([(item["stake"], item["balance"]) for item in store.event(new)["taps"]], [(1000, 500_000)])
         self.assertEqual(len(store.event(old)["taps"]), 2)
-        self.assertEqual((store.event(old)["reward"], store.event(old)["payout"]), (None, None))
+        # 小怪的倍数是固定的，不存在记录里：旧记录也有
+        self.assertEqual((store.event(old)["reward"], store.event(old)["payout"]), (None, 2.0))
         store.reward(new, 90_000, 1000, 90.0)
         self.assertTrue(store.flush())
         self.assertEqual((store.event(new)["reward"], store.event(new)["payout"]), (90_000, 90.0))
@@ -493,18 +495,19 @@ class RecordCase(unittest.TestCase):
             event = store.event(mole_id)
             return event["reward"], event["reward_stake"], event["payout"]
 
+        # 小怪没有赢了多少，倍数是固定的
         self.assertEqual([paid(lion), paid(bear), paid(mouse)],
-                         [(None, 1000, None), (None, 100, 85.0), (None, None, None)])
+                         [(None, 1000, None), (None, 100, 85.0), (None, None, 2.0)])
         store.reward(lion, 123_400, 1000, 123.4)
         self.assertTrue(store.flush())
         self.assertEqual(paid(lion), (123_400, 1000, 123.4))
         self.assertEqual({event["id"]: event["payout"] for event in store.events(session_id=session)},
-                         {lion: 123.4, bear: 85.0, mouse: None})
+                         {lion: 123.4, bear: 85.0, mouse: 2.0})
         by_name = {item["class_name"]: item["payout"] for item in store.stats()["classes"]}
         self.assertEqual(by_name["狮子"], {"samples": 1, "read": 1, "mean": 123.4, "median": 123.4, "min": 123.4,
                                          "max": 123.4})
         self.assertEqual((by_name["白熊"]["samples"], by_name["白熊"]["read"], by_name["白熊"]["mean"]), (1, 0, 85.0))
-        self.assertIsNone(by_name["老鼠"])
+        self.assertEqual((by_name["老鼠"]["samples"], by_name["老鼠"]["read"], by_name["老鼠"]["mean"]), (1, 0, 2.0))
         # 再来两只狮子：平均、中位数和范围
         for uid, amount in ((4, 60_000), (5, 150_000)):
             another = store.record(settled(session, "狮子", 20, slot=-2, uid=uid, at=10.0 * uid), keyframes=False,
@@ -514,6 +517,41 @@ class RecordCase(unittest.TestCase):
         lions = next(item["payout"] for item in store.stats(session_id=session)["classes"]
                      if item["class_name"] == "狮子")
         self.assertEqual(lions, {"samples": 3, "read": 3, "mean": 111.13, "median": 123.4, "min": 60.0, "max": 150.0})
+
+    def test_the_small_ones_pay_what_the_rules_say(self) -> None:
+        """小怪的倍数是固定的（游戏规则），记录里不存：我们打掉的（带着我们的击杀特效，记成不确定的也算）按类别
+        给出；被抢的、超时的没有，倍数表里没有的类别也没有。统计照样按场次分开。"""
+        store = WhackStore(self.directory)
+        self.addCleanup(store.close)
+        session = store.begin_session(INFO, 0.5)
+        mouse = store.record(settled(session, "老鼠", 2), keyframes=False)
+        bull = store.record(settled(session, "牛战士", 40, uid=2), keyframes=False)
+        # 有一下点在奖励画面上：记成不确定，特效仍是我们的
+        blocked = store.record(dataclasses.replace(settled(session, "小狗", 6, uid=3), outcome=MoleOutcome.UNCERTAIN,
+                                                   reason="tap_blocked"), keyframes=False)
+        stolen = store.record(settled(session, "老鼠", 3, role=ClassRole.KILL_OTHER, uid=4), keyframes=False)
+        escaped = store.record(settled(session, "鼹鼠", 5, MoleOutcome.ESCAPED, uid=5), keyframes=False)
+        unknown = store.record(settled(session, "刺猬", 4, uid=6), keyframes=False)
+        later = store.begin_session(INFO, 100.0)
+        store.record(settled(later, "老鼠", 1, uid=7, at=101.0), keyframes=False)
+        self.assertTrue(store.flush())
+
+        self.assertEqual({event["id"]: event["payout"] for event in store.events(session_id=session)},
+                         {mouse: 2.0, bull: 50.0, blocked: 5.0, stolen: None, escaped: None, unknown: None})
+        self.assertEqual((store.event(bull)["reward"], store.event(bull)["reward_stake"], store.event(bull)["payout"]),
+                         (None, None, 50.0))
+        by_name = {item["class_name"]: item["payout"] for item in store.stats(session_id=session)["classes"]}
+        self.assertEqual(by_name["老鼠"], {"samples": 1, "read": 0, "mean": 2.0, "median": 2.0, "min": 2.0, "max": 2.0})
+        self.assertEqual((by_name["牛战士"]["mean"], by_name["小狗"]["mean"]), (50.0, 5.0))
+        self.assertEqual((by_name["鼹鼠"], by_name["刺猬"]), (None, None))
+        everything = {item["class_name"]: item["payout"] for item in store.stats()["classes"]}
+        self.assertEqual(everything["老鼠"]["samples"], 2)
+        connection = sqlite3.connect(self.directory / "whack.db")
+        try:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM mole_events WHERE payout IS NOT NULL").fetchone(),
+                             (0,))
+        finally:
+            connection.close()
 
 
 class PayoutCase(StakeCase):
@@ -546,6 +584,20 @@ class PayoutCase(StakeCase):
         self.assertIsNone(by_name["小狗"])
         detail = self.client.get(f"/api/whack/events/{lion['id']}").json()["event"]
         self.assertEqual((detail["reward"], detail["payout"]), (123_400, 123.4))
+
+    def test_a_small_one_we_knock_out_shows_its_fixed_payout(self) -> None:
+        """最近判定、每一只和统计里，我们打掉的小怪带着它固定的倍数；大怪照旧等结算页。"""
+        game, session = self.play([Spawn(0.3, 0, MOUSE, 2), Spawn(0.3, 9, DOG, 3)], stake=100)
+        status = self.settle(game)
+        by_name = {item["class_name"]: item for item in status["recent"]}
+        self.assertEqual([(by_name[name]["outcome"], by_name[name]["effect_role"], by_name[name]["payout"])
+                          for name in ("老鼠", "小狗")], [("killed", "kill_self", 2.0), ("killed", "kill_self", 5.0)])
+        self.assertEqual((by_name["老鼠"]["reward"], by_name["老鼠"]["reward_stake"]), (None, None))
+        self.client.post("/api/whack/stop")
+        self.assertEqual(sorted(event["payout"] for event in self.events(session)), [2.0, 5.0])
+        stats = self.client.get("/api/whack/stats", params={"session_id": session}).json()
+        self.assertEqual({item["class_name"]: item["payout"]["mean"] for item in stats["classes"]},
+                         {"老鼠": 2.0, "小狗": 5.0})
 
     def test_the_stake_is_the_one_the_boss_was_knocked_down_at(self) -> None:
         """打倒之后倍率变了（奖励页出来之前还来得及调）：倍数按打倒它的那一下的倍率算。"""

@@ -41,6 +41,7 @@ import numpy as np
 
 from app.core import errors
 from app.core.enums import MoleOutcome
+from app.services.whack.config import SMALL_PAYOUTS, small_payout
 from app.services.whack.tracker import Box, Click, Settled
 
 logger = logging.getLogger("whack.store")
@@ -113,6 +114,7 @@ CREATE TABLE IF NOT EXISTS mole_events (
     reward INTEGER,                      -- 大怪：结算页上读到的赢得的金币；NULL：没有结算页，或没读出来
     reward_stake INTEGER,                -- 大怪：打倒它时的倍率；NULL：没读到
     payout REAL,                         -- 大怪：倍数 = reward ÷ reward_stake；reward 为空而它有值：按默认倍数记的
+                                         -- （小怪的倍数固定，不存：读的时候按 config.SMALL_PAYOUTS 给出）
     CHECK ((outcome = 'uncertain') = (reason IS NOT NULL)),
     CHECK (outcome != 'killed' OR effect_role IS NOT NULL)
 );
@@ -757,6 +759,11 @@ class WhackStore:
             paid = connection.execute(
                 f"SELECT class_name, payout, reward FROM mole_events WHERE {where} AND payout IS NOT NULL", params,
             ).fetchall()
+            # 我们打掉的小怪（条件同 small_payout）：倍数固定，记录里不存，按类别数一数有几只
+            fixed = connection.execute(
+                f"SELECT class_name, COUNT(*) AS n FROM mole_events WHERE {where} AND slot >= 0"
+                f" AND effect_role = 'kill_self' AND payout IS NULL GROUP BY class_name", params,
+            ).fetchall()
         finally:
             connection.close()
         classes: dict[str, dict[str, Any]] = {}
@@ -788,6 +795,10 @@ class WhackStore:
             item = entry(row["class_name"])
             item["payouts"].append(row["payout"])
             item["payouts_read"] += row["reward"] is not None
+        for row in fixed:
+            odds = SMALL_PAYOUTS.get(row["class_name"] or "")
+            if odds is not None:
+                entry(row["class_name"])["payouts"].extend([float(odds)] * row["n"])
         total = sum(len(item["samples"]) for item in classes.values())
         out = []
         for item in classes.values():
@@ -1081,8 +1092,10 @@ class WhackStore:
             "vanish_ms": since(row["t_vanish"]), "effect_ms": since(row["t_effect"]),
             "decided_ms": since(row["t_decided"]),
             "keyframes": {kind: url(row[f"keyframe_{kind}"]) for kind in ("appear", "last", "effect")},
-            # 我们打掉的大怪：赢得的金币、打倒它时的倍率、倍数
-            "reward": row["reward"], "reward_stake": row["reward_stake"], "payout": row["payout"],
+            # 我们打掉的大怪：赢得的金币、打倒它时的倍率、倍数；我们打掉的小怪只有倍数（固定的，记录里不存）
+            "reward": row["reward"], "reward_stake": row["reward_stake"],
+            "payout": row["payout"] if row["payout"] is not None
+            else small_payout(row["slot"], row["class_name"], row["effect_role"]),
         }
 
     def keyframe(self, session_id: int, name: str) -> Path:

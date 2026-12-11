@@ -438,7 +438,7 @@ class WhackRecentItem(BaseModel):
     at: str
     reward: int | None = Field(None, description="我们打掉的大怪：结算页上读到的赢得的金币；还没读到或没有结算页时为 null")
     reward_stake: int | None = Field(None, description="打倒它时的倍率")
-    payout: float | None = Field(None, description="倍数：reward ÷ reward_stake；白熊、龙龟按默认倍数")
+    payout: float | None = Field(None, description="倍数：reward ÷ reward_stake；白熊、龙龟按默认倍数；我们打掉的小怪是它固定的倍数")
 
 
 class WhackCalibrationItem(BaseModel):
@@ -641,10 +641,10 @@ class WhackForecast(BaseModel):
 
 
 class WhackPayoutStats(BaseModel):
-    """倍数 = 结算页上读到的赢得的金币 ÷ 打倒它时的倍率；白熊、龙龟没有结算页，按默认倍数记。"""
+    """倍数 = 结算页上读到的赢得的金币 ÷ 打倒它时的倍率；白熊、龙龟没有结算页，按默认倍数记；小怪的倍数是固定的。"""
 
     samples: int = Field(description="有倍数的只数")
-    read: int = Field(description="其中从结算页读出来的只数；其余是按默认倍数记的")
+    read: int = Field(description="其中从结算页读出来的只数；其余是按默认倍数记的（小怪全是）")
     mean: float
     median: float
     min: float
@@ -672,7 +672,7 @@ class WhackClassStats(BaseModel):
     kill_other: int
     escaped: int = Field(description="超时")
     uncertain: int
-    payout: WhackPayoutStats | None = Field(None, description="我们打掉的这一类大怪的倍数；一只都没有时为 null")
+    payout: WhackPayoutStats | None = Field(None, description="我们打掉的这一类的倍数（小怪是固定的）；一只都没有时为 null")
 
 
 class WhackStatsSummary(BaseModel):
@@ -792,7 +792,7 @@ class WhackEventItem(BaseModel):
     keyframes: WhackKeyframes
     reward: int | None = Field(None, description="我们打掉的大怪：结算页上读到的赢得的金币；没读到或没有结算页时为 null")
     reward_stake: int | None = Field(None, description="打倒它时的倍率")
-    payout: float | None = Field(None, description="倍数：reward ÷ reward_stake；白熊、龙龟按默认倍数")
+    payout: float | None = Field(None, description="倍数：reward ÷ reward_stake；白熊、龙龟按默认倍数；我们打掉的小怪是它固定的倍数")
 
 
 class WhackTapItem(BaseModel):

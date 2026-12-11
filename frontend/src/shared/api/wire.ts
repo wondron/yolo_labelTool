@@ -660,7 +660,7 @@ export type WhackRecentWire = {
   reward?: number | null
   /** 打倒它时的倍率。 */
   reward_stake?: number | null
-  /** 倍数：reward ÷ reward_stake；白熊、龙龟按默认倍数。 */
+  /** 倍数：reward ÷ reward_stake；白熊、龙龟按默认倍数；我们打掉的小怪是它固定的倍数（旧后端没有）。 */
   payout?: number | null
 }
 
@@ -978,11 +978,11 @@ export type WhackForecastWire = {
   p_value: number | null
 }
 
-/** 一类大怪的倍数：赢得的金币 ÷ 打倒它时的倍率；白熊、龙龟没有结算页，按默认倍数记。 */
+/** 一类的倍数：大怪是赢得的金币 ÷ 打倒它时的倍率，白熊、龙龟没有结算页，按默认倍数记；小怪是固定的。 */
 export type WhackPayoutStatsWire = {
   /** 有倍数的只数。 */
   samples: number
-  /** 其中从结算页读出来的只数；其余是按默认倍数记的。 */
+  /** 其中从结算页读出来的只数；其余是按默认倍数记的（小怪全是）。 */
   read: number
   mean: number
   median: number
@@ -1015,7 +1015,7 @@ export type WhackClassStatsWire = {
   kill_other: number
   escaped: number
   uncertain: number
-  /** 我们打掉的这一类大怪的倍数；一只都没有时为 null（旧后端没有这一项）。 */
+  /** 我们打掉的这一类的倍数（小怪是固定的）；一只都没有时为 null（旧后端没有这一项，也没有小怪的）。 */
   payout?: WhackPayoutStatsWire | null
 }
 
@@ -1161,7 +1161,7 @@ export type WhackEventWire = {
   reward?: number | null
   /** 打倒它时的倍率。 */
   reward_stake?: number | null
-  /** 倍数：reward ÷ reward_stake；白熊、龙龟按默认倍数。 */
+  /** 倍数：reward ÷ reward_stake；白熊、龙龟按默认倍数；我们打掉的小怪是它固定的倍数（旧后端没有）。 */
   payout?: number | null
 }
 

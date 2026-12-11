@@ -11,6 +11,12 @@ export function decimal(value: number | null, digits = 1): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(digits)
 }
 
+/** 「倍数」的样式：大怪的醒目一些，没有的「—」淡一些。 */
+export function payoutTone(entry: { slot: number; payout: number | null }): string {
+  if (entry.payout === null) return 'ws-payout ws-payout-none'
+  return entry.slot < 0 ? 'ws-payout ws-payout-boss' : 'ws-payout'
+}
+
 /** A whole percent; a share under 1% that is not nothing reads 「<1%」, never a misleading 0%. */
 export function sharePercent(share: number): string {
   if (share > 0 && share < 0.005) return '<1%'

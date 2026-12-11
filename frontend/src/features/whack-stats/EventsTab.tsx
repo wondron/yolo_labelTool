@@ -1,21 +1,20 @@
 import { useCallback, useEffect, useState } from 'react'
 import { LoaderCircle, X } from 'lucide-react'
 import {
-  KINDS, KIND_LABELS, RESULTS, RESULT_LABELS, evidenceNote, getWhackEvents, payoutNote, reasonLabel, slotLabel,
-  type WhackClassStats, type WhackEvent, type WhackKind, type WhackRegion, type WhackResult,
+  KINDS, KIND_LABELS, RESULTS, RESULT_LABELS, evidenceNote, getWhackEvents, payoutCell, payoutSource, reasonLabel,
+  slotLabel, type WhackClassStats, type WhackEvent, type WhackKind, type WhackRegion, type WhackResult,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { EventDialog } from './EventDialog'
-import { count, sharePercent } from './format'
+import { count, payoutTone, sharePercent } from './format'
 import { OUTCOME_COLORS, groupsOf } from './outcome'
 import type { TrendWindow } from './trend'
 
 const PAGE = 50
 
 function eventNote(event: WhackEvent): string {
-  const note = event.result === 'uncertain' ? reasonLabel(event.reason) : evidenceNote(event.result, event.effectClass)
-  // 我们打掉的大怪：赢了多少、是多少倍
-  return [note, payoutNote(event)].filter(Boolean).join(' · ')
+  if (event.result === 'uncertain') return reasonLabel(event.reason)
+  return evidenceNote(event.result, event.effectClass)
 }
 
 function clockOf(text: string): string {
@@ -160,6 +159,10 @@ export function EventsTab({
                 <tr>
                   <th scope="col">时间</th><th scope="col" className="mg-number">第几次</th><th scope="col">位置</th>
                   <th scope="col">类型</th><th scope="col">结果</th><th scope="col" className="mg-number">点了</th>
+                  <th scope="col" className="mg-number"
+                    title="我们打掉的这一只赢了倍率的几倍：小怪是固定的；大怪是结算页上赢得的金币 ÷ 打倒它时的倍率">
+                    倍数
+                  </th>
                   <th scope="col">说明</th>
                 </tr>
               </thead>
@@ -178,6 +181,9 @@ export function EventsTab({
                       </span>
                     </td>
                     <td className="mg-number">{event.clicks}</td>
+                    <td className={`mg-number ${payoutTone(event)}`} title={payoutSource(event) || undefined}>
+                      {payoutCell(event)}
+                    </td>
                     <td className="ws-muted">{eventNote(event)}</td>
                   </tr>
                 ))}

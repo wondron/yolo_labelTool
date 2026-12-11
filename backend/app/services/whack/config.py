@@ -40,6 +40,12 @@ SETTLEMENT = "奖励结算"
 # 奖励之后没有「奖励结算」的大怪：它们的奖励一消失，棋盘就回来了
 NO_SETTLEMENT = ("白熊", "龙龟")
 
+# 小怪的倍数（赔率）是固定的，游戏规则里写着：打掉一只赢 倍率 × 这个数。它不存进记录，读记录时按类别给出
+# （small_payout）；大怪的倍数从结算牌子上读（app.services.whack.payout），白熊、龙龟按 plain_payout 记
+SMALL_PAYOUTS: dict[str, int] = {
+    "老鼠": 2, "鼹鼠": 3, "小狗": 5, "野猪": 10, "猫头鹰": 15, "狼人": 20, "白头鹰": 25, "牛战士": 50,
+}
+
 # 大怪自己的类别以它命名：「狮子打掉」是狮子被打倒，「狮子奖励」是它的奖励，
 # 「白熊被抢」是白熊被别人打掉。跟踪器凭这些结尾找到某个类别所属的大怪。
 BOSS_SUFFIXES: dict[ClassRole, str] = {
@@ -236,6 +242,15 @@ def with_default_lifetimes(lifetimes: dict[str, int]) -> dict[str, int]:
 def lifetime_ok(value: Any) -> bool:
     return (not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
             and 0 <= value <= MAX_LIFETIME_MS)
+
+
+def small_payout(slot: int, class_name: str | None, effect_role: str | None) -> float | None:
+    """洞里的一只小怪带着我们的击杀特效时，它的倍数（SMALL_PAYOUTS）；别的，以及表里没有的类别，为 None。
+    记成不确定的也算（和大怪一样）：特效是我们的，这一只就是我们打掉的，说不准的只是用了几下。"""
+    if slot < 0 or effect_role != ClassRole.KILL_SELF.value:
+        return None
+    odds = SMALL_PAYOUTS.get(class_name or "")
+    return None if odds is None else float(odds)
 
 
 def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:

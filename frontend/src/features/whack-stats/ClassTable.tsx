@@ -107,11 +107,12 @@ function MolesCell({ counts, label }: { counts: OutcomeCounts; label: string }) 
   )
 }
 
-/** 一类大怪的倍数怎么来的：几只、其中几只是按默认倍数记的、范围。 */
-function payoutBasis(payout: WhackPayoutStats): string {
+/** 一类的倍数怎么来的：小怪是固定的；大怪是我们打掉的那些的平均，几只、中位数、范围、其中几只按默认倍数记。 */
+function payoutBasis(entry: WhackClassStats, payout: WhackPayoutStats): string {
+  if (entry.kind === 'small') return `小怪的倍数是固定的 · 我们打掉的 ${count(payout.samples)} 只`
   const plain = payout.samples - payout.read
   return [
-    `我们打掉的 ${count(payout.samples)} 只`,
+    `我们打掉的 ${count(payout.samples)} 只的平均`,
     `中位数 ${payoutText(payout.median)}`,
     `范围 ${payoutText(payout.min)}–${payoutText(payout.max)}`,
     plain > 0 ? `其中 ${count(plain)} 只没有结算页，按默认倍数记` : null,
@@ -122,7 +123,7 @@ function ClassRow({ entry, layout, open, paid, onToggle }: {
   entry: WhackClassStats
   layout: Layout
   open: boolean
-  /** 表里有「平均倍数」一列（范围里有大怪带着倍数）。 */
+  /** 表里有「倍数」一列（范围里有我们打掉的、带着倍数的）。 */
   paid: boolean
   onToggle: () => void
 }) {
@@ -147,7 +148,7 @@ function ClassRow({ entry, layout, open, paid, onToggle }: {
       <td><MolesCell counts={outcomesOf(entry)} label={entry.className} /></td>
       <td className="mg-number">{count(entry.taps)}</td>
       {paid && (
-        <td className="mg-number" title={entry.payout ? payoutBasis(entry.payout) : undefined}>
+        <td className="mg-number" title={entry.payout ? payoutBasis(entry, entry.payout) : undefined}>
           {entry.payout ? payoutText(entry.payout.mean) : '—'}
         </td>
       )}
@@ -265,9 +266,12 @@ function ClassDetail({ entry, effect, totalTaps, layout, onShowEvents, onShowTre
         </p>
         {entry.payout && (
           <>
-            <h3>平均 {payoutText(entry.payout.mean)}</h3>
+            <h3>倍数 {payoutText(entry.payout.mean)}</h3>
             <p className="ws-subtitle">
-              {payoutBasis(entry.payout)}。倍数 = 结算页上赢得的金币 ÷ 打倒它时的倍率。
+              {payoutBasis(entry, entry.payout)}。
+              {entry.kind === 'small'
+                ? `打掉一只赢倍率的 ${payoutText(entry.payout.mean)} 倍（游戏规则）。`
+                : '倍数 = 结算页上赢得的金币 ÷ 打倒它时的倍率。'}
             </p>
           </>
         )}
@@ -302,7 +306,7 @@ export function ClassTable({ stats, effect, selected, onSelect, onShowEvents, on
   const leading = leadingColumns(layout)
   const groups = stats ? groupsOf(stats.classes) : []
   const totalTaps = groups.reduce((sum, group) => sum + group.taps, 0)
-  // 有大怪带着倍数时才多出「平均倍数」一列
+  // 有我们打掉的、带着倍数的才多出「倍数」一列（旧后端只给大怪的）
   const paid = stats?.classes.some(entry => entry.payout !== null) ?? false
   return (
     <section ref={ref} className="mg-panel">
@@ -336,8 +340,9 @@ export function ClassTable({ stats, effect, selected, onSelect, onShowEvents, on
                 <th scope="col" className="mg-number" title="点在这一类上的总下数：打掉、被抢、超时、不确定都算">点击</th>
                 {paid && (
                   <th scope="col" className="mg-number"
-                    title="我们打掉的大怪：结算页上赢得的金币 ÷ 打倒它时的倍率，取平均；白熊、龙龟没有结算页，按默认倍数记">
-                    平均倍数
+                    title={'我们打掉一只赢倍率的几倍。小怪是固定的；大怪取我们打掉的那些的平均：结算页上赢得的金币 ÷ 打倒它时的倍率，'
+                      + '白熊、龙龟没有结算页，按默认倍数记'}>
+                    倍数
                   </th>
                 )}
               </tr>
