@@ -47,7 +47,7 @@ export const PARAM_SECTIONS: Readonly<Record<ParamTab, readonly ParamSection[]>>
         { key: 'holeIntervalMs', label: '同一个洞两次点击的最短间隔', unit: 'ms', hint: '游戏要一点时间才认这一下' },
         { key: 'bossWaitMs', label: '大怪出来后先等', unit: 'ms',
           hint: '从第一次看到它算起，等满了才点它；0 表示一出来就点。等的时候照常点小怪，开着自动倍率的话先把倍率调好。'
-            + '记录里出场 4 秒内点的，打中的只有规则的一半左右' },
+            + '记录里出场头 1.5 秒左右点的命中偏低（照样扣钱），1.5 秒以后正常：设 1000–1500 就够，更长没有好处' },
         { key: 'pressMs', label: '按下多久再抬起', unit: 'ms' },
       ],
     },
