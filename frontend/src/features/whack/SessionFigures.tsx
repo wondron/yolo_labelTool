@@ -1,4 +1,6 @@
-import { bossNet, percent, signedWhole, type WhackSession } from '../../entities/whack'
+import {
+  balanceStopText, bossNet, moneyText, percent, sessionGain, signedWhole, type WhackAutoStop, type WhackSession,
+} from '../../entities/whack'
 import { formatDuration } from '../../shared/lib'
 
 function Figure({ label, value, note, title }: { label: string; value: string; note: string; title: string }) {
@@ -20,15 +22,29 @@ function bossNote(shown: WhackSession, running: boolean, stopProfit: number): st
   return parts.join(' · ')
 }
 
+/** 盈亏怎么来的：本金，占本金多少；点击中设了按余额自动停的话，到哪儿停。 */
+function gainNote(shown: WhackSession, running: boolean, autoStop: WhackAutoStop): string {
+  const start = shown.balanceStart
+  const gain = sessionGain(shown)
+  const parts = [start === null ? '本金还没读到' : `本金 ${moneyText(start)}`]
+  if (gain !== null && start !== null && start > 0 && gain !== 0) {
+    parts.push(`${gain < 0 ? '−' : '+'}${percent(Math.abs(gain) / start, 1)}`)
+  }
+  const stops = running ? balanceStopText(autoStop) : ''
+  if (stops) parts.push(stops)
+  return parts.join(' · ')
+}
+
 /**
- * This session in six numbers, the last one while not tapping: the taps, what became of the animals, and how many
- * stakes the bosses made.
+ * 本次点击（没在点击时是上一次）的七个数：点了几下、动物的结果、余额比本金多了还是少了、大怪赚了多少个倍率。
  */
-export function SessionFigures({ session, last, stopProfit }: {
+export function SessionFigures({ session, last, stopProfit, autoStop }: {
   session: WhackSession | null
   last: WhackSession | null
   /** 现在设的自动停止（「参数 → 点击」）；0：不自动停 */
   stopProfit: number
+  /** 现在设的另外几种自动停止 */
+  autoStop: WhackAutoStop
 }) {
   const shown = session ?? last
   const what = session ? '本次' : last ? '上一次' : '还没有开始'
@@ -40,10 +56,13 @@ export function SessionFigures({ session, last, stopProfit }: {
     value !== undefined && decided > 0 ? percent(value / decided) : meaning
   // All the taps over the kills: what one kill cost, the taps that knocked nothing out included
   const perKill = shown && shown.killed > 0 ? ` · 每只花 ${(shown.taps / shown.killed).toFixed(1)} 下` : ''
+  const timer = session && autoStop.minutes > 0 ? ` · 满 ${autoStop.minutes.toLocaleString('zh-CN')} 分钟停` : ''
+  const gain = shown ? sessionGain(shown) : null
+  const stops = balanceStopText(autoStop)
   return (
     <dl className="wk-figures" aria-label={shown ? `${what}点击的结果` : '点击的结果'}>
       <Figure label="已点" value={count(shown?.taps)} title="发出去的点击"
-        note={shown ? `${what} · 用时 ${formatDuration(shown.elapsedS)}` : what} />
+        note={shown ? `${what} · 用时 ${formatDuration(shown.elapsedS)}${timer}` : what} />
       <Figure label="打掉" value={count(shown?.killed)}
         title="小怪打掉；大怪等到奖励。打掉率 = 打掉 ÷（打掉 + 被抢 + 超时）；每只花几下 = 全部点击 ÷ 打掉的只数"
         note={!shown ? '大怪等到奖励也算'
@@ -54,6 +73,11 @@ export function SessionFigures({ session, last, stopProfit }: {
         note={share(shown?.escaped, '没打掉就不见了')} />
       <Figure label="不确定" value={count(shown?.uncertain)} title="判断不了是打掉、被抢还是超时的，不计入统计"
         note="不计入统计" />
+      <Figure label="盈亏" value={gain !== null ? moneyText(gain, true) : '—'}
+        title={'余额比本金多（少）了多少：本金是开始点击后第一次读到的余额（画面左下角），余额是点击期间最近读到的，'
+          + '停止后是停止时的。小怪、大怪、钥匙都算在里面。「参数 → 点击 → 自动停止」设了赚、亏多少就停的话，'
+          + '到了就自动停止点击'}
+        note={shown ? gainNote(shown, session !== null, autoStop) : stops || '余额 − 本金'} />
       <Figure label="大怪盈亏" value={shown ? signedWhole(bossNet(shown)) : '—'}
         title={'大怪赚了多少个倍率：本次点击里我们打掉的大怪读到的倍数加起来，减去点在大怪上的下数（一下花一个倍率）。'
           + '只算大怪；倍率不同的大怪直接相加，不按金额折算；倍数还没读到（或没读出来）的不算赢。'

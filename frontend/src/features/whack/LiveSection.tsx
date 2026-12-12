@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Info, LoaderCircle, MonitorSmartphone, Pencil, RotateCcw, Save, ScanSearch, Trash2, X } from 'lucide-react'
 import {
-  calibrateWhackHoles, getWhackHoles, holesForFrame, isWhackTapping, putWhackHoles, resetWhackHoles,
+  NO_AUTO_STOP, calibrateWhackHoles, getWhackHoles, holesForFrame, isWhackTapping, putWhackHoles, resetWhackHoles,
   whackPreviewUrl, type WhackCalibration, type WhackFlow, type WhackHoles, type WhackHolesState, type WhackStatus,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
@@ -138,7 +138,7 @@ export function LiveSection({ whack, stream, flows, onEditing, onActions, onStat
   return (
     <section className="mg-panel wk-live" aria-label="点击的结果和实时画面">
       <SessionFigures session={whack?.session ?? null} last={whack?.lastSession ?? null}
-        stopProfit={whack?.stopProfit ?? 0} />
+        stopProfit={whack?.stopProfit ?? 0} autoStop={whack?.autoStop ?? NO_AUTO_STOP} />
       <StakeBar whack={whack} onStatus={onStatus} onBanner={onBanner} />
 
       <div className="wk-panel-body">

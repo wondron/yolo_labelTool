@@ -489,6 +489,8 @@ class Target:
     box: Box  # 它在这一帧中的位置
     clicks: int
     t_confirm: float
+    # 第一次看到它的那一帧：大怪从这时起等 boss_wait_ms 再点。位置上可能换了一只、还没确认时，是看到另一只的那一帧
+    t_appear: float
 
 
 @dataclass(slots=True)
@@ -1679,8 +1681,10 @@ class Tracker:
                 continue  # 片刻之前它的「X打掉」在它身上：它可能正在倒下
             if len(mole.clicks) >= self._tap_limit(mole):
                 continue
+            # 换没换还没确认时点的，换了的话算新的那只（_replace）：新出来的大怪不借上一只的时间
+            t_appear = mole.t_appear if mole.switch is None else mole.switch.t_first
             out.append(Target(slot=slot.index, uid=mole.uid, box=seen.box, clicks=len(mole.clicks),
-                              t_confirm=mole.t_confirm))
+                              t_confirm=mole.t_confirm, t_appear=t_appear))
         return out
 
     def boss_up(self) -> bool:

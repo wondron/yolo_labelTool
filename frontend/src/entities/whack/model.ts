@@ -304,6 +304,10 @@ export interface WhackSession {
   bossPaid: number
   /** 它们的倍数之和：减去 bossTaps 是大怪赚了多少个倍率（bossNet） */
   bossPayout: number
+  /** 本金：开始点击后第一次读到的余额；还没读到（旧后端也是）为 null */
+  balanceStart: number | null
+  /** 点击期间最近读到的余额，停止后是停止时的；还没读到为 null */
+  balance: number | null
 }
 
 /** 大怪赚了多少个倍率：读到的倍数之和减去点在大怪上的下数（「参数 → 点击 → 自动停止」比的就是它）。 */
@@ -316,6 +320,52 @@ export function signedWhole(value: number): string {
   const whole = Math.round(value)
   if (whole === 0) return '0'
   return `${whole < 0 ? '−' : '+'}${Math.abs(whole).toLocaleString('zh-CN')}`
+}
+
+/** 余额比本金多（负数：少）了多少金币；本金或余额还没读到时为 null。 */
+export function sessionGain(session: WhackSession): number | null {
+  return session.balanceStart === null || session.balance === null ? null : session.balance - session.balanceStart
+}
+
+/**
+ * 金币，照游戏的写法：「1.0345亿」「767.76万」「8,500」，取整到金币。负数带真正的减号；signed 时正数带「+」，
+ * 0 什么都不带。
+ */
+export function moneyText(coins: number, signed = false): string {
+  const value = Math.abs(Math.round(coins))
+  const sign = value === 0 ? '' : coins < 0 ? '−' : signed ? '+' : ''
+  const trim = (text: string) => text.replace(/\.?0+$/, '')
+  if (value >= 100_000_000) return `${sign}${trim((value / 100_000_000).toFixed(4))}亿`
+  if (value >= 10_000) return `${sign}${trim((value / 10_000).toFixed(2))}万`
+  return `${sign}${value.toLocaleString('zh-CN')}`
+}
+
+/** 现在设的另外几种自动停止（「参数 → 点击 → 自动停止」）；0：不用那一种。 */
+export interface WhackAutoStop {
+  /** 点击满这么多分钟 */
+  minutes: number
+  /** 余额比本金多出这么多万 */
+  gainWan: number
+  /** 余额比本金多出本金的这么多 % */
+  gainPct: number
+  /** 余额比本金少了这么多万 */
+  lossWan: number
+  /** 余额比本金少了本金的这么多 % */
+  lossPct: number
+}
+
+export const NO_AUTO_STOP: WhackAutoStop = { minutes: 0, gainWan: 0, gainPct: 0, lossWan: 0, lossPct: 0 }
+
+/** 设了的按余额自动停，几个字：「赚 100万或 20%、亏 30% 自动停」；都没设为空。 */
+export function balanceStopText(stop: WhackAutoStop): string {
+  const either = (wan: number, pct: number) =>
+    [wan > 0 ? `${wan.toLocaleString('zh-CN')}万` : '', pct > 0 ? `${pct}%` : ''].filter(Boolean).join('或 ')
+  const parts: string[] = []
+  const gain = either(stop.gainWan, stop.gainPct)
+  const loss = either(stop.lossWan, stop.lossPct)
+  if (gain) parts.push(`赚 ${gain}`)
+  if (loss) parts.push(`亏 ${loss}`)
+  return parts.length > 0 ? `${parts.join('、')} 自动停` : ''
 }
 
 export interface WhackSlot {
@@ -433,6 +483,8 @@ export interface WhackStatus {
   stake: WhackStake | null
   /** 现在设的自动停止：大怪的「倍数 − 击打数」达到这个数就停止点击；0（旧后端也是）：不自动停。 */
   stopProfit: number
+  /** 现在设的另外几种自动停止；旧后端都是 0 */
+  autoStop: WhackAutoStop
   storeError: string | null
 }
 
@@ -536,6 +588,7 @@ function toSession(value: unknown): WhackSession | null {
   return {
     id, startedAt, endedAt: asText(body.ended_at), elapsedS, taps, killed, stolen, escaped, uncertain,
     bossTaps, bossKills, bossPaid, bossPayout,
+    balanceStart: asCount(body.balance_start), balance: asCount(body.balance),
   }
 }
 
@@ -701,6 +754,11 @@ export function toWhackStatus(value: unknown): WhackStatus | null {
     notice: asText(body.notice),
     holesMatch: typeof body.holes_match === 'boolean' ? body.holes_match : null,
     stopProfit: asCount(body.stop_profit) ?? 0,
+    autoStop: {
+      minutes: asCount(body.stop_minutes) ?? 0, gainWan: asCount(body.stop_gain_wan) ?? 0,
+      gainPct: asCount(body.stop_gain_pct) ?? 0, lossWan: asCount(body.stop_loss_wan) ?? 0,
+      lossPct: asCount(body.stop_loss_pct) ?? 0,
+    },
     storeError: asText(body.store_error),
   }
 }
@@ -806,12 +864,24 @@ export interface WhackConfig {
   effectConfidence: number
   tapIntervalMs: number
   holeIntervalMs: number
+  /** 大怪从第一次被看到起等这么久（ms）才点它；0：一出来就点。 */
+  bossWaitMs: number
   pressMs: number
   maxClicksPerMole: number
   /** A boss takes many more taps than a small mole: a limit of its own. */
   maxClicksPerBoss: number
   /** 自动停止：本次点击里大怪的「倍数 − 击打数」达到这个数就停止点击；0：不自动停。 */
   stopProfit: number
+  /** 自动停止：点击满这么多分钟；0：不按时间停。 */
+  stopMinutes: number
+  /** 自动停止：余额比本金多出这么多万；0：不用这一条。 */
+  stopGainWan: number
+  /** 自动停止：余额比本金多出本金的这么多 %；0：不用这一条。 */
+  stopGainPct: number
+  /** 自动停止：余额比本金少了这么多万；0：不用这一条。 */
+  stopLossWan: number
+  /** 自动停止：余额比本金少了本金的这么多 %；0：不用这一条。 */
+  stopLossPct: number
   appearFrames: number
   appearMs: number
   vanishFrames: number
@@ -889,10 +959,16 @@ export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>
   effectConfidence: 'effect_confidence',
   tapIntervalMs: 'tap_interval_ms',
   holeIntervalMs: 'hole_interval_ms',
+  bossWaitMs: 'boss_wait_ms',
   pressMs: 'press_ms',
   maxClicksPerMole: 'max_clicks_per_mole',
   maxClicksPerBoss: 'max_clicks_per_boss',
   stopProfit: 'stop_profit',
+  stopMinutes: 'stop_minutes',
+  stopGainWan: 'stop_gain_wan',
+  stopGainPct: 'stop_gain_pct',
+  stopLossWan: 'stop_loss_wan',
+  stopLossPct: 'stop_loss_pct',
   appearFrames: 'appear_frames',
   appearMs: 'appear_ms',
   vanishFrames: 'vanish_frames',

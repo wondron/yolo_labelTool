@@ -52,11 +52,17 @@ class WhackConfigItem(BaseModel):
     effect_confidence: float
     tap_interval_ms: int
     hole_interval_ms: int
+    boss_wait_ms: int = Field(description="大怪从第一次被看到起等多少毫秒才点它；0：一出来就点")
     press_ms: int
     max_clicks_per_mole: int = Field(description="每只小怪最多点几下")
     max_clicks_per_boss: int = Field(description="每只大怪最多点几下")
     stop_profit: int = Field(description="本次点击里，我们打掉的大怪的倍数之和减去点在大怪上的下数，达到这个数就自动停止点击"
                                          "（和按「停止」一样）；0：不自动停")
+    stop_minutes: int = Field(description="点击满多少分钟就自动停止；0：不按时间停")
+    stop_gain_wan: int = Field(description="余额比本金（开始点击后第一次读到的余额）多出多少万就自动停止；0：不用这一条")
+    stop_gain_pct: int = Field(description="余额比本金多出本金的百分之多少就自动停止；0：不用这一条")
+    stop_loss_wan: int = Field(description="余额比本金少了多少万就自动停止；0：不用这一条")
+    stop_loss_pct: int = Field(description="余额比本金少了本金的百分之多少就自动停止；0：不用这一条")
     appear_frames: int
     appear_ms: int
     vanish_frames: int
@@ -107,10 +113,16 @@ class WhackConfigPatch(BaseModel):
     effect_confidence: _limited("effect_confidence", float) = None
     tap_interval_ms: _limited("tap_interval_ms", int) = None
     hole_interval_ms: _limited("hole_interval_ms", int) = None
+    boss_wait_ms: _limited("boss_wait_ms", int) = None
     press_ms: _limited("press_ms", int) = None
     max_clicks_per_mole: _limited("max_clicks_per_mole", int) = None
     max_clicks_per_boss: _limited("max_clicks_per_boss", int) = None
     stop_profit: _limited("stop_profit", int) = None
+    stop_minutes: _limited("stop_minutes", int) = None
+    stop_gain_wan: _limited("stop_gain_wan", int) = None
+    stop_gain_pct: _limited("stop_gain_pct", int) = None
+    stop_loss_wan: _limited("stop_loss_wan", int) = None
+    stop_loss_pct: _limited("stop_loss_pct", int) = None
     appear_frames: _limited("appear_frames", int) = None
     appear_ms: _limited("appear_ms", int) = None
     vanish_frames: _limited("vanish_frames", int) = None
@@ -407,6 +419,8 @@ class WhackSessionItem(BaseModel):
     boss_kills: int = Field(0, description="我们打掉的大怪（奖励是我们的，记成不确定的也算）")
     boss_paid: int = Field(0, description="其中读到了倍数的")
     boss_payout: float = Field(0.0, description="它们的倍数加起来；减去 boss_taps 就是大怪赚了多少个倍率")
+    balance_start: int | None = Field(None, description="本金：开始点击后第一次读到的余额；还没读到时为 null")
+    balance: int | None = Field(None, description="点击期间最近读到的余额（停止后是停止时的）；还没读到时为 null")
 
 
 class WhackSlotItem(BaseModel):
@@ -606,6 +620,11 @@ class WhackStatusResponse(BaseModel):
     last_session: WhackSessionItem | None
     stop_profit: int = Field(
         0, description="大怪的「倍数 − 击打数」达到多少就自动停止点击（设置里的 stop_profit），0 表示不自动停")
+    stop_minutes: int = Field(0, description="点击满多少分钟就自动停止（设置里的 stop_minutes），0 表示不按时间停")
+    stop_gain_wan: int = Field(0, description="余额比本金多出多少万就自动停止，0 表示不用这一条")
+    stop_gain_pct: int = Field(0, description="余额比本金多出本金的百分之多少就自动停止，0 表示不用这一条")
+    stop_loss_wan: int = Field(0, description="余额比本金少了多少万就自动停止，0 表示不用这一条")
+    stop_loss_pct: int = Field(0, description="余额比本金少了本金的百分之多少就自动停止，0 表示不用这一条")
     slots: list[WhackSlotItem]
     reward_showing: bool = Field(
         description="奖励页（大怪的「X奖励」、钥匙这类随机奖励，或它们后面的「奖励结算」）正在屏幕上：屏幕点不了，暂停点击")

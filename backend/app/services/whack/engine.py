@@ -3,8 +3,10 @@
     connect()      adb → scrcpy（画面和触摸）→ 模型；循环启动：对帧进行检测和
                    跟踪，页面能看到它们，但还不点击
     start()        一个场次：循环开始点击，其中每只地鼠都被记录
-    stop()         场次在正在进行的点击之后结束；仍在场上的地鼠记为不确定。本次点击里大怪的「倍数 − 击打数」
-                   （读到的倍数之和减去点在大怪上的下数）达到 stop_profit 时，循环自己这样停下
+    stop()         场次在正在进行的点击之后结束；仍在场上的地鼠记为不确定。到了自动停止的条件时，循环自己
+                   这样停下（_auto_stop）：点满 stop_minutes 分钟；本次点击里大怪的「倍数 − 击打数」（读到的
+                   倍数之和减去点在大怪上的下数）达到 stop_profit；余额比本金（开始点击后第一次读到的余额）多出
+                   或少了设的金额、百分比；余额不够点一下
     estop()        紧急停止：手指立即抬起，场次结束并释放设备
     disconnect()   一切停止
 
@@ -39,7 +41,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -242,6 +244,14 @@ _PAID_KEPT = 8  # 最多记着这么多个还没读到结算的：更早的，�
 # 最近判定：小怪、大怪各留这么多只。页面能按类型筛选，大怪不会被一大串小怪挤出去
 _RECENT_KEPT = 30
 _BONUSES_KEPT = 30  # 最近的随机奖励（钥匙）留这么多次
+# 自动停止（_auto_stop）
+_MINUTE_S = 60.0  # stop_minutes 的一分钟（测试里改短）
+# 余额满足某一条停止的条件以后，这么久里读到的余额都满足才停：一两帧读错不算。确认的时候不点，余额不会因为
+# 我们点而掉回线内
+_STOP_HOLD_S = 2.0
+# 该停的时候屏幕上有奖励页、或者正在执行动作：先等它们完，最多等这么久。确认的时候一直读不到余额（奖励页遮住了
+# 控件）也最多等这么久，之后按最后读到的停
+_STOP_DEFER_S = 20.0
 
 
 @dataclass(eq=False, slots=True)
@@ -323,6 +333,20 @@ class _Session:
     boss_kills: int = 0
     boss_paid: int = 0
     boss_payout: float = 0.0
+    # 自动停止：本金（开始点击后第一次读到的余额）和最近读到的余额；余额从何时起满足某一条停止的条件、最近读到的
+    # 满足的是哪一条（在确认，_STOP_HOLD_S）；确认了的停止，(写进日志的, 页面上的提示)，和从何时起（等奖励页、
+    # 动作完，_STOP_DEFER_S）
+    balance_start: int | None = None
+    balance: int | None = None
+    t_holding: float | None = None
+    holding: tuple[str, str] | None = None
+    due: tuple[str, str] | None = None
+    t_due: float | None = None
+
+    @property
+    def stopping(self) -> bool:
+        """在确认要不要自动停，或者确认了、在等奖励页和动作完：不点，也不开始新的动作、倍率更改。"""
+        return self.t_holding is not None or self.due is not None
 
     @property
     def boss_net(self) -> float:
@@ -604,11 +628,24 @@ class WhackEngine:
                 self._cancel_job(run.stake_job, "开始点击时取消了")
             run.stake_want, run.stake_want_since, run.stake_may = None, -math.inf, None
             run.stake_error, run.stake_failures, run.stake_retry_at = None, 0, -math.inf
-            if self.config.stake_auto:
+            config = self.config
+            if config.stake_auto:
                 if self._digits is None or run.hud_broken:
                     self._notice = "自动倍率没有生效：读倍率用的数字模板没有加载，倍率保持游戏里现在的"
                 elif not self.hud.aspect_matches(width, height):
                     self._notice = f"自动倍率没有生效：{self._hud_misfit(width, height)}，倍率保持游戏里现在的"
+            if config.stop_gain_wan or config.stop_gain_pct or config.stop_loss_wan or config.stop_loss_pct:
+                # 赚、亏多少就停靠读余额：读不了的话，别让人以为它在管着
+                if self._digits is None or run.hud_broken:
+                    unread = "读余额用的数字模板没有加载"
+                elif not self.hud.aspect_matches(width, height):
+                    unread = (f"控件的位置是在 {self.hud.frame_width}×{self.hud.frame_height} 的画面上量的，"
+                              f"现在的画面是 {width}×{height}，比例不同，读不了余额")
+                else:
+                    unread = None
+                if unread is not None:
+                    notice = f"赚、亏多少就停没有生效：{unread}"
+                    self._notice = f"{self._notice}；{notice}" if self._notice else notice
         logger.info("whack session %d started", session_id)
 
     def stop(self) -> None:
@@ -653,8 +690,9 @@ class WhackEngine:
             for settled in self._run.tracker.end_session(t):
                 self._record(settled)
         self.store.end_session(session.id, t)
-        logger.info("whack session %d ended: %d taps, %d killed, %d stolen, %d escaped, %d uncertain",
-                    session.id, session.taps, session.killed, session.stolen, session.escaped, session.uncertain)
+        logger.info("whack session %d ended: %d taps, %d killed, %d stolen, %d escaped, %d uncertain, "
+                    "balance %s → %s", session.id, session.taps, session.killed, session.stolen, session.escaped,
+                    session.uncertain, session.balance_start, session.balance)
 
     def _record(self, settled: Settled) -> None:
         mode = self.config.keyframes
@@ -909,8 +947,7 @@ class WhackEngine:
             self._latest = _Latest(frame, found, run.tracker.view(now), run.tracker.reward_showing,
                                    run.tracker.reward_due)
             session = self._session
-            if session is not None and 0 < config.stop_profit <= session.boss_net:
-                self._stop_at_profit(session, config.stop_profit)
+            if session is not None and self._auto_stop(run, session, frame.t, now, config):
                 session = None
             # 自动倍率：应使用的倍率、游戏显示的倍率，以及在该倍率下可以点击什么
             want, why = self._stake_wanted(run, frame.t, config)
@@ -922,19 +959,25 @@ class WhackEngine:
             run.stake_want, run.stake_why = want, why
             run.stake_may = None if want is None else tappable(have, want, config.stake_low)
             run.trigger_states = self._trigger_states(run, frame, found)
+            # 在自动停止（确认要不要停，或者等奖励页和动作完）：什么都不再开始，触发条件照常计时
+            stopping = session is not None and session.stopping
             due = self._due_flow(run, frame) if session is not None and job is None else None
             if due is not None:
-                if not run.tap_busy and run.stake_job is None:  # 否则先处理正在进行的，不做其他点击
+                # 否则先处理正在进行的，或者要停了，不做其他点击
+                if not run.tap_busy and run.stake_job is None and not stopping:
                     trigger, flow = due
                     order = run.flow = _FlowJob(flow, "auto", _now(), trigger_id=trigger.id)
                     logger.info("flow %r is due (trigger %s)", flow.name, trigger.id)
-            elif (session is not None and job is None and run.stake_job is None and run.holes_match
+            elif (session is not None and not stopping and job is None and run.stake_job is None and run.holes_match
                     and not run.tap_busy and (now - frame.t) * 1000 <= config.stale_frame_ms):
                 if want is not None and self._stake_due(run, frame.t, now, want, have):
                     order = run.stake_job = _StakeJob(want, "auto", config.stake_method, _now())
                     logger.info("stake %s → %s (%s)", have, want, why)
                 else:
                     targets = run.tracker.targets()
+                    if config.boss_wait_ms > 0:  # 大怪从第一次被看到起等一会儿再点（boss_wait_ms）
+                        since = frame.t - config.boss_wait_ms / 1000
+                        targets = [target for target in targets if target.slot >= 0 or target.t_appear <= since]
                     if run.stake_may == NOTHING:
                         targets = []
                     elif run.stake_may == BOSSES:  # 大怪站在大怪位置上：小于 0 的槽位
@@ -957,13 +1000,102 @@ class WhackEngine:
         if order is not None:
             run.orders.put(order)
 
-    def _stop_at_profit(self, session: _Session, goal: int) -> None:
-        """持锁：本次点击里大怪的「倍数 − 击打数」达到了 goal（stop_profit）：和按「停止」一样停下，页面上说明
-        为什么停了。"""
-        logger.info("whack session %d: the bosses paid %.1f for %d taps (%+.1f, at least %d): stopping", session.id,
-                    session.boss_payout, session.boss_taps, session.boss_net, goal)
+    def _auto_stop(self, run: _Run, session: _Session, t: float, now: float, config: WhackConfig) -> bool:
+        """持锁，每一帧：到了自动停止的条件（_stop_why）就和按「停止」一样停下，页面上说明为什么停了。屏幕上有
+        奖励页（或者我们打倒的大怪的奖励还没出来）、正在执行动作时先不停，等它们完，最多等 _STOP_DEFER_S：
+        奖励照常记上，动作不会做到一半，调回平时的倍率时控件看得见。确认了就算数：等的时候余额读不到、又回到
+        线内也照样停。从确认要不要停起就不点了（session.stopping）。停了为 True。"""
+        balance = self._see_balance(run, session, t)
+        if session.due is None:
+            why = self._stop_why(run, session, balance, t, now, config)
+            if why is None:
+                return False
+            session.due, session.t_due = why, t
+        busy = run.tracker.reward_showing or run.tracker.reward_due or run.flow is not None
+        if busy and t - session.t_due < _STOP_DEFER_S:
+            return False
+        reason, notice = session.due
+        logger.info("whack session %d: %s: stopping", session.id, reason)
         self.stop()
-        self._notice = f"大怪的「倍数 − 击打数」到了 {session.boss_net:+,.0f}（设的是 {goal:,}），已自动停止点击"
+        self._notice = notice
+        return True
+
+    def _stop_why(self, run: _Run, session: _Session, balance: int | None, t: float, now: float,
+                  config: WhackConfig) -> tuple[str, str] | None:
+        """持锁：现在是不是该自动停了，是的话为 (写进日志的, 页面上的提示)。几种都设了的话，哪一种先到就按
+        哪一种。balance：这一帧读到的余额（_see_balance），看余额的几种要确认（_balance_stop）。"""
+        if config.stop_minutes > 0 and now - session.t_start >= config.stop_minutes * _MINUTE_S:
+            return (f"tapped for {config.stop_minutes} minutes",
+                    f"点击满 {config.stop_minutes:,} 分钟，已自动停止点击")
+        if 0 < config.stop_profit <= session.boss_net:
+            return (f"the bosses paid {session.boss_payout:.1f} for {session.boss_taps} taps "
+                    f"({session.boss_net:+.1f}, at least {config.stop_profit})",
+                    f"大怪的「倍数 − 击打数」到了 {session.boss_net:+,.0f}（设的是 {config.stop_profit:,}），"
+                    "已自动停止点击")
+        return self._balance_stop(run, session, balance, t, config)
+
+    def _balance_stop(self, run: _Run, session: _Session, balance: int | None, t: float,
+                      config: WhackConfig) -> tuple[str, str] | None:
+        """持锁：看余额的几种（_balance_why）确认了没有。这一帧读到的余额满足某一条时开始确认，之后读到的都满足、
+        过了 _STOP_HOLD_S 才算；读到一个不满足的就作废、接着点：一两帧读错的余额不会让它停。确认的时候读不到余额
+        （奖励页遮住了控件、数字在滚），不确认也不作废，等读得到再说：遮住之前读到的不能替遮住之后作证。一直读不到
+        的话，过了 _STOP_DEFER_S 按最后读到的停。"""
+        if balance is None:
+            if session.t_holding is not None and t - session.t_holding >= _STOP_DEFER_S:
+                return session.holding
+            return None
+        why = self._balance_why(run, session, balance, t, config)
+        if why is None:
+            if session.t_holding is not None:
+                logger.info("whack session %d: the balance %d is within the limits again: tapping on",
+                            session.id, balance)
+            session.t_holding = session.holding = None
+            return None
+        if session.t_holding is None:
+            session.t_holding = t
+            logger.info("whack session %d: %s: making sure for %.0f s, not tapping meanwhile", session.id,
+                        why[0], _STOP_HOLD_S)
+        session.holding = why
+        return why if t - session.t_holding >= _STOP_HOLD_S else None
+
+    @staticmethod
+    def _see_balance(run: _Run, session: _Session, t: float) -> int | None:
+        """持锁：这一帧读到的余额；奖励页遮住了控件、数字在滚（还没有连续两帧一样）时读不到，为 None。顺便
+        记下本金（这个场次第一个读到的余额）和最近读到的余额。"""
+        state = run.hud
+        if not run.hud_fits or state.balance is None or state.t_balance < t:
+            return None
+        if session.balance_start is None:
+            session.balance_start = state.balance
+            logger.info("whack session %d: the balance at the start is %d", session.id, state.balance)
+        session.balance = state.balance
+        return state.balance
+
+    @staticmethod
+    def _balance_why(run: _Run, session: _Session, balance: int, t: float,
+                     config: WhackConfig) -> tuple[str, str] | None:
+        """持锁：余额满足哪一条自动停止（不管满足了多久），(写进日志的, 页面上的提示)；都不满足为 None。赚、亏
+        都和本金比；余额不够点一下的意思是低于平时的倍率（自动倍率开着时，它总能退到这一档），关着时低于游戏里
+        现在的倍率。"""
+        start = session.balance_start
+        if start is None:
+            return None
+        gain = balance - start
+        head = f"余额 {_money(balance)}，本金 {_money(start)}"
+        log = f"the balance is {balance}, {gain:+d} on {start}"
+        if config.stop_gain_wan > 0 and gain >= config.stop_gain_wan * 10_000:
+            return log, f"{head}，赚了 {_money(gain)}（设的是赚 {config.stop_gain_wan:,} 万），已自动停止点击"
+        if config.stop_gain_pct > 0 and start > 0 and gain * 100 >= start * config.stop_gain_pct:
+            return log, f"{head}，赚了本金的 {gain / start:.1%}（设的是赚 {config.stop_gain_pct}%），已自动停止点击"
+        if config.stop_loss_wan > 0 and -gain >= config.stop_loss_wan * 10_000:
+            return log, f"{head}，亏了 {_money(-gain)}（设的是亏 {config.stop_loss_wan:,} 万），已自动停止点击"
+        if config.stop_loss_pct > 0 and start > 0 and -gain * 100 >= start * config.stop_loss_pct:
+            return log, f"{head}，亏了本金的 {-gain / start:.1%}（设的是亏 {config.stop_loss_pct}%），已自动停止点击"
+        floor = config.stake_low if config.stake_auto else run.hud.stake_at(t)
+        if floor is not None and balance < floor:
+            return (f"the balance {balance} is below the stake {floor}",
+                    f"余额只剩 {_money(balance)}，不够点一下（倍率 {floor:,}），已自动停止点击")
+        return None
 
     def _look_for_unsure(self, run: _Run, frame: Frame, found: list[Detection], config: WhackConfig) -> None:
         """低置信度截图：场次中模型对其中某些内容不确定的帧会被保留。只保留
@@ -1657,6 +1789,10 @@ class WhackEngine:
     def set_config(self, config: WhackConfig) -> None:
         with self._lock:
             before, self.config = self.config, config
+            changes = _config_changes(before, config)
+            if changes:
+                logger.info("whack config changed%s: %s", " while tapping" if self._session is not None else "",
+                            changes)
             run = self._run
             if run is not None:
                 run.tracker.configure(config)
@@ -1824,6 +1960,11 @@ class WhackEngine:
                 "session": self._session_json(self._session, now),
                 "last_session": self._session_json(self._ended, now),
                 "stop_profit": config.stop_profit,
+                "stop_minutes": config.stop_minutes,
+                "stop_gain_wan": config.stop_gain_wan,
+                "stop_gain_pct": config.stop_gain_pct,
+                "stop_loss_wan": config.stop_loss_wan,
+                "stop_loss_pct": config.stop_loss_pct,
                 "slots": slots,
                 "reward_showing": latest.reward_showing if latest is not None else False,
                 "reward_due": latest.reward_due if latest is not None else False,
@@ -1923,7 +2064,28 @@ class WhackEngine:
             "stolen": session.stolen, "escaped": session.escaped, "uncertain": session.uncertain,
             "boss_taps": session.boss_taps, "boss_kills": session.boss_kills, "boss_paid": session.boss_paid,
             "boss_payout": round(session.boss_payout, 1),
+            "balance_start": session.balance_start, "balance": session.balance,
         }
+
+
+def _money(coins: int) -> str:
+    """金币，照游戏的写法：上亿写「1.0345亿」，上万写「767.76万」，再少写整数。"""
+    sign, value = ("-" if coins < 0 else ""), abs(coins)
+    if value >= 100_000_000:
+        return f"{sign}{value / 100_000_000:.4f}".rstrip("0").rstrip(".") + "亿"
+    if value >= 10_000:
+        return f"{sign}{value / 10_000:.2f}".rstrip("0").rstrip(".") + "万"
+    return f"{sign}{value:,}"
+
+
+def _config_changes(before: WhackConfig, after: WhackConfig) -> str:
+    """两份设置不一样的地方，写进日志：「名字 旧 → 新」，类别的作用和出场时长这样的表只写名字；一样为空。"""
+    out = []
+    for item in fields(WhackConfig):
+        old, new = getattr(before, item.name), getattr(after, item.name)
+        if old != new:
+            out.append(item.name if isinstance(new, dict) else f"{item.name} {old} → {new}")
+    return ", ".join(out)
 
 
 def build_engine(*, settings: WhackSettings, auto_label: AutoLabelSettings,

@@ -426,6 +426,8 @@ export type WhackConfigWire = {
   effect_confidence: number
   tap_interval_ms: number
   hole_interval_ms: number
+  /** 大怪从第一次被看到起等多少毫秒才点它；0：一出来就点。 */
+  boss_wait_ms: number
   press_ms: number
   max_clicks_per_mole: number
   /** A boss takes many more taps than a small mole: a limit of its own. */
@@ -435,6 +437,16 @@ export type WhackConfigWire = {
    * 0：不自动停。
    */
   stop_profit: number
+  /** 自动停止：点击满多少分钟就停；0：不按时间停。 */
+  stop_minutes: number
+  /** 自动停止：余额比本金（开始点击后第一次读到的余额）多出多少万就停；0：不用这一条。 */
+  stop_gain_wan: number
+  /** 自动停止：余额比本金多出本金的百分之多少就停；0：不用这一条。 */
+  stop_gain_pct: number
+  /** 自动停止：余额比本金少了多少万就停；0：不用这一条。 */
+  stop_loss_wan: number
+  /** 自动停止：余额比本金少了本金的百分之多少就停；0：不用这一条。 */
+  stop_loss_pct: number
   appear_frames: number
   appear_ms: number
   vanish_frames: number
@@ -630,6 +642,10 @@ export type WhackSessionWire = {
   boss_paid?: number
   /** 它们的倍数之和；减去 boss_taps 是大怪赚了多少个倍率。旧后端没有 */
   boss_payout?: number
+  /** 本金：开始点击后第一次读到的余额；还没读到为 null。旧后端没有 */
+  balance_start?: number | null
+  /** 点击期间最近读到的余额（停止后是停止时的）；还没读到为 null。旧后端没有 */
+  balance?: number | null
 }
 
 export type WhackSlotWire = {
@@ -979,6 +995,12 @@ export type WhackStatusWire = {
   stake: WhackStakeWire
   /** 现在设的自动停止（参数里的 stop_profit）；0：不自动停。旧后端没有 */
   stop_profit?: number
+  /** 现在设的另外几种自动停止（参数里的同名项）；0：不用那一种。旧后端没有 */
+  stop_minutes?: number
+  stop_gain_wan?: number
+  stop_gain_pct?: number
+  stop_loss_wan?: number
+  stop_loss_pct?: number
   store_error: string | null
 }
 

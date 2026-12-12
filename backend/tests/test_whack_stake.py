@@ -10,14 +10,18 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from app.core.enums import ClassRole, MoleOutcome
+from app.services.whack import engine as engine_module
 from app.services.whack.hud import DEFAULT_HUD
 from app.services.whack.store import WhackStore
+from app.services.whack.tracker import Tracker
 from tests.test_whack_api import WhackCase
 from tests.test_whack_store import INFO, click, settled
 from tests.whack_support import (
     BEAR,
+    BOSS_BOXES,
     DOG,
     FAST_CONFIG,
     FRAME,
@@ -786,6 +790,240 @@ class ProfitStopCase(StakeCase):
         self.assertEqual(self.status()["stop_profit"], 500)
         for bad in (-1, 1_000_001, 2.5):
             self.assertFails(self.client.put("/api/whack/config", json={"stop_profit": bad}), 422, "VALIDATION_ERROR")
+
+
+class BossWaitCase(StakeCase):
+    """大怪从第一次被看到起等 boss_wait_ms 才点；等的时候照常点小怪。"""
+
+    play = PayoutCase.play
+    SCRIPT = (Spawn(0.3, -2, LION, 4, lifetime=LONG), Spawn(0.3, 9, DOG, 999, lifetime=LONG))
+
+    def taps(self, game: FakeGame) -> tuple[list[float], list[float]]:
+        """落在左边大怪位置上的、落在别处的点击的游戏时间。"""
+        x1, y1, x2, y2 = BOSS_BOXES[-2]
+        boss, other = [], []
+        for (fx, fy), at in zip(list(game.taps), list(game.tapped_at), strict=False):
+            (boss if x1 <= fx <= x2 and y1 <= fy <= y2 else other).append(at)
+        return boss, other
+
+    def test_the_boss_is_tapped_after_the_wait(self) -> None:
+        """狮子 0.3 s 出来，等 1.5 s：第一下不早于 1.8 s；小狗照常点。"""
+        game, _ = self.play(list(self.SCRIPT), settlements={LION: 123_400}, boss_wait_ms=1500)
+        self.wait_for(lambda status: any(kill.class_id == LION for kill in game.kills), timeout=15)
+        boss, other = self.taps(game)
+        self.assertEqual(len(boss), 4)
+        self.assertGreaterEqual(boss[0], 1.8 - 1e-6)
+        self.assertLess(boss[0], 2.8)
+        self.assertTrue(any(at < 1.8 for at in other))
+
+    def test_without_a_wait_it_is_tapped_at_once(self) -> None:
+        game, _ = self.play(list(self.SCRIPT), settlements={LION: 123_400})
+        self.wait_for(lambda status: any(kill.class_id == LION for kill in game.kills), timeout=15)
+        boss, _ = self.taps(game)
+        self.assertLess(boss[0], 1.0)
+
+
+class AutoStopCase(StakeCase):
+    """自动停止的另外几种：点满几分钟；余额比本金（开始点击后第一次读到的余额）多出、少了设的金额或百分比；
+    余额不够点一下。假游戏的余额一开始是 843,000，测试中途改它。看余额的几种要确认 _STOP_HOLD_S，确认的时候不点。"""
+
+    play = PayoutCase.play
+
+    def tapping(self, *, stake: int = 100, **config) -> tuple[FakeGame, int]:
+        """一只一直在、打不死的小狗，一直有得点。读到本金以后才返回。"""
+        game, session = self.play([Spawn(0.3, 9, DOG, 999, lifetime=LONG)], stake=stake, **config)
+        self.wait_for(lambda status: (status["session"] or {}).get("balance_start") == 843_000)
+        return game, session
+
+    def stopped(self) -> dict:
+        return self.wait_for(lambda status: status["session"] is None, timeout=10)
+
+    def test_stopped_after_the_minutes(self) -> None:
+        with mock.patch.object(engine_module, "_MINUTE_S", 0.02):  # 50 分钟算 1 秒
+            game, session = self.play([Spawn(0.3, 9, DOG, 999, lifetime=LONG)], stake=100, stop_minutes=50)
+            status = self.stopped()
+        self.assertEqual(status["notice"], "点击满 50 分钟，已自动停止点击")
+        self.assertEqual(status["last_session"]["id"], session)
+        self.assertGreaterEqual(status["last_session"]["elapsed_s"], 1.0)
+        self.assertEqual(status["stop_minutes"], 50)  # 页面拿它写「满 50 分钟停」
+        taps = len(game.taps)
+        time.sleep(0.5)
+        self.assertEqual(len(game.taps), taps)
+
+    def test_the_minutes_running_out_behind_a_reward_wait_for_it(self) -> None:
+        """点满的时候奖励页（钥匙的宝库开奖）在屏幕上：等它走了才停，奖励照常记上，调回平时的倍率时控件看得见。"""
+        with mock.patch.object(engine_module, "_MINUTE_S", 0.02):  # 100 分钟算 2 秒
+            game, session = self.play([Spawn(0.3, 9, DOG, 999, lifetime=LONG)], stake=100, stop_minutes=100)
+            game.cover(4.0)  # 一开始就遮住 4 秒：点满的时候还遮着
+            covered = []
+            stop = self.engine.stop
+
+            def stopping() -> None:
+                covered.append(game.covered())
+                stop()
+
+            with mock.patch.object(self.engine, "stop", stopping):
+                status = self.stopped()
+        self.assertEqual(covered, [False])
+        self.assertEqual((status["last_session"]["id"], status["notice"]), (session, "点击满 100 分钟，已自动停止点击"))
+        self.assertGreaterEqual(status["last_session"]["elapsed_s"], 4.0)
+
+    def test_stopped_when_the_balance_fell_by_the_share(self) -> None:
+        game, session = self.tapping(stop_loss_pct=20)
+        time.sleep(0.5)
+        self.assertEqual(self.status()["session"]["id"], session)  # 还没亏
+        game.table.balance = 600_000
+        status = self.stopped()
+        self.assertEqual(status["notice"], "余额 60万，本金 84.3万，亏了本金的 28.8%（设的是亏 20%），已自动停止点击")
+        last = status["last_session"]
+        self.assertEqual((last["id"], last["balance_start"], last["balance"]), (session, 843_000, 600_000))
+
+    def test_stopped_when_the_balance_fell_by_the_amount(self) -> None:
+        game, _ = self.tapping(stop_loss_wan=30, stop_gain_pct=50)
+        game.table.balance = 543_000
+        self.assertEqual(self.stopped()["notice"],
+                         "余额 54.3万，本金 84.3万，亏了 30万（设的是亏 30 万），已自动停止点击")
+
+    def test_stopped_when_the_balance_rose_by_the_amount(self) -> None:
+        game, _ = self.tapping(stop_gain_wan=10, stop_loss_pct=20)
+        game.table.balance = 943_000
+        self.assertEqual(self.stopped()["notice"],
+                         "余额 94.3万，本金 84.3万，赚了 10万（设的是赚 10 万），已自动停止点击")
+
+    def test_stopped_when_the_balance_rose_by_the_share(self) -> None:
+        game, _ = self.tapping(stop_gain_pct=50)
+        game.table.balance = 1_264_500
+        self.assertEqual(self.stopped()["notice"],
+                         "余额 126.45万，本金 84.3万，赚了本金的 50.0%（设的是赚 50%），已自动停止点击")
+
+    def test_a_moment_of_a_lower_balance_does_not_stop(self) -> None:
+        """余额低于亏损线只有一会儿（不到 _STOP_HOLD_S，比如读错了几帧）：不停。确认的那一会儿不点，读到对的
+        余额接着点。"""
+        game, session = self.tapping(stop_loss_pct=20)
+        game.table.balance = 600_000
+        self.wait_for(lambda status: status["session"]["balance"] == 600_000)
+        taps = len(game.taps)
+        time.sleep(0.8)
+        self.assertLessEqual(len(game.taps) - taps, 1)  # 至多一下已经在路上
+        game.table.balance = 843_000
+        back = game.clock()
+        time.sleep(1.5)
+        status = self.status()
+        self.assertEqual((status["session"]["id"], status["notice"], status["session"]["balance"]),
+                         (session, None, 843_000))
+        self.assertTrue(any(at > back for at in list(game.tapped_at)))
+
+    def test_not_tapped_while_making_sure(self) -> None:
+        """余额到了线上就不再点，确认的时候余额不会因为我们点而掉回线下。游戏从余额里扣点击的倍率，余额比本金
+        多 10.5 万、一下 1,000：接着点的话不到 1 秒就掉回 10 万以下，再也停不下来。"""
+        game, session = self.tapping(stake=1000, stop_gain_wan=10)
+        game.table.balance = 948_000
+        self.wait_for(lambda status: status["session"]["balance"] == 948_000)
+        game.table.charge = True
+        taps = len(game.taps)
+        status = self.stopped()
+        self.assertEqual((status["last_session"]["id"], status["notice"]),
+                         (session, "余额 94.8万，本金 84.3万，赚了 10.5万（设的是赚 10 万），已自动停止点击"))
+        self.assertLessEqual(len(game.taps) - taps, 1)
+
+    def test_making_sure_outlasts_a_long_reward(self) -> None:
+        """余额到了线下，确认的时候钥匙的宝库开奖遮住控件 4 秒（读不到余额；第 32 场有 18 次钥匙）：确认不因此
+        作废、也不用重来，奖励页一走就停，中间一下都没再点。"""
+        game, session = self.tapping(stop_loss_pct=20)
+        game.table.balance = 600_000
+        self.wait_for(lambda status: status["session"]["balance"] == 600_000)
+        taps = len(game.taps)
+        clear = game.cover(4.0)
+        status = self.stopped()
+        late = game.clock() - clear  # 跟踪器在钥匙走后还会等结算页最多 1 秒
+        self.assertEqual((status["last_session"]["id"], status["notice"]),
+                         (session, "余额 60万，本金 84.3万，亏了本金的 28.8%（设的是亏 20%），已自动停止点击"))
+        self.assertLessEqual(len(game.taps) - taps, 1)
+        self.assertLess(late, 1.8)  # 不是走了以后重新确认 2 秒
+
+    def test_a_balance_read_before_a_reward_does_not_stand_for_after_it(self) -> None:
+        """余额到了线下，奖励页接着遮住控件 3 秒，走了以后余额回到线内（遮住之前读的不对，或者奖励补回来了）：
+        遮住的时候不拿遮住之前读到的余额确认，奖励页走了接着点。"""
+        game, session = self.tapping(stop_loss_pct=20)
+        game.table.balance = 600_000
+        self.wait_for(lambda status: status["session"]["balance"] == 600_000)
+        clear = game.cover(3.0)
+        game.table.balance = 843_000
+        status = self.wait_for(lambda status: status["session"] is None or status["session"]["balance"] == 843_000)
+        self.assertEqual((status["session"] or {}).get("id"), session, status["notice"])
+        self.wait_for(lambda status: status["session"] is None or any(at > clear for at in list(game.tapped_at)))
+        status = self.status()
+        self.assertEqual(((status["session"] or {}).get("id"), status["notice"]), (session, None))
+
+    def test_once_made_sure_it_stops_even_if_the_balance_comes_back(self) -> None:
+        """确认了要停，在等奖励页走的时候（白熊、狮子的奖励页上余额照样读得到）余额又回到线内（奖励补回来了）：
+        确认了就算数，奖励页走了照样停。"""
+        game, session = self.tapping(stop_loss_pct=20)
+        game.table.balance = 600_000
+        self.wait_for(lambda status: status["session"]["balance"] == 600_000)
+        with mock.patch.object(Tracker, "reward_showing", new_callable=mock.PropertyMock, return_value=True):
+            time.sleep(2.5)  # 确认了，在等奖励页走
+            self.assertEqual(self.status()["session"]["id"], session)
+            game.table.balance = 843_000
+            self.wait_for(lambda status: status["session"]["balance"] == 843_000)
+        status = self.stopped()
+        self.assertEqual((status["last_session"]["id"], status["notice"]),
+                         (session, "余额 60万，本金 84.3万，亏了本金的 28.8%（设的是亏 20%），已自动停止点击"))
+
+    def test_stopped_when_the_balance_stays_out_of_sight(self) -> None:
+        """余额到了线下，接着控件一直看不见（读不到余额）：不确认，等 _STOP_DEFER_S 以后按最后读到的停。"""
+        with mock.patch.object(engine_module, "_STOP_DEFER_S", 3.0):
+            game, session = self.tapping(stop_loss_pct=20)
+            game.table.balance = 600_000
+            self.wait_for(lambda status: status["session"]["balance"] == 600_000)
+            game.table.hidden = True
+            time.sleep(2.5)
+            self.assertEqual(self.status()["session"]["id"], session)  # 过了 _STOP_HOLD_S，但读不到：还在等
+            status = self.stopped()
+        self.assertEqual((status["last_session"]["id"], status["notice"]),
+                         (session, "余额 60万，本金 84.3万，亏了本金的 28.8%（设的是亏 20%），已自动停止点击"))
+
+    def test_stopped_when_the_balance_cannot_pay_a_tap(self) -> None:
+        """自动倍率关着：余额低于游戏里现在的倍率就停，什么都不用设。"""
+        game, session = self.tapping(stake=1000)
+        game.table.balance = 800
+        status = self.stopped()
+        self.assertEqual(status["notice"], "余额只剩 800，不够点一下（倍率 1,000），已自动停止点击")
+        self.assertEqual(status["last_session"]["id"], session)
+
+    def test_stopped_when_the_balance_cannot_pay_the_low_stake(self) -> None:
+        """自动倍率开着：余额低于平时的倍率（它总能退到这一档）才算不够点一下。"""
+        game, session = self.tapping(stake=100, stake_auto=True)
+        game.table.balance = 50
+        status = self.stopped()
+        self.assertEqual((status["last_session"]["id"], status["notice"]),
+                         (session, "余额只剩 50，不够点一下（倍率 100），已自动停止点击"))
+
+    def test_told_when_the_balance_cannot_be_read(self) -> None:
+        """控件的位置不是在这种比例的画面上量的：读不了余额，赚、亏多少就停管不了，开始时说一声。"""
+        response = self.client.put("/api/whack/config", json={**FAST_CONFIG, "stop_loss_pct": 20})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.connect(FakeGame(script=[Spawn(0.3, 9, DOG, 999, lifetime=LONG)]))  # 不画控件，引擎用默认的布局
+        self.begin()
+        self.assertTrue(self.status()["notice"].startswith("赚、亏多少就停没有生效："), self.status()["notice"])
+
+    def test_the_settings(self) -> None:
+        names = ("boss_wait_ms", "stop_minutes", "stop_gain_wan", "stop_gain_pct", "stop_loss_wan", "stop_loss_pct")
+        body = self.client.get("/api/whack/config").json()
+        self.assertEqual({name: body["config"][name] for name in names}, dict.fromkeys(names, 0))
+        self.assertEqual({name: body["limits"][name] for name in names},
+                         {"boss_wait_ms": [0, 30000], "stop_minutes": [0, 1440], "stop_gain_wan": [0, 10_000_000],
+                          "stop_gain_pct": [0, 10000], "stop_loss_wan": [0, 10_000_000], "stop_loss_pct": [0, 100]})
+        # 改了什么写进日志，分析时对得上（测试里日志关着：看它记了什么）
+        with mock.patch.object(engine_module.logger, "info") as info:
+            changed = self.client.put("/api/whack/config", json={"stop_minutes": 90, "stop_loss_pct": 30})
+        self.assertEqual(changed.status_code, 200, changed.text)
+        info.assert_any_call("whack config changed%s: %s", "", "stop_minutes 0 → 90, stop_loss_pct 0 → 30")
+        status = self.status()
+        self.assertEqual((status["stop_minutes"], status["stop_loss_pct"], status["stop_gain_wan"]), (90, 30, 0))
+        for name, bad in (("boss_wait_ms", 30001), ("stop_minutes", -1), ("stop_loss_pct", 101),
+                          ("stop_gain_wan", 2.5), ("stop_gain_pct", 10001)):
+            self.assertFails(self.client.put("/api/whack/config", json={name: bad}), 422, "VALIDATION_ERROR")
 
 
 if __name__ == "__main__":

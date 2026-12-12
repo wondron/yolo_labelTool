@@ -91,7 +91,13 @@ LIMITS: dict[str, tuple[float, float]] = {
     "press_ms": (10, 500),
     "max_clicks_per_mole": (1, 1000),
     "max_clicks_per_boss": (1, 2000),
+    "boss_wait_ms": (0, 30000),
     "stop_profit": (0, 1_000_000),
+    "stop_minutes": (0, 1440),
+    "stop_gain_wan": (0, 10_000_000),
+    "stop_gain_pct": (0, 10000),
+    "stop_loss_wan": (0, 10_000_000),
+    "stop_loss_pct": (0, 100),
     "appear_frames": (1, 30),
     "appear_ms": (0, 3000),
     "vanish_frames": (1, 60),
@@ -130,6 +136,9 @@ class WhackConfig:
     # 任意两次点击之间，以及同一洞上两次点击之间（游戏需要时间来登记一次击中）
     tap_interval_ms: int = 150
     hole_interval_ms: int = 350
+    # 大怪从第一次被看到起，等这么久才点它（0：一出来就点）。等的时候照常点小怪，自动倍率照常先把倍率调好。
+    # 2026-12-12 用第 18–32 场的记录看：出场后 4 秒内点的，打中的只有规则的一半左右，之后和规则一致
+    boss_wait_ms: int = 0
     press_ms: int = 40  # 手指按下 → 抬起
     # 安全：永远不死的东西不是动物。小怪最多得到这么多次点击，大怪
     # 有自己的数量。大怪每一下的命中率和已经点了几下无关、每一下都赚（2026-12-10 用 13 场
@@ -141,6 +150,14 @@ class WhackConfig:
     # 倍数 N 赢回 N 个倍率），达到这个数就停止点击，和按「停止」一样。0：不自动停。只算大怪；不同倍率下的
     # 大怪直接相加，不按金额折算；结算没读到倍数的不算赢
     stop_profit: int = 0
+    # 自动停止，另外几种（0：不用这一种；哪一种先到就按哪一种停，和按「停止」一样）。本金是开始点击后第一次读到的
+    # 余额：余额比它多出 stop_gain_wan 万或它的 stop_gain_pct %、少了 stop_loss_wan 万或它的 stop_loss_pct % 就停；
+    # 点击满 stop_minutes 分钟也停。余额不够点一下时总是停，不用设
+    stop_minutes: int = 0
+    stop_gain_wan: int = 0
+    stop_gain_pct: int = 0
+    stop_loss_wan: int = 0
+    stop_loss_pct: int = 0
     # 去抖：地鼠在这么多连续帧中被看到且跨越这么长时间才算出现；消失同理
     appear_frames: int = 2
     appear_ms: int = 120

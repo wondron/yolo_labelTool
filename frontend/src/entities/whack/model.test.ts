@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackConfigWire, WhackStakeWire, WhackStatusWire } from '../../shared/api'
 import {
-  bonusNote, bonusSource, bossNet, signedWhole,
+  balanceStopText, bonusNote, bonusSource, bossNet, moneyText, sessionGain, signedWhole,
   clampTunable, evidenceNote, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, payoutCell,
   payoutSource, payoutText, reasonLabel, resultOf,
   slotLabel, statusTitle,
@@ -79,8 +79,9 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
 }
 
 const CONFIG: WhackConfigWire = {
-  confidence: 0.35, effect_confidence: 0.3, tap_interval_ms: 150, hole_interval_ms: 350, press_ms: 40,
-  max_clicks_per_mole: 80, max_clicks_per_boss: 200, stop_profit: 0, appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
+  confidence: 0.35, effect_confidence: 0.3, tap_interval_ms: 150, hole_interval_ms: 350, boss_wait_ms: 3000,
+  press_ms: 40, max_clicks_per_mole: 80, max_clicks_per_boss: 200, stop_profit: 0, stop_minutes: 120,
+  stop_gain_wan: 500, stop_gain_pct: 0, stop_loss_wan: 0, stop_loss_pct: 30, appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
   switch_ms: 800, cooldown_ms: 300, effect_wait_ms: 1500, effect_lead_ms: 600, effect_margin: 0.25,
   reward_wait_ms: 3000, plain_payout: 85, life_tolerance_ms: 1000, dragon_stay_ms: 5000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
   scene_change_ms: 400, keyframes: 'all', preview_fps: 12, clip_seconds: 10, clip_fps: 10,
@@ -154,6 +155,35 @@ describe('whack status', () => {
     const older = toWhackStatus(status())!
     expect(older.session).toMatchObject({ bossTaps: 0, bossKills: 0, bossPaid: 0, bossPayout: 0 })
     expect(older.stopProfit).toBe(0)
+  })
+
+  it('knows what the balance did and when it stops by itself', () => {
+    const mapped = toWhackStatus(status({
+      session: { ...SESSION, balance_start: 7_677_600, balance: 5_431_000 },
+      stop_minutes: 120, stop_gain_wan: 500, stop_gain_pct: 0, stop_loss_wan: 0, stop_loss_pct: 30,
+    }))!
+    expect(mapped.session).toMatchObject({ balanceStart: 7_677_600, balance: 5_431_000 })
+    expect(sessionGain(mapped.session!)).toBe(-2_246_600)
+    expect(mapped.autoStop).toEqual({ minutes: 120, gainWan: 500, gainPct: 0, lossWan: 0, lossPct: 30 })
+    // 本金还没读到，或者旧后端：不知道盈亏，也没有这几种自动停止
+    const unread = toWhackStatus(status({ session: { ...SESSION, balance_start: null, balance: null } }))!
+    expect(sessionGain(unread.session!)).toBeNull()
+    const older = toWhackStatus(status())!
+    expect(older.session).toMatchObject({ balanceStart: null, balance: null })
+    expect(older.autoStop).toEqual({ minutes: 0, gainWan: 0, gainPct: 0, lossWan: 0, lossPct: 0 })
+  })
+
+  it('writes coins the way the game does', () => {
+    expect([103_450_000, 140_590_000, 7_677_600, 100_000, 25_314_700, 8500, 0, 0.4].map(coins => moneyText(coins)))
+      .toEqual(['1.0345亿', '1.4059亿', '767.76万', '10万', '2531.47万', '8,500', '0', '0'])
+    expect([-2_246_600, 123_400, 0].map(coins => moneyText(coins, true))).toEqual(['−224.66万', '+12.34万', '0'])
+  })
+
+  it('says in a few words where the balance stops it', () => {
+    const none = { minutes: 60, gainWan: 0, gainPct: 0, lossWan: 0, lossPct: 0 }
+    expect(balanceStopText(none)).toBe('')
+    expect(balanceStopText({ ...none, gainWan: 1500, gainPct: 20, lossPct: 30 })).toBe('赚 1,500万或 20%、亏 30% 自动停')
+    expect(balanceStopText({ ...none, lossWan: 300 })).toBe('亏 300万 自动停')
   })
 
   it('writes a whole number of stakes with its sign', () => {

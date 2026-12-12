@@ -47,7 +47,9 @@
 
 /* The session in one row of figures, a hairline between two */
 .wk-figures {
-  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); row-gap: 12px; margin: 0; padding: 12px 4px 13px;
+  /* 最后两个是盈亏：金额带「万」「亿」，比次数长，多给一点宽度 */
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) repeat(2, minmax(0, 1.35fr)); row-gap: 12px;
+  margin: 0; padding: 12px 4px 13px;
   border-bottom: 1px solid var(--border);
 }
 .wk-figure { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 0 14px; border-left: 1px solid #edf0f5; }
@@ -55,7 +57,10 @@
 .wk-figure dt { color: var(--muted); font-size: 12.5px; }
 .wk-figure dd { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; }
 /* They change while looked at: digits of one width keep them still */
-.wk-figure strong { color: var(--text); font-size: 22px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.wk-figure strong {
+  color: var(--text); font-size: 22px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums;
+  white-space: nowrap; /* 「−224.66万」不在「万」前面断开 */
+}
 .wk-figure small { color: var(--muted); font-size: 12px; line-height: 1.45; font-variant-numeric: tabular-nums; }
 
 /* 倍率: what the game's controls show, what 自动倍率 does about it, and changing it by hand */
@@ -511,9 +516,20 @@
   .wk-params-body { padding-right: 16px; overflow: visible; }
   .wk-params-foot { position: sticky; bottom: 0; }
 }
-@media (max-width: 640px) {
+/* 七个数一行放得下（大数不折行，大约要 780px）才排一行；窄了排两行、三行。按实时区自己的宽度，不按窗口：
+   两栏时它只有窗口宽度的一半左右 */
+.wk-live { container: wk-live / inline-size; }
+@container wk-live (max-width: 780px) {
+  .wk-figures { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .wk-figure:nth-child(4n + 1) { border-left-color: transparent; }
+}
+@container wk-live (max-width: 520px) {
   .wk-figures { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .wk-figure:nth-child(4) { border-left-color: transparent; }
+  .wk-figure { padding: 0 10px; }
+  .wk-figure:nth-child(4n + 1) { border-left-color: #edf0f5; }
+  .wk-figure:nth-child(3n + 1) { border-left-color: transparent; }
+  /* 三列时一格只有一百来 px：字跟着实时区变小，「−1.0345亿」也不被截掉 */
+  .wk-figure strong { font-size: clamp(15px, 4.2cqi, 22px); }
 }
 @media (max-width: 560px) {
   .wk-board .wk-state-label { display: none; }

@@ -638,6 +638,23 @@ class BossCase(TrackerCase):
         [settled] = [s for s in feed.settled if s.slot == LEFT]
         self.assertEqual((settled.outcome, settled.effect_role), (MoleOutcome.KILLED, ClassRole.KILL_SELF))
 
+    def test_a_boss_maybe_replaced_is_timed_from_the_other_one(self) -> None:
+        """大怪位置上读到了另一只、换没换还没确认：t_appear（boss_wait_ms 从这时起等）是看到另一只的那一帧，新出来
+        的不借上一只的时间；读回原来那只，就还是原来那只的。"""
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.seconds(2.0, boss(LEFT))
+        [lion] = self.tracker.targets()
+        feed.frame(boss(LEFT, BEAR))
+        other = feed.t
+        feed.frame(boss(LEFT, BEAR))
+        [target] = self.tracker.targets()
+        self.assertEqual((target.uid, target.t_appear), (lion.uid, other))
+        self.assertLess(lion.t_appear, other - 1.5)
+        feed.frame(boss(LEFT))  # 只是读错了两帧
+        [target] = self.tracker.targets()
+        self.assertEqual((target.uid, target.t_appear), (lion.uid, lion.t_appear))
+
     def test_gone_without_being_knocked_down_timed_out(self) -> None:
         feed = self.feed
         self.tracker.begin_session(1)
@@ -2227,7 +2244,8 @@ class SchedulerCase(unittest.TestCase):
         self.scheduler = Scheduler()
 
     def targets(self, *slots: int) -> list[Target]:
-        return [Target(slot=s, uid=100 + s, box=(0, 0, 1, 1), clicks=0, t_confirm=float(s)) for s in slots]
+        return [Target(slot=s, uid=100 + s, box=(0, 0, 1, 1), clicks=0, t_confirm=float(s), t_appear=float(s))
+                for s in slots]
 
     def test_taps_go_round(self) -> None:
         picked, now = [], 0.0

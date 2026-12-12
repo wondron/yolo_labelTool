@@ -210,6 +210,7 @@ class Table:
     hud: Hud = TABLE_HUD
     stake: int = STAKES[0]  # 现在一次点击的花费
     balance: int | None = 843_000
+    charge: bool = False  # 落在动物上的点击从余额里扣掉一个倍率
     seats: list[int | None] = field(default_factory=lambda: [None, None])  # 每个座位上玩家的倍率
     hidden: bool = False  # 控件什么都不显示（别的东西在前面），也不接受点击
     arrows_dead: bool = False  # 点击箭头没有任何变化
@@ -461,6 +462,22 @@ class FakeGame(Controller):
             self._slot.publish(image, lambda raw: raw)
             self._stop.wait(period)
 
+    def clock(self) -> float:
+        """游戏时间：开始后的秒数，和 tapped_at 一样。"""
+        return time.perf_counter() - self._t0
+
+    def covered(self) -> bool:
+        """奖励（或者它后面的结算页）现在在屏幕上。"""
+        with self._lock:
+            return self._covered(self.clock())
+
+    def cover(self, seconds: float) -> float:
+        """从现在起奖励道具（钥匙的宝库开奖）遮住屏幕 seconds 秒，后面不跟结算页：返回它走掉的游戏时间。"""
+        with self._lock:
+            now = self.clock()
+            self._effects.append(_Effect(KEY, REWARD_BOX, now, now + seconds))
+            return now + seconds
+
     def _covered(self, now: float) -> bool:
         """奖励在屏幕上（持锁）。"""
         return any(effect.class_id in COVERS and effect.start <= now < effect.end for effect in self._effects)
@@ -486,6 +503,8 @@ class FakeGame(Controller):
                 if x1 <= fx <= x2 and y1 <= fy <= y2:
                     if table is not None:
                         self.costs.append((animal.spawn.class_id, table.stake))
+                        if table.charge and table.balance is not None:
+                            table.balance -= table.stake
                     animal.taps += 1
                     animal.hits -= 1
                     if animal.hits <= 0:
