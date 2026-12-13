@@ -1,5 +1,5 @@
 import {
-  FRACTION_KEYS, clampTunable, parseLifetime, type WhackClass, type WhackClassRole, type WhackConfig,
+  FRACTION_KEYS, clampTunable, parseLifetime, parseWait, type WhackClass, type WhackClassRole, type WhackConfig,
   type WhackConfigState, type WhackKeyframeMode, type WhackNumberKey, type WhackStakeMethod,
 } from '../../entities/whack'
 
@@ -45,11 +45,9 @@ export const PARAM_SECTIONS: Readonly<Record<ParamTab, readonly ParamSection[]>>
       title: '节奏', fields: [
         { key: 'tapIntervalMs', label: '两次点击的最短间隔', unit: 'ms', hint: '所有洞合起来算；多只同时在场时轮流点' },
         { key: 'holeIntervalMs', label: '同一个洞两次点击的最短间隔', unit: 'ms', hint: '游戏要一点时间才认这一下' },
-        { key: 'bossWaitMs', label: '大怪出来后先等', unit: 'ms',
-          hint: '从第一次看到它算起，等满了才点它；0 表示一出来就点。等的时候照常点小怪，开着自动倍率的话先把倍率调好。'
-            + '记录里狮子、牛魔王、腾蛇出场头 1.25–2 秒几乎打不中（照样扣钱），白熊、龙龟、火焰鸟一出来就打得中：设 1750 左右，别超过 2000' },
         { key: 'pressMs', label: '按下多久再抬起', unit: 'ms' },
       ],
+      note: '大怪出来后先等多久，在「类别」页大怪那几行里按类设。',
     },
     {
       title: '上限', fields: [
@@ -228,6 +226,37 @@ export function lifeFieldId(classId: number): string {
   return `wk-life-${classId}`
 }
 
+export function waitFieldId(classId: number): string {
+  return `wk-wait-${classId}`
+}
+
+/**
+ * 数字框里打了不成数的内容（如「2e」「-」）时，浏览器给的是空串，和清空了一样。记成这个：算填错、存不了，
+ * 不会被当成「空着」（不知道、一出来就点）存下。
+ */
+export const NOT_A_NUMBER = '?'
+
+/** 类别页数字框里现在填的：打的不成数时是 NOT_A_NUMBER。 */
+export function fieldText(input: { value: string; validity: { badInput: boolean } }): string {
+  return input.validity.badInput ? NOT_A_NUMBER : input.value
+}
+
+/** 交给数字框显示的：NOT_A_NUMBER 给空串，框里打的内容由浏览器留着，不会被冲掉。 */
+export function shownText(text: string): string {
+  return text === NOT_A_NUMBER ? '' : text
+}
+
+/**
+ * 离开类别页时用：框跟着卸载，里面打的不成数的字也没了（浏览器不给读出来），状态里的 NOT_A_NUMBER 一并去掉，
+ * 回来时框里是保存的值，不会是一个标着填错的空框。
+ */
+export function withoutUnreadable(edits: SettingsEdits): SettingsEdits {
+  const readable = (record: Readonly<Record<string, string>>) =>
+    Object.fromEntries(Object.entries(record).filter(([, text]) => text !== NOT_A_NUMBER))
+  const found = [edits.lives, edits.waits].some(record => Object.values(record).includes(NOT_A_NUMBER))
+  return found ? { ...edits, lives: readable(edits.lives), waits: readable(edits.waits) } : edits
+}
+
 // --- what is typed and not saved yet ---
 
 /** The changes on the page that are not saved: an entry only for what was touched. */
@@ -246,11 +275,13 @@ export interface SettingsEdits {
   roles: Readonly<Record<string, WhackClassRole>>
   /** Lifetimes as typed (seconds), by class name. */
   lives: Readonly<Record<string, string>>
+  /** 大怪出来后先等的时间，按填的（秒），按类别名。 */
+  waits: Readonly<Record<string, string>>
 }
 
 export const NO_EDITS: SettingsEdits = {
   texts: {}, keyframes: null, lowconf: null, stakeAuto: null, stakeLow: null, stakeBoss: null, stakeMethod: null,
-  roles: {}, lives: {},
+  roles: {}, lives: {}, waits: {},
 }
 
 /** The ids of the settings of 自动倍率 that are picked, not typed. */
@@ -293,6 +324,15 @@ export function typedLife(name: string, text: string, state: WhackConfigState): 
   const ms = parseLifetime(text)
   if (ms === null) return { kind: 'invalid' }
   return ms === savedLife(name, state) ? { kind: 'same' } : { kind: 'changed', ms }
+}
+
+/** 填的「出来后先等」：same 和保存的一样，changed 按填的保存，invalid 存不了。 */
+export type TypedWait = TypedLife
+
+export function typedWait(name: string, text: string, state: WhackConfigState): TypedWait {
+  const ms = parseWait(text)
+  if (ms === null) return { kind: 'invalid' }
+  return ms === (state.config.classWaitMs[name] ?? 0) ? { kind: 'same' } : { kind: 'changed', ms }
 }
 
 export function withText(edits: SettingsEdits, key: WhackNumberKey, text: string): SettingsEdits {
@@ -365,7 +405,12 @@ export function isAnimal(role: WhackClassRole): boolean {
 /** Another role for a class; what was typed as its lifetime goes when it is no animal any more. */
 export function withRole(edits: SettingsEdits, entry: WhackClass, role: WhackClassRole): SettingsEdits {
   const roles = role === entry.role ? without(edits.roles, entry.name) : { ...edits.roles, [entry.name]: role }
-  return { ...edits, roles, lives: isAnimal(role) ? edits.lives : without(edits.lives, entry.name) }
+  return {
+    ...edits, roles,
+    lives: isAnimal(role) ? edits.lives : without(edits.lives, entry.name),
+    // 填的「出来后先等」只有大怪用得上
+    waits: role === 'boss' ? edits.waits : without(edits.waits, entry.name),
+  }
 }
 
 export function withLife(edits: SettingsEdits, name: string, text: string): SettingsEdits {
@@ -376,6 +421,17 @@ export function settleLife(edits: SettingsEdits, name: string, state: WhackConfi
   const text = edits.lives[name]
   if (text === undefined || typedLife(name, text, state).kind !== 'same') return edits
   return { ...edits, lives: without(edits.lives, name) }
+}
+
+export function withWait(edits: SettingsEdits, name: string, text: string): SettingsEdits {
+  return { ...edits, waits: { ...edits.waits, [name]: text } }
+}
+
+/** 离开输入框时，填的和保存的一样就不算改动。 */
+export function settleWait(edits: SettingsEdits, name: string, state: WhackConfigState): SettingsEdits {
+  const text = edits.waits[name]
+  if (text === undefined || typedWait(name, text, state).kind !== 'same') return edits
+  return { ...edits, waits: without(edits.waits, name) }
 }
 
 // --- what the changes come to ---
@@ -421,6 +477,11 @@ export function markTabs(edits: SettingsEdits, state: WhackConfigState): Record<
     if (typed.kind === 'invalid') marks.classes.invalid += 1
     else if (typed.kind === 'changed') marks.classes.changed += 1
   }
+  for (const [name, text] of Object.entries(edits.waits)) {
+    const typed = typedWait(name, text, state)
+    if (typed.kind === 'invalid') marks.classes.invalid += 1
+    else if (typed.kind === 'changed') marks.classes.changed += 1
+  }
   return marks
 }
 
@@ -450,13 +511,17 @@ export function firstInvalid(edits: SettingsEdits, state: WhackConfigState): { t
     if (text !== undefined && typedLife(entry.name, text, state).kind === 'invalid') {
       return { tab: 'classes', fieldId: lifeFieldId(entry.id) }
     }
+    const wait = edits.waits[entry.name]
+    if (wait !== undefined && typedWait(entry.name, wait, state).kind === 'invalid') {
+      return { tab: 'classes', fieldId: waitFieldId(entry.id) }
+    }
   }
   return null
 }
 
 /**
- * What to send: only what would be saved as something new. The roles and the lifetimes go as whole tables,
- * as the backend takes them.
+ * 要发出去的：只有存下来会和现在不一样的。作用、出场时长和出来后先等都整张表发（后端整张替换），
+ * 没改的类别照保存的发。
  */
 export function buildPatch(edits: SettingsEdits, state: WhackConfigState): Partial<WhackConfig> {
   const patch: Partial<WhackConfig> = {}
@@ -480,6 +545,12 @@ export function buildPatch(edits: SettingsEdits, state: WhackConfigState): Parti
     if (typed.kind === 'changed') lives[name] = typed.ms
   }
   if (Object.keys(lives).length > 0) patch.classLifeMs = { ...state.config.classLifeMs, ...lives }
+  const waits: Record<string, number> = {}
+  for (const [name, text] of Object.entries(edits.waits)) {
+    const typed = typedWait(name, text, state)
+    if (typed.kind === 'changed') waits[name] = typed.ms
+  }
+  if (Object.keys(waits).length > 0) patch.classWaitMs = { ...state.config.classWaitMs, ...waits }
   return patch
 }
 
@@ -515,15 +586,20 @@ export function groupClasses(classes: readonly WhackClass[]): ClassGroup[] {
     .filter(group => group.entries.length > 0)
 }
 
-/** Of the classes given: how many have a change, and how many a lifetime that cannot be saved. */
+/** 这些类别里：几类有改动；填了存不了的出场时长、出来后先等有几项（和底栏、页签一样按项数）。 */
 export function markClasses(entries: readonly WhackClass[], edits: SettingsEdits, state: WhackConfigState): TabMark {
   const mark: TabMark = { changed: 0, invalid: 0 }
   for (const entry of entries) {
     const text = edits.lives[entry.name]
     const typed = text === undefined ? null : typedLife(entry.name, text, state)
+    const waiting = edits.waits[entry.name]
+    const wait = waiting === undefined ? null : typedWait(entry.name, waiting, state)
     const role = edits.roles[entry.name]
-    if (typed?.kind === 'invalid') mark.invalid += 1
-    else if (typed?.kind === 'changed' || (role !== undefined && role !== entry.role)) mark.changed += 1
+    const invalid = Number(typed?.kind === 'invalid') + Number(wait?.kind === 'invalid')
+    if (invalid > 0) mark.invalid += invalid
+    else if (typed?.kind === 'changed' || wait?.kind === 'changed' || (role !== undefined && role !== entry.role)) {
+      mark.changed += 1
+    }
   }
   return mark
 }

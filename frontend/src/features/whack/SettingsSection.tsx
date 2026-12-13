@@ -9,8 +9,9 @@ import { errorMessage, isAbort } from '../../shared/api'
 import { SettingsClasses } from './SettingsClasses'
 import {
   NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, STAKE_FIELD_IDS, buildPatch, firstInvalid, lowconfBandProblem, markTabs,
-  paramFieldId, paramStep, settleLife, settleText, shownNumber, stakeProblem, totalMark, typedNumber, withDefault,
-  withKeyframes, withLife, withLowconf, withRole, withStakeAuto, withStakeBoss, withStakeLow, withStakeMethod, withText,
+  paramFieldId, paramStep, settleLife, settleText, settleWait, shownNumber, stakeProblem, totalMark, typedNumber,
+  withDefault, withKeyframes, withLife, withLowconf, withRole, withStakeAuto, withStakeBoss, withStakeLow,
+  withStakeMethod, withText, withWait, withoutUnreadable,
   type ParamField, type ParamSection, type SettingsEdits, type SettingsTab, type TypedNumber,
 } from './settings'
 
@@ -319,6 +320,8 @@ export function SettingsSection({ model }: {
   const stakes = stakeProblem(edits, current)
 
   function open(next: SettingsTab) {
+    // 离开类别页时框会卸载，打的不成数的字跟着没了：状态里的也去掉，回来时框里是保存的值
+    if (tab === 'classes' && next !== 'classes') setEdits(now => withoutUnreadable(now))
     setTab(next)
     saveTab(next)
   }
@@ -420,6 +423,8 @@ export function SettingsSection({ model }: {
               onRole={(entry, role) => setEdits(now => withRole(now, entry, role))}
               onLife={(name, text) => setEdits(now => withLife(now, name, text))}
               onSettleLife={name => setEdits(now => settleLife(now, name, current))}
+              onWait={(name, text) => setEdits(now => withWait(now, name, text))}
+              onSettleWait={name => setEdits(now => settleWait(now, name, current))}
             />
           ) : PARAM_SECTIONS[tab].map(section => (
             <Section key={section.title} section={section}>
@@ -459,7 +464,7 @@ export function SettingsSection({ model }: {
 
         {asking ? (
           <div className="wk-params-foot wk-params-ask">
-            <p>全部数字、关键帧截图、低置信度截图、自动倍率、类别的作用和出场时长都恢复默认？没保存的修改也会丢掉。</p>
+            <p>全部数字、关键帧截图、低置信度截图、自动倍率、类别的作用、出场时长和出来后先等都恢复默认？没保存的修改也会丢掉。</p>
             <span className="wk-params-actions">
               <button type="button" className="mg-btn mg-small mg-secondary" onClick={() => setAsking(false)}>取消</button>
               <button type="button" className="mg-btn mg-small mg-danger" onClick={() => void reset()}>恢复默认</button>

@@ -6,12 +6,15 @@ import dataclasses
 import math
 import random
 import unittest
+from unittest import mock
 
 from app.core import errors
 from app.core.enums import ClassRole, HoleState, MoleOutcome
+from app.services.whack import config as config_module
 from app.services.whack.calibrate import cluster_holes
 from app.services.whack.config import (
     DEFAULT_BOSS_REGIONS,
+    DEFAULT_BOSS_WAITS_MS,
     DEFAULT_HOLES,
     Hole,
     Holes,
@@ -639,7 +642,7 @@ class BossCase(TrackerCase):
         self.assertEqual((settled.outcome, settled.effect_role), (MoleOutcome.KILLED, ClassRole.KILL_SELF))
 
     def test_a_boss_maybe_replaced_is_timed_from_the_other_one(self) -> None:
-        """大怪位置上读到了另一只、换没换还没确认：t_appear（boss_wait_ms 从这时起等）是看到另一只的那一帧，新出来
+        """大怪位置上读到了另一只、换没换还没确认：t_appear（出来后先等从这时起算）是看到另一只的那一帧，新出来
         的不借上一只的时间；读回原来那只，就还是原来那只的。"""
         feed = self.feed
         self.tracker.begin_session(1)
@@ -654,6 +657,244 @@ class BossCase(TrackerCase):
         feed.frame(boss(LEFT))  # 只是读错了两帧
         [target] = self.tracker.targets()
         self.assertEqual((target.uid, target.t_appear), (lion.uid, lion.t_appear))
+
+    def wait(self, **waits: int) -> None:
+        """大怪出来后先等多久（毫秒，按类别名）；没给的类别不等。"""
+        self.tracker.configure(dataclasses.replace(self.config, class_wait_ms=waits))
+
+    def test_a_boss_is_ready_after_the_wait_of_its_class(self) -> None:
+        """什么时候能点：大怪从第一次看到它起，再等它这一类的 class_wait_ms；小怪不等，它的类别设了也不等。"""
+        self.wait(狮子=1500, 老鼠=800)
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.seconds(0.5, boss(LEFT), mouse(8))
+        lion, small = sorted(self.tracker.targets(), key=lambda target: target.slot)
+        self.assertEqual(lion.slot, LEFT)
+        self.assertAlmostEqual(lion.t_ready, lion.t_appear + 1.5)
+        self.assertEqual(small.t_ready, small.t_appear)
+        self.wait(狮子=0, 白熊=3000)  # 改参数立即生效；别的类别等不等和它无关
+        [lion] = [target for target in self.tracker.targets() if target.slot == LEFT]
+        self.assertEqual(lion.t_ready, lion.t_appear)
+
+    def test_a_boss_maybe_replaced_waits_until_both_would_be_ready(self) -> None:
+        """换没换还没确认时，两种可能都要等够：原来那只还在，按它的等；换成了另一只，从看到另一只的那一帧起按
+        另一只那一类的等。确认换了，新的那只按它自己的等；读回原来那只，就还是原来那只的。"""
+        self.wait(狮子=1500, 白熊=3000)
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.seconds(2.0, boss(LEFT))
+        [lion] = self.tracker.targets()
+        self.assertAlmostEqual(lion.t_ready, lion.t_appear + 1.5)
+        feed.frame(boss(LEFT, BEAR))
+        other = feed.t
+        feed.frame(boss(LEFT, BEAR))
+        [target] = self.tracker.targets()
+        self.assertAlmostEqual(target.t_ready, other + 3.0)  # 可能来了一只白熊：从看到它起等 3 秒
+        self.wait(狮子=1500, 白熊=0)
+        [target] = self.tracker.targets()
+        self.assertAlmostEqual(target.t_ready, other)  # 狮子早就等够了，白熊不用等：照常点
+        feed.frame(boss(LEFT))  # 只是读错了两帧
+        [target] = self.tracker.targets()
+        self.assertEqual(target.uid, lion.uid)
+        self.assertAlmostEqual(target.t_ready, lion.t_appear + 1.5)
+        self.wait(狮子=1500, 白熊=3000)
+        feed.frame(boss(LEFT, BEAR))
+        other = feed.t
+        feed.seconds(1.0, boss(LEFT, BEAR))  # 换成了白熊
+        [bear] = self.tracker.targets()
+        self.assertNotEqual(bear.uid, lion.uid)
+        self.assertEqual(bear.t_appear, other)
+        self.assertAlmostEqual(bear.t_ready, other + 3.0)
+
+    def test_a_boss_read_as_two_classes_waits_as_long_as_the_longer(self) -> None:
+        """出场时一会儿读成白熊、一会儿读成狮子：哪一类领先都按等得久的狮子等，等够之前一帧都不点。"""
+        self.wait(狮子=1500)
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frame(boss(LEFT, BEAR))
+        start = feed.t
+        shown, early = 0, []
+        for step in range(41):  # 约 1.4 秒
+            feed.frame(boss(LEFT, LION if step % 2 == 0 else BEAR))
+            targets = self.tracker.targets()
+            shown += len(targets)
+            early += [target for target in targets if target.t_ready <= feed.t]
+        self.assertGreater(shown, 30)  # 早就认出来了，只是还不点
+        self.assertEqual(early, [])
+        feed.seconds(0.3, boss(LEFT, BEAR))
+        [target] = self.tracker.targets()
+        self.assertAlmostEqual(target.t_ready, start + 1.5)
+        self.assertLessEqual(target.t_ready, feed.t)
+
+    def test_a_boss_soon_read_as_a_class_that_does_not_wait_still_waits(self) -> None:
+        """狮子看了 5 帧就认出来了，之后一直读成白熊（投票里白熊领先）：还是按狮子等。"""
+        self.wait(狮子=1500)
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frame(boss(RIGHT))
+        start = feed.t
+        feed.frames(4, boss(RIGHT))
+        feed.seconds(1.0, boss(RIGHT, BEAR))
+        [target] = self.tracker.targets()
+        self.assertEqual(target.t_appear, start)  # 一只，不是换了一只
+        self.assertAlmostEqual(target.t_ready, start + 1.5)
+        self.assertGreater(target.t_ready, feed.t)
+
+    def test_a_young_boss_read_as_another_for_a_moment_still_waits(self) -> None:
+        """刚出来的狮子有两帧读成了白熊（换没换还没确认）：白熊不用等，可原来那只还在的话还没等够，照样不点。"""
+        self.wait(狮子=1500)
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frame(boss(LEFT))
+        start = feed.t
+        feed.seconds(0.5, boss(LEFT))
+        feed.frames(2, boss(LEFT, BEAR))
+        [target] = self.tracker.targets()
+        self.assertGreater(target.t_appear, start)  # 换没换还没确认：从看到白熊算
+        self.assertAlmostEqual(target.t_ready, start + 1.5)
+
+    def test_a_young_boss_read_as_another_long_enough_to_count_as_one_still_waits(self) -> None:
+        """刚出来的狮子读对了几帧，之后一直读成白熊，久到算成换了一只：可能还是那只狮子，照样等到狮子该等的
+        时候。"""
+        self.wait(狮子=1500)
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frame(boss(LEFT))
+        start = feed.t
+        feed.frames(9, boss(LEFT))
+        [lion] = self.tracker.targets()
+        feed.seconds(0.9, boss(LEFT, BEAR))
+        [target] = self.tracker.targets()
+        self.assertNotEqual(target.uid, lion.uid)  # 算成了另一只
+        self.assertAlmostEqual(target.t_ready, start + 1.5)
+        self.assertGreater(target.t_ready, feed.t)
+
+    def test_a_young_boss_missed_for_a_while_and_back_as_another_still_waits(self) -> None:
+        """刚出来的狮子漏检了一阵（判为不见），回来读成了白熊，被当成新的一只：可能还是那只狮子，照样等到狮子
+        该等的时候。"""
+        self.wait(狮子=1500)
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frame(boss(LEFT))
+        start = feed.t
+        feed.seconds(0.2, boss(LEFT))
+        [lion] = self.tracker.targets()
+        feed.seconds(0.3)  # 漏检：判为不见，在等结果
+        self.assertEqual((self.tracker.targets(), self.tracker.pending), ([], 1))
+        feed.seconds(0.5, boss(LEFT, BEAR))
+        [target] = self.tracker.targets()
+        self.assertNotEqual(target.uid, lion.uid)  # 新的一只
+        self.assertAlmostEqual(target.t_ready, start + 1.5)
+        self.assertGreater(target.t_ready, feed.t)
+
+    def test_a_young_boss_missed_for_a_while_and_back_a_little_aside_still_waits(self) -> None:
+        """刚出来的狮子漏检了一阵，回来读成了白熊、离旁边那个位置更近（两个位置共用洞，站不下两只）：照样等。"""
+        self.wait(狮子=1500)
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frame(boss(LEFT))
+        start = feed.t
+        feed.seconds(0.2, boss(LEFT))
+        feed.seconds(0.3)  # 漏检：判为不见，在等结果
+        feed.seconds(0.5, boss(MIDDLE, BEAR))
+        [target] = self.tracker.targets()
+        self.assertEqual(target.slot, MIDDLE)
+        self.assertAlmostEqual(target.t_ready, start + 1.5)
+
+    def test_a_boss_out_elsewhere_as_a_young_one_is_missed_does_not_wait_for_it(self) -> None:
+        """刚出来的狮子漏检了一阵，这时不和它共用洞的位置上出来一只白熊：那是另一只，不用等。"""
+        self.wait(狮子=1500)
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.seconds(0.2, boss(LEFT))
+        feed.seconds(0.3)  # 漏检：判为不见，在等结果
+        feed.seconds(0.5, boss(RIGHT, BEAR))
+        [target] = self.tracker.targets()
+        self.assertEqual((target.slot, target.t_ready), (RIGHT, target.t_appear))
+
+    def test_a_boss_missed_before_it_is_made_out_still_waits(self) -> None:
+        """狮子刚看到三帧、还没认定就漏了一帧，接着读成了白熊：照样等到狮子该等的时候。"""
+        self.wait(狮子=1500)
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frame(boss(LEFT))
+        start = feed.t
+        feed.frames(2, boss(LEFT))
+        self.assertEqual(self.tracker.targets(), [])  # 还没认定
+        feed.frame()  # 漏了一帧
+        feed.seconds(0.5, boss(LEFT, BEAR))
+        [target] = self.tracker.targets()
+        self.assertAlmostEqual(target.t_ready, start + 1.5)
+        self.assertGreater(target.t_ready, feed.t)
+
+    def test_a_boss_missed_before_it_is_made_out_and_back_a_little_aside_still_waits(self) -> None:
+        """还没认定就漏了一帧的狮子，回来读成了白熊、离旁边那个共用洞的位置更近：照样等。"""
+        self.wait(狮子=1500)
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frame(boss(LEFT))
+        start = feed.t
+        feed.frames(2, boss(LEFT))
+        feed.frame()  # 漏了一帧
+        feed.seconds(0.5, boss(MIDDLE, BEAR))
+        [target] = self.tracker.targets()
+        self.assertEqual(target.slot, MIDDLE)
+        self.assertAlmostEqual(target.t_ready, start + 1.5)
+
+    def test_a_boss_missed_before_it_is_made_out_does_not_hold_another_board(self) -> None:
+        """还没认定就漏了一帧的狮子，接着离开了棋盘：另一个棋盘上同一个位置出来的白熊不用等它。"""
+        self.wait(狮子=1500)
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(3, boss(LEFT))
+        feed.frame()  # 漏了一帧
+        self.tracker.leave(feed.t)
+        feed.seconds(0.5, boss(LEFT, BEAR))
+        [target] = self.tracker.targets()
+        self.assertEqual(target.t_ready, target.t_appear)
+
+    def with_turtles(self) -> Feed:
+        """换成认识龙龟的模型（SETTLED_NAMES）：要三种大怪时用。"""
+        self.tracker = Tracker(self.config, DEFAULT_HOLES, SETTLED_NAMES)
+        self.feed = Feed(self.tracker)
+        return self.feed
+
+    def test_a_young_boss_read_as_one_and_then_another_still_waits(self) -> None:
+        """刚出来的狮子先读成白熊、再读成龙龟，每次都久到算成换了一只：照样等到狮子该等的时候，一帧都不早点。"""
+        feed = self.with_turtles()
+        self.wait(狮子=2000)
+        self.tracker.begin_session(1)
+        feed.frame(boss(LEFT))
+        start = feed.t
+        feed.frames(6, boss(LEFT))
+        [lion] = self.tracker.targets()
+        feed.seconds(0.85, boss(LEFT, BEAR))
+        [bear] = self.tracker.targets()
+        self.assertNotEqual(bear.uid, lion.uid)  # 算成了白熊
+        early = []
+        for _ in range(45):  # 1.5 秒
+            feed.frame(boss(LEFT, TURTLE))
+            early += [target for target in self.tracker.targets() if target.t_ready <= feed.t < start + 2.0]
+        [turtle] = self.tracker.targets()
+        self.assertNotIn(turtle.uid, (lion.uid, bear.uid))  # 又算成了龙龟
+        self.assertAlmostEqual(turtle.t_ready, start + 2.0)
+        self.assertEqual(early, [])
+
+    def test_a_boss_read_as_two_classes_and_then_replaced_still_waits_as_long_as_the_longer(self) -> None:
+        """出场时多半读成白熊、夹着几帧狮子，接着一直读成龙龟，久到算成换了一只：照样按狮子等。"""
+        feed = self.with_turtles()
+        self.wait(狮子=1500)
+        self.tracker.begin_session(1)
+        feed.frame(boss(LEFT, BEAR))
+        start = feed.t
+        for step in range(12):  # 白熊领先，夹着狮子
+            feed.frame(boss(LEFT, LION if step % 3 == 0 else BEAR))
+        [first] = self.tracker.targets()
+        feed.seconds(0.9, boss(LEFT, TURTLE))
+        [target] = self.tracker.targets()
+        self.assertNotEqual(target.uid, first.uid)  # 算成了龙龟
+        self.assertAlmostEqual(target.t_ready, start + 1.5)
+        self.assertGreater(target.t_ready, feed.t)
 
     def test_gone_without_being_knocked_down_timed_out(self) -> None:
         feed = self.feed
@@ -2244,7 +2485,8 @@ class SchedulerCase(unittest.TestCase):
         self.scheduler = Scheduler()
 
     def targets(self, *slots: int) -> list[Target]:
-        return [Target(slot=s, uid=100 + s, box=(0, 0, 1, 1), clicks=0, t_confirm=float(s), t_appear=float(s))
+        return [Target(slot=s, uid=100 + s, box=(0, 0, 1, 1), clicks=0, t_confirm=float(s), t_appear=float(s),
+                       t_ready=float(s))
                 for s in slots]
 
     def test_taps_go_round(self) -> None:
@@ -2317,6 +2559,21 @@ class ConfigCase(unittest.TestCase):
         self.assertEqual([config.life_ms(name) for name in ("老鼠", "鼹鼠", "狼人", "新怪", "狮子", "小怪打掉")],
                          [5000, 10600, 0, 7000, 51400, 0])
         self.assertEqual(config_from_json(config.to_json()), config)
+
+    def test_the_waits_keep_the_defaults_of_bosses_they_do_not_name(self) -> None:
+        """大怪出来后先等：默认狮子 1.5 秒、牛魔王和腾蛇 2 秒，另三类不等；不像话的值用默认的。"""
+        self.assertEqual([WhackConfig().wait_ms(name) for name in ("狮子", "牛魔王", "腾蛇", "白熊", "老鼠", None)],
+                         [1500, 2000, 2000, 0, 0, 0])
+        config = config_from_json({"class_wait_ms": {"狮子": 1750, "腾蛇": -1, "牛魔王": "很久", "白熊": 30001,
+                                                     "龙龟": 500, "新怪": 300}})
+        self.assertEqual(config.class_wait_ms, {**DEFAULT_BOSS_WAITS_MS, "狮子": 1750, "龙龟": 500, "新怪": 300})
+        self.assertEqual(config_from_json(config.to_json()), config)
+        self.assertEqual(config_from_json({"class_wait_ms": "x"}).class_wait_ms, DEFAULT_BOSS_WAITS_MS)
+        # 12-12 以前所有大怪一个值的等待（boss_wait_ms）：不再用，按类的默认值等；设过（不是 0）的在日志里提醒一句
+        with mock.patch.object(config_module.logger, "warning") as warning:
+            self.assertEqual(config_from_json({"boss_wait_ms": 1750}).class_wait_ms, DEFAULT_BOSS_WAITS_MS)
+            config_from_json({"boss_wait_ms": 0})
+        warning.assert_called_once_with(mock.ANY, 1750)
 
     def test_the_settlement_pauses_the_taps_like_a_reward(self) -> None:
         self.assertIs(WhackConfig().role("奖励结算"), ClassRole.BONUS)

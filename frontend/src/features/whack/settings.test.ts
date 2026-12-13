@@ -3,10 +3,12 @@ import {
   NUMBER_KEYS, type WhackClass, type WhackConfig, type WhackConfigState, type WhackNumberKey,
 } from '../../entities/whack'
 import {
-  NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, STAKE_FIELD_IDS, buildPatch, firstInvalid, groupClasses, lifeFieldId,
-  markClasses, markTabs, paramFieldId, paramStep, settleLife, settleText, shownNumber, stakeProblem, totalMark,
-  typedLife, typedNumber, withDefault, withKeyframes, lowconfBandProblem, withLife, withLowconf, withRole,
-  withStakeAuto, withStakeBoss, withStakeLow, withStakeMethod, withText, type ParamField, type SettingsEdits,
+  NOT_A_NUMBER, NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, STAKE_FIELD_IDS, buildPatch, fieldText, firstInvalid,
+  groupClasses, lifeFieldId, markClasses, markTabs, paramFieldId, paramStep, settleLife, settleText, settleWait,
+  shownNumber, shownText, stakeProblem, totalMark, typedLife, typedNumber, typedWait, waitFieldId, withDefault,
+  withKeyframes, lowconfBandProblem, withLife,
+  withLowconf, withRole, withStakeAuto, withStakeBoss, withStakeLow, withStakeMethod, withText, withWait,
+  withoutUnreadable, type ParamField, type SettingsEdits,
 } from './settings'
 
 const KEYS = Object.keys(NUMBER_KEYS) as WhackNumberKey[]
@@ -19,6 +21,7 @@ function config(patch: Partial<WhackConfig> = {}): WhackConfig {
     keyframes: 'all', lowconf: true, stakeAuto: false, stakeLow: 100, stakeBoss: 1000, stakeMethod: 'arrows',
     classRoles: { 狮子: 'boss', 狮子打掉: 'boss_hit', 小怪打掉: 'kill_self', 龙: 'skip' },
     classLifeMs: { 老鼠: 10600, 狮子: 51400 },
+    classWaitMs: { 狮子: 1500 },
     ...patch,
   }
 }
@@ -125,6 +128,72 @@ describe('a lifetime typed', () => {
     expect(settleLife(withLife(NO_EDITS, '老鼠', '10.60'), '老鼠', STATE)).toEqual(NO_EDITS)
     const typed = withLife(NO_EDITS, '老鼠', '11')
     expect(settleLife(typed, '老鼠', STATE)).toBe(typed)
+  })
+})
+
+describe('a wait typed', () => {
+  it('is in seconds, empty for none', () => {
+    expect(typedWait('狮子', '1.5', STATE)).toEqual({ kind: 'same' })
+    expect(typedWait('狮子', '2', STATE)).toEqual({ kind: 'changed', ms: 2000 })
+    expect(typedWait('狮子', '', STATE)).toEqual({ kind: 'changed', ms: 0 })
+    expect(typedWait('小狗', '', STATE)).toEqual({ kind: 'same' })
+    expect(typedWait('小狗', '0', STATE)).toEqual({ kind: 'same' })
+    expect(typedWait('狮子', '-1', STATE)).toEqual({ kind: 'invalid' })
+    expect(typedWait('狮子', '31', STATE)).toEqual({ kind: 'invalid' })
+  })
+
+  it('is no change once the field is left on the saved one', () => {
+    expect(settleWait(withWait(NO_EDITS, '狮子', '1.50'), '狮子', STATE)).toEqual(NO_EDITS)
+    const typed = withWait(NO_EDITS, '狮子', '2')
+    expect(settleWait(typed, '狮子', STATE)).toBe(typed)
+  })
+
+  it('is wrong when the box holds what is no number, not empty', () => {
+    // 数字框里打了「2e」「-」：浏览器给的是空串，badInput 为真
+    expect(fieldText({ value: '', validity: { badInput: true } })).toBe(NOT_A_NUMBER)
+    expect(fieldText({ value: '', validity: { badInput: false } })).toBe('')
+    expect(fieldText({ value: '1.5', validity: { badInput: false } })).toBe('1.5')
+    expect(typedWait('狮子', NOT_A_NUMBER, STATE)).toEqual({ kind: 'invalid' })
+    expect(typedLife('狮子', NOT_A_NUMBER, STATE)).toEqual({ kind: 'invalid' })
+    expect(settleWait(withWait(NO_EDITS, '狮子', NOT_A_NUMBER), '狮子', STATE)).toEqual(edits({ waits: { 狮子: NOT_A_NUMBER } }))
+    expect(buildPatch(edits({ waits: { 狮子: NOT_A_NUMBER } }), STATE)).toEqual({})
+    // 框里显示空串：打的内容由浏览器留着
+    expect([shownText(NOT_A_NUMBER), shownText(''), shownText('1.5')]).toEqual(['', '', '1.5'])
+  })
+
+  it('is forgotten when its page is left, the rest kept', () => {
+    // 离开类别页时框卸载，打的字没了：回来时显示保存的值，不留一个标着填错的空框
+    const typed = edits({ roles: { 狮子: 'mole' }, lives: { 狮子: NOT_A_NUMBER, 白熊: '40' },
+      waits: { 狮子: '2', 牛魔王: NOT_A_NUMBER } })
+    expect(withoutUnreadable(typed)).toEqual(edits({ roles: { 狮子: 'mole' }, lives: { 白熊: '40' }, waits: { 狮子: '2' } }))
+    expect(markTabs(withoutUnreadable(typed), STATE).classes.invalid).toBe(0)
+    const readable = edits({ lives: { 白熊: '40' }, waits: { 狮子: 'x' } })
+    expect(withoutUnreadable(readable)).toBe(readable)  // 填错了、但看得见的照样留着
+  })
+
+  it('goes when the class is no boss any more', () => {
+    const typed = withWait(withLife(NO_EDITS, '狮子', '50'), '狮子', '2')
+    expect(withRole(typed, CLASSES[2], 'boss')).toEqual(typed)
+    expect(withRole(typed, CLASSES[2], 'mole')).toEqual(edits({ roles: { 狮子: 'mole' }, lives: { 狮子: '50' } }))
+    expect(withRole(typed, CLASSES[2], 'ignore')).toEqual(edits({ roles: { 狮子: 'ignore' } }))
+  })
+
+  it('is counted, checked and sent like a lifetime', () => {
+    expect(markTabs(edits({ waits: { 狮子: '2', 牛魔王: 'x' } }), STATE).classes).toEqual({ changed: 1, invalid: 1 })
+    expect(firstInvalid(edits({ waits: { 狮子: 'x' } }), STATE)).toEqual({ tab: 'classes', fieldId: waitFieldId(2) })
+    expect(firstInvalid(edits({ lives: { 狮子: 'x' }, waits: { 狮子: 'x' } }), STATE))
+      .toEqual({ tab: 'classes', fieldId: lifeFieldId(2) })
+    expect(buildPatch(edits({ waits: { 狮子: '2', 小狗: '' } }), STATE)).toEqual({ classWaitMs: { 狮子: 2000 } })
+    expect(buildPatch(edits({ waits: { 狮子: '1.5' } }), STATE)).toEqual({})
+    // 和保存的比，不和默认的比；整张表一起发：后端整张替换，没发的类会回到默认的等待
+    const saved = {
+      ...STATE,
+      config: config({ classWaitMs: { 狮子: 1500, 牛魔王: 1000 } }),
+      defaults: config({ classWaitMs: { 狮子: 1500, 牛魔王: 2000 } }),
+    }
+    expect(buildPatch(edits({ waits: { 狮子: '2' } }), saved)).toEqual({ classWaitMs: { 狮子: 2000, 牛魔王: 1000 } })
+    expect(typedWait('牛魔王', '1', saved)).toEqual({ kind: 'same' })
+    expect(typedWait('牛魔王', '2', saved)).toEqual({ kind: 'changed', ms: 2000 })
   })
 })
 
@@ -282,5 +351,18 @@ describe('the classes', () => {
     const changes = edits({ roles: { 小狗: 'boss' }, lives: { 小狗: '15', 老鼠: 'x', 狮子: '51.4' } })
     expect(markClasses(CLASSES.filter(entry => entry.role === 'mole'), changes, STATE)).toEqual({ changed: 1, invalid: 1 })
     expect(markClasses(CLASSES.filter(entry => entry.role === 'boss'), changes, STATE)).toEqual({ changed: 0, invalid: 0 })
+  })
+
+  it('count a boss with its wait changed once, and one typed wrong as such', () => {
+    const bosses = CLASSES.filter(entry => entry.role === 'boss')
+    expect(markClasses(bosses, edits({ waits: { 狮子: '2' }, lives: { 狮子: '60' } }), STATE))
+      .toEqual({ changed: 1, invalid: 0 })
+    expect(markClasses(bosses, edits({ waits: { 狮子: '2' } }), STATE)).toEqual({ changed: 1, invalid: 0 })
+    expect(markClasses(bosses, edits({ waits: { 狮子: 'x' } }), STATE)).toEqual({ changed: 0, invalid: 1 })
+    expect(markClasses(bosses, edits({ waits: { 狮子: '1.5' } }), STATE)).toEqual({ changed: 0, invalid: 0 })
+    // 填错的按项数，和底栏一样
+    const both = edits({ lives: { 狮子: 'x' }, waits: { 狮子: NOT_A_NUMBER } })
+    expect(markClasses(bosses, both, STATE)).toEqual({ changed: 0, invalid: 2 })
+    expect(markTabs(both, STATE).classes).toEqual({ changed: 0, invalid: 2 })
   })
 })

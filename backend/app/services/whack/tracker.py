@@ -124,7 +124,7 @@ take_bonuses）；中间认不出的一小会儿（不超过 _BONUS_GAP_S），�
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -395,6 +395,10 @@ class Mole:
     effect: Effect | None = None  # 小怪的击杀特效；大怪的奖励或被抢类别
     taint: str | None = None  # 它无法被计入的第一个原因
     switch: _Switch | None = None
+    # 大怪：至少等到这时（见 _ready_at）。确认换了一只时，是原来那只该等到的时候；新认出来时，是同一处刚不见
+    # 的那只、刚丢掉的候选该等到的时候（_held_at）。可能还是那一只，只是读错了、漏检了一阵。按那一刻的等待算，
+    # 之后改了等待也不跟着变
+    t_hold: float = -math.inf
     unseen_end: bool = False  # 它在棋盘无法被看到时消失了（在 t_last_seen 和 t_vanish 之间）
     under_reward: bool = False  # 其中是奖励页挡住了棋盘：不见了又没到存活时长的算被抢
     scene: bool = False  # 它在场景切换中消失了
@@ -489,8 +493,10 @@ class Target:
     box: Box  # 它在这一帧中的位置
     clicks: int
     t_confirm: float
-    # 第一次看到它的那一帧：大怪从这时起等 boss_wait_ms 再点。位置上可能换了一只、还没确认时，是看到另一只的那一帧
+    # 第一次看到它的那一帧。位置上可能换了一只、还没确认时，是看到另一只的那一帧
     t_appear: float
+    # 从这时起才点它：大怪按 class_wait_ms 先等（见 Tracker._ready_at），小怪就是 t_appear
+    t_ready: float
 
 
 @dataclass(slots=True)
@@ -500,6 +506,8 @@ class _Slot:
     candidate: _Candidate | None = None
     seen: Seen | None = None
     quiet_until: float = -math.inf  # 这个时间之前不接收新的（冷却）
+    # 大怪位置：还没确认就漏了一帧、被丢掉的候选该等到的时候（见 Tracker._held_at）
+    held: float = -math.inf
     # 最后被判定的那只的结果、特效角色、类别、点击数
     last: tuple[MoleOutcome, ClassRole | None, int | None, int] | None = None
 
@@ -588,6 +596,9 @@ class Tracker:
         self._life = {class_id: config.life_ms(name) / 1000 for class_id, name in self._names.items()
                       if config.life_ms(name) > 0}
         self._life_tol_s = config.life_tolerance_ms / 1000
+        # 类别 id -> 这类大怪出来后先等的秒数；不用等的不列出
+        self._wait = {class_id: config.wait_ms(name) / 1000 for class_id, name in self._names.items()
+                      if config.wait_ms(name) > 0}
         self._dragons = {class_id for class_id, name in self._names.items() if name == DRAGON}
         self._dragon_stay_s = config.dragon_stay_ms / 1000
         self._appear_s = config.appear_ms / 1000
@@ -709,6 +720,7 @@ class Tracker:
             if slot.mole is not None:
                 self._pending.append(slot.mole)
             slot.mole, slot.candidate, slot.seen, slot.quiet_until = None, None, None, -math.inf
+            slot.held = -math.inf
         for mole in self._pending:
             role = mole.verdict if mole.boss else (mole.effect.role if mole.effect is not None else None)
             if role is None:
@@ -1114,6 +1126,10 @@ class Tracker:
                 self._resume(slot, back, seen, t, image)
                 return
         if seen is None or t < slot.quiet_until:
+            if slot.candidate is not None and slot.index < 0:
+                # 大怪还没确认就漏了一帧：候选丢掉，它该等到的时候留在这个位置上，回来读成别的类也照样等
+                dropped = slot.candidate
+                slot.held = max(slot.held, dropped.t_first + self._longest_wait(dropped.votes))
             slot.candidate = None
             return
         candidate = slot.candidate
@@ -1131,6 +1147,8 @@ class Tracker:
             )
             if candidate.t_floor == -math.inf:  # 我们来到棋盘时它就在：从不知何时起就在场
                 slot.mole.mark(STARTED_MIDWAY)
+            if slot.mole.boss:
+                slot.mole.t_hold = self._held_at(slot.index)
             slot.candidate = None
 
     def _back(self, slot: int, class_id: int, t: float) -> Mole | None:
@@ -1246,6 +1264,7 @@ class Tracker:
             votes={switch.class_id: switch.frames}, frames=switch.frames, box=seen.box, t_last_seen=t,
             image_appear=image, image_last=image, t_floor=switch.t_floor, boss=slot.index < 0,
         )
+        new.t_hold = self._ready_at(old, old.t_appear)
         new.clicks = [click for click in old.clicks if click.t_frame >= switch.t_first]
         old.clicks = [click for click in old.clicks if click.t_frame < switch.t_first]
         self._end(slot, old, t, vanished_at=switch.t_first)
@@ -1665,6 +1684,35 @@ class Tracker:
     def _tap_limit(self, mole: Mole) -> int:
         return self.config.max_clicks_per_boss if mole.boss else self.config.max_clicks_per_mole
 
+    def _ready_at(self, mole: Mole, t_appear: float) -> float:
+        """从这时起才点它（Target.t_ready）；小怪不等，就是 t_appear。
+
+        大怪按 class_wait_ms 先等：从第一次看到它起，按它被读成过的各类里等得最久的那类等。狮子混读成不用等的
+        白熊、白熊领先的那几帧也照样等；在场早就等够了的，读成别的也不影响。位置上可能换了一只、还没确认时，
+        还要等到看到另一只以后、另一只那一类该等的时候：原来那只还在、真换了一只，两种都等够。确认换了一只，
+        或漏检一阵后回来读成了别的类、被当成新的一只，也等到原来那只该等的时候（t_hold）。"""
+        if not mole.boss:
+            return t_appear
+        ready = max(mole.t_hold, mole.t_appear + self._longest_wait(mole.votes))
+        if mole.switch is not None:
+            ready = max(ready, mole.switch.t_first + self._wait.get(mole.switch.class_id, 0.0))
+        return ready
+
+    def _longest_wait(self, classes: Iterable[int]) -> float:
+        """这些类里等得最久的那类要等几秒（class_wait_ms）；都不用等是 0。"""
+        return max((self._wait.get(class_id, 0.0) for class_id in classes), default=0.0)
+
+    def _held_at(self, index: int) -> float:
+        """在大怪位置 index 新认出一只大怪时，它至少要等到的时候（Mole.t_hold）。同一处（和它共用洞的位置也算）
+        不见了、还在等结果、没被打倒的那只，和还没确认就漏了一帧、被丢掉的候选，可能就是它：漏检了一阵，回来
+        读成了别的类。它们该等到的时候都要等够。真来了新的一只时，前一只早就等够了，不受影响。"""
+        sharing = self._sharing.get(index, frozenset((index,)))
+        held = max((self._slots[other].held for other in sharing if other in self._slots), default=-math.inf)
+        for mole in self._pending:
+            if mole.boss and mole.slot in sharing and mole.verdict is None and mole.beaten is None:
+                held = max(held, self._ready_at(mole, mole.t_appear))
+        return held
+
     def targets(self) -> list[Target]:
         """奖励在屏幕上时什么都没有，我们点过的大怪被打倒后在等奖励时也一样（reward_due）；绝不包括
         被打倒的大怪，也不包括可能正在倒下的大怪。"""
@@ -1684,7 +1732,7 @@ class Tracker:
             # 换没换还没确认时点的，换了的话算新的那只（_replace）：新出来的大怪不借上一只的时间
             t_appear = mole.t_appear if mole.switch is None else mole.switch.t_first
             out.append(Target(slot=slot.index, uid=mole.uid, box=seen.box, clicks=len(mole.clicks),
-                              t_confirm=mole.t_confirm, t_appear=t_appear))
+                              t_confirm=mole.t_confirm, t_appear=t_appear, t_ready=self._ready_at(mole, t_appear)))
         return out
 
     def boss_up(self) -> bool:

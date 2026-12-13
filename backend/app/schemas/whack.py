@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.videos import VideoItem
-from app.services.whack.config import LIMITS, MAX_LIFETIME_MS
+from app.services.whack.config import LIMITS, MAX_BOSS_WAIT_MS, MAX_LIFETIME_MS
 from app.services.whack.flows import (
     FLOW_LIMITS,
     ID_PATTERN,
@@ -52,7 +52,6 @@ class WhackConfigItem(BaseModel):
     effect_confidence: float
     tap_interval_ms: int
     hole_interval_ms: int
-    boss_wait_ms: int = Field(description="大怪从第一次被看到起等多少毫秒才点它；0：一出来就点")
     press_ms: int
     max_clicks_per_mole: int = Field(description="每只小怪最多点几下")
     max_clicks_per_boss: int = Field(description="每只大怪最多点几下")
@@ -101,11 +100,12 @@ class WhackConfigItem(BaseModel):
                                                       "panel 点倍率打开面板直接选，不成再用箭头")
     class_roles: dict[str, ClassRoleWire]
     class_life_ms: dict[str, int] = Field(description="每类的出场时长（毫秒，按类别名）：没被打掉时从出现到不见的时间；0 不知道")
+    class_wait_ms: dict[str, int] = Field(description="每类大怪从第一次被看到起等多少毫秒才点它（按类别名）；0 一出来就点")
 
 
 class WhackConfigPatch(BaseModel):
-    """只包含要改动的内容；给出 class_roles 和 class_life_ms 时，它们会替换整张映射（它们
-    没有列出的类别得到默认作用和存活时长；除此之外未列出的都是存活时长未知的地鼠）。"""
+    """只包含要改动的内容；给出 class_roles、class_life_ms 和 class_wait_ms 时，它们会替换整张映射（它们
+    没有列出的类别得到默认的作用、存活时长和等待时间；除此之外未列出的都是存活时长未知、不用等的地鼠）。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -113,7 +113,6 @@ class WhackConfigPatch(BaseModel):
     effect_confidence: _limited("effect_confidence", float) = None
     tap_interval_ms: _limited("tap_interval_ms", int) = None
     hole_interval_ms: _limited("hole_interval_ms", int) = None
-    boss_wait_ms: _limited("boss_wait_ms", int) = None
     press_ms: _limited("press_ms", int) = None
     max_clicks_per_mole: _limited("max_clicks_per_mole", int) = None
     max_clicks_per_boss: _limited("max_clicks_per_boss", int) = None
@@ -159,6 +158,8 @@ class WhackConfigPatch(BaseModel):
     class_roles: dict[Annotated[str, Field(min_length=1, max_length=100)], ClassRoleWire] | None = None
     class_life_ms: dict[Annotated[str, Field(min_length=1, max_length=100)],
                         Annotated[int, Field(ge=0, le=MAX_LIFETIME_MS)]] | None = None
+    class_wait_ms: dict[Annotated[str, Field(min_length=1, max_length=100)],
+                        Annotated[int, Field(ge=0, le=MAX_BOSS_WAIT_MS)]] | None = None
 
 
 class WhackClassItem(BaseModel):

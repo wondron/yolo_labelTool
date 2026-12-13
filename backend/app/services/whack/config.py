@@ -82,6 +82,13 @@ DEFAULT_LIFETIMES_MS: dict[str, int] = {
 }
 MAX_LIFETIME_MS = 600_000
 
+# 大怪出来后先等多久才点它，按名字（毫秒；0 或未列出：一出来就点）。2026-12-12 用第 13–32 场的记录看（打掉按
+# 真正打中的那一下算）：狮子出场后约 1.25 秒、牛魔王约 1.75 秒、腾蛇约 1.75–2 秒以前几乎打不中，点了照样扣钱；
+# 白熊、龙龟、火焰鸟一出来就和规则一致，等它们不赚也不亏。按记录模拟，这样设大怪按钱算的返还约多 0.5%，
+# 超过 2.5 秒没有更多好处（都没有实测过）
+DEFAULT_BOSS_WAITS_MS: dict[str, int] = {"白熊": 0, "龙龟": 0, "狮子": 1500, "牛魔王": 2000, "火焰鸟": 0, "腾蛇": 2000}
+MAX_BOSS_WAIT_MS = 30_000
+
 # 每个数字的 (最低, 最高)；API 和 JSON 文件都对照同一张表检查
 LIMITS: dict[str, tuple[float, float]] = {
     "confidence": (0.01, 0.99),
@@ -91,7 +98,6 @@ LIMITS: dict[str, tuple[float, float]] = {
     "press_ms": (10, 500),
     "max_clicks_per_mole": (1, 1000),
     "max_clicks_per_boss": (1, 2000),
-    "boss_wait_ms": (0, 30000),
     "stop_profit": (0, 1_000_000),
     "stop_minutes": (0, 1440),
     "stop_gain_wan": (0, 10_000_000),
@@ -136,9 +142,6 @@ class WhackConfig:
     # 任意两次点击之间，以及同一洞上两次点击之间（游戏需要时间来登记一次击中）
     tap_interval_ms: int = 150
     hole_interval_ms: int = 350
-    # 大怪从第一次被看到起，等这么久才点它（0：一出来就点）。等的时候照常点小怪，自动倍率照常先把倍率调好。
-    # 2026-12-12 用第 18–32 场的记录看：出场后 4 秒内点的，打中的只有规则的一半左右，之后和规则一致
-    boss_wait_ms: int = 0
     press_ms: int = 40  # 手指按下 → 抬起
     # 安全：永远不死的东西不是动物。小怪最多得到这么多次点击，大怪
     # 有自己的数量。大怪每一下的命中率和已经点了几下无关、每一下都赚（2026-12-10 用 13 场
@@ -221,6 +224,9 @@ class WhackConfig:
     stake_method: StakeMethod = "arrows"
     class_roles: dict[str, ClassRole] = field(default_factory=lambda: dict(DEFAULT_ROLES))
     class_life_ms: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_LIFETIMES_MS))
+    # 大怪从第一次被看到起，等这么久才点它（class_wait_ms，按名字，见 DEFAULT_BOSS_WAITS_MS；0：一出来就点）。
+    # 等的时候照常点小怪，自动倍率照常先把倍率调好
+    class_wait_ms: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_BOSS_WAITS_MS))
 
     def role(self, name: str | None) -> ClassRole:
         return self.class_roles.get(name or "", ClassRole.MOLE)
@@ -228,6 +234,10 @@ class WhackConfig:
     def life_ms(self, name: str | None) -> int:
         """这个类型的动物在场上停留多久；0：未知。"""
         return self.class_life_ms.get(name or "", 0)
+
+    def wait_ms(self, name: str | None) -> int:
+        """这类大怪出来后先等多久才点它；0：一出来就点。"""
+        return self.class_wait_ms.get(name or "", 0)
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -278,6 +288,16 @@ def lifetime_ok(value: Any) -> bool:
             and 0 <= value <= MAX_LIFETIME_MS)
 
 
+def with_default_waits(waits: dict[str, int]) -> dict[str, int]:
+    """给出的等待时间，以及它们没有列出的每类大怪的默认等待时间。"""
+    return {**DEFAULT_BOSS_WAITS_MS, **waits}
+
+
+def wait_ok(value: Any) -> bool:
+    return (not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+            and 0 <= value <= MAX_BOSS_WAIT_MS)
+
+
 def small_payout(slot: int, class_name: str | None, effect_role: str | None) -> float | None:
     """洞里的一只小怪带着我们的击杀特效时，它的倍数（SMALL_PAYOUTS）；别的，以及表里没有的类别，为 None。
     记成不确定的也算（和大怪一样）：特效是我们的，这一只就是我们打掉的，说不准的只是用了几下。"""
@@ -315,6 +335,15 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
                     else:
                         logger.warning("ignoring lifetime %r of class %r", life, name)
                 changes["class_life_ms"] = with_default_lifetimes(lifetimes)
+        elif item.name == "class_wait_ms":
+            if isinstance(value, dict):
+                waits = {}
+                for name, wait in value.items():
+                    if wait_ok(wait):
+                        waits[str(name)] = int(wait)
+                    else:
+                        logger.warning("ignoring wait %r of class %r", wait, name)
+                changes["class_wait_ms"] = with_default_waits(waits)
         elif item.name == "keyframes":
             if value in ("all", "uncertain", "none"):
                 changes["keyframes"] = value
@@ -337,6 +366,9 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
             changes[item.name] = float(value) if isinstance(base.__getattribute__(item.name), float) else int(value)
         else:
             logger.warning("ignoring %s=%r in the whack config", item.name, value)
+    if data.get("boss_wait_ms"):  # 12-12 改成按类的 class_wait_ms 之前，等待是所有大怪一个值
+        logger.warning("ignoring boss_wait_ms=%r in the whack config: bosses wait by class now (class_wait_ms)",
+                       data["boss_wait_ms"])
     config = replace(base, **changes)
     if lowconf_problem(config) is not None:  # 各自在范围内，但合起来不是一个区间
         logger.warning("ignoring the band %s–%s of 低置信度截图", config.lowconf_min, config.lowconf_max)

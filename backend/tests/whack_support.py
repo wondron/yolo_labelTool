@@ -29,7 +29,7 @@ import numpy as np
 
 from app.clients.controller import Controller, ControllerError, Frame, FrameSlot, TapTiming
 from app.clients.detector import Detection
-from app.services.whack.config import DEFAULT_HOLES, Holes
+from app.services.whack.config import DEFAULT_BOSS_WAITS_MS, DEFAULT_HOLES, Holes
 from app.services.whack.hud import DIGITS_FILE, STAKES, YI, Hud, Rect
 from app.services.whack.payout import PAYOUT_DIGITS_FILE
 
@@ -587,4 +587,6 @@ FAST_CONFIG = {
     "hole_interval_ms": 150, "press_ms": 10, "cooldown_ms": 100, "effect_wait_ms": 900, "effect_lead_ms": 300,
     "scene_change_ms": 60, "stale_frame_ms": 1000, "max_frame_gap_ms": 1500, "preview_fps": 15,
     "class_life_ms": {NAMES[class_id]: int(LIFETIME * 1000) for class_id in (MOUSE, MOLE, DOG, BEAR, LION)},
+    # 大怪一出来就点：出来后先等在 test_whack_stake.BossWaitCase 里单独测
+    "class_wait_ms": dict.fromkeys(DEFAULT_BOSS_WAITS_MS, 0),
 }

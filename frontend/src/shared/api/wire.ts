@@ -426,8 +426,6 @@ export type WhackConfigWire = {
   effect_confidence: number
   tap_interval_ms: number
   hole_interval_ms: number
-  /** 大怪从第一次被看到起等多少毫秒才点它；0：一出来就点。 */
-  boss_wait_ms: number
   press_ms: number
   max_clicks_per_mole: number
   /** A boss takes many more taps than a small mole: a limit of its own. */
@@ -500,11 +498,13 @@ export type WhackConfigWire = {
   class_roles: Record<string, WhackClassRoleWire>
   /** By class name: how long an animal of it stays up when nobody knocks it out (ms); 0: not known. */
   class_life_ms: Record<string, number>
+  /** 按类别名：这类大怪从第一次被看到起等多少毫秒才点它；0：一出来就点。 */
+  class_wait_ms: Record<string, number>
 }
 
 /**
- * PUT /api/whack/config: only what changes; class_roles and class_life_ms replace the whole map (unnamed classes
- * keep their default role and lifetime).
+ * PUT /api/whack/config：只传要改的；class_roles、class_life_ms、class_wait_ms 整张替换（没列出的类别用默认的
+ * 作用、出场时长和出来后先等的时间）。
  */
 export type WhackConfigPatchWire = Partial<WhackConfigWire>
 

@@ -45,7 +45,7 @@ export {
   percent, bossNet, signedWhole, sessionGain, moneyText, balanceStopText, NO_AUTO_STOP, isWhackActive,
   isWhackTapping, lowconfOfSession, deviceLabel, statusTitle,
   isDeviceUsable, deviceEntryLabel, deviceStateLabel, clampTunable, holesForFrame, lifetimeText, parseLifetime,
-  MAX_LIFETIME_MS,
+  MAX_LIFETIME_MS, waitText, parseWait, MAX_BOSS_WAIT_MS,
   toWhackStatus, toWhackDevices, toWhackConfig, toWhackConfigState, toConfigPatch, toWhackHoles,
   toWhackHolesState, toHolesBody, toWhackStats, toWhackTrend, toWhackSessions, toWhackEvent, toWhackEventDetail,
   toWhackEventsPage, toWhackKeptClip,

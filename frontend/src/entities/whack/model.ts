@@ -864,8 +864,6 @@ export interface WhackConfig {
   effectConfidence: number
   tapIntervalMs: number
   holeIntervalMs: number
-  /** 大怪从第一次被看到起等这么久（ms）才点它；0：一出来就点。 */
-  bossWaitMs: number
   pressMs: number
   maxClicksPerMole: number
   /** A boss takes many more taps than a small mole: a limit of its own. */
@@ -930,12 +928,15 @@ export interface WhackConfig {
   classRoles: Readonly<Record<string, WhackClassRole>>
   /** By class name: how long an animal of it stays up when nobody knocks it out (ms); missing or 0: not known. */
   classLifeMs: Readonly<Record<string, number>>
+  /** 按类别名：这类大怪从第一次被看到起等这么久（ms）才点它；没有或 0：一出来就点。 */
+  classWaitMs: Readonly<Record<string, number>>
 }
 
 /** The numeric tunables, by their name in the page model: the numbers that are typed, not picked from a list. */
 export type WhackNumberKey = Exclude<
   keyof WhackConfig,
-  'keyframes' | 'lowconf' | 'classRoles' | 'classLifeMs' | 'stakeAuto' | 'stakeLow' | 'stakeBoss' | 'stakeMethod'
+  'keyframes' | 'lowconf' | 'classRoles' | 'classLifeMs' | 'classWaitMs' | 'stakeAuto' | 'stakeLow' | 'stakeBoss'
+  | 'stakeMethod'
 >
 
 export interface WhackClass {
@@ -959,7 +960,6 @@ export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>
   effectConfidence: 'effect_confidence',
   tapIntervalMs: 'tap_interval_ms',
   holeIntervalMs: 'hole_interval_ms',
-  bossWaitMs: 'boss_wait_ms',
   pressMs: 'press_ms',
   maxClicksPerMole: 'max_clicks_per_mole',
   maxClicksPerBoss: 'max_clicks_per_boss',
@@ -1016,16 +1016,19 @@ function toClassRoles(value: unknown): Record<string, WhackClassRole> | null {
 
 /** The longest lifetime the backend takes (ms). */
 export const MAX_LIFETIME_MS = 600_000
+/** 后端收的最长的「大怪出来后先等」（ms）。 */
+export const MAX_BOSS_WAIT_MS = 30_000
 
-function toClassLifeMs(value: unknown): Record<string, number> | null {
+/** 按类别名的毫秒数（出场时长、出来后先等）；不是这样一张表时为 null。 */
+function toMsByClass(value: unknown): Record<string, number> | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
-  const lifetimes: Record<string, number> = {}
-  for (const [name, life] of Object.entries(value)) {
-    const ms = asCount(life)
+  const out: Record<string, number> = {}
+  for (const [name, entry] of Object.entries(value)) {
+    const ms = asCount(entry)
     if (ms === null || !name.trim()) return null
-    lifetimes[name] = ms
+    out[name] = ms
   }
-  return lifetimes
+  return out
 }
 
 /** A lifetime as typed on the page: seconds (「10.6」); empty for one not known. */
@@ -1033,26 +1036,42 @@ export function lifetimeText(ms: number): string {
   return ms > 0 ? String(ms / 1000) : ''
 }
 
-/** Milliseconds of a lifetime typed in seconds: empty is 0 (not known); null when it is not one. */
-export function parseLifetime(text: string): number | null {
+/** 按秒填的一段时间换成毫秒：空着是 0；不是数、小于 0 或超过 maxMs 时为 null。 */
+function parseSeconds(text: string, maxMs: number): number | null {
   const trimmed = text.trim()
   if (trimmed === '') return 0
   const seconds = Number(trimmed)
   if (!Number.isFinite(seconds) || seconds < 0) return null
   const ms = Math.round(seconds * 1000)
-  return ms <= MAX_LIFETIME_MS ? ms : null
+  return ms <= maxMs ? ms : null
+}
+
+/** Milliseconds of a lifetime typed in seconds: empty is 0 (not known); null when it is not one. */
+export function parseLifetime(text: string): number | null {
+  return parseSeconds(text, MAX_LIFETIME_MS)
+}
+
+/** 「出来后先等」在页面上的写法：秒（「1.5」）；不等的空着。 */
+export function waitText(ms: number): string {
+  return lifetimeText(ms)
+}
+
+/** 按秒填的「出来后先等」换成毫秒：空着是 0（一出来就点）；不是能用的时间时为 null。 */
+export function parseWait(text: string): number | null {
+  return parseSeconds(text, MAX_BOSS_WAIT_MS)
 }
 
 export function toWhackConfig(value: unknown): WhackConfig | null {
   const body = untrusted<WhackConfigWire>(value)
   const keyframes = asOneOf(body?.keyframes, KEYFRAME_MODES)
   const classRoles = toClassRoles(body?.class_roles)
-  const classLifeMs = toClassLifeMs(body?.class_life_ms)
+  const classLifeMs = toMsByClass(body?.class_life_ms)
+  const classWaitMs = toMsByClass(body?.class_wait_ms)
   const stakeLow = asGameStake(body?.stake_low)
   const stakeBoss = asGameStake(body?.stake_boss)
   const stakeMethod = asOneOf(body?.stake_method, STAKE_METHODS)
   if (
-    !body || !keyframes || !classRoles || !classLifeMs || typeof body.lowconf !== 'boolean'
+    !body || !keyframes || !classRoles || !classLifeMs || !classWaitMs || typeof body.lowconf !== 'boolean'
     || typeof body.stake_auto !== 'boolean' || stakeLow === null || stakeBoss === null || !stakeMethod
   ) {
     return null
@@ -1065,7 +1084,7 @@ export function toWhackConfig(value: unknown): WhackConfig | null {
   }
   return {
     ...(numbers as Record<WhackNumberKey, number>), keyframes, lowconf: body.lowconf, classRoles, classLifeMs,
-    stakeAuto: body.stake_auto, stakeLow, stakeBoss, stakeMethod,
+    classWaitMs, stakeAuto: body.stake_auto, stakeLow, stakeBoss, stakeMethod,
   }
 }
 
@@ -1117,6 +1136,7 @@ export function toConfigPatch(patch: Partial<WhackConfig>): WhackConfigPatchWire
   if (patch.stakeMethod !== undefined) body.stake_method = patch.stakeMethod
   if (patch.classRoles !== undefined) body.class_roles = { ...patch.classRoles }
   if (patch.classLifeMs !== undefined) body.class_life_ms = { ...patch.classLifeMs }
+  if (patch.classWaitMs !== undefined) body.class_wait_ms = { ...patch.classWaitMs }
   return body
 }
 

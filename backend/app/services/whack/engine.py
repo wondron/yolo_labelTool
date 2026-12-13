@@ -647,6 +647,10 @@ class WhackEngine:
                     notice = f"赚、亏多少就停没有生效：{unread}"
                     self._notice = f"{self._notice}；{notice}" if self._notice else notice
         logger.info("whack session %d started", session_id)
+        # 只写这一场真会等的：作用是大怪的类（设了等待的小怪、不参与的都不等）。config 是上面在锁里取的，和场次存下的一致
+        waits = ", ".join(f"{name} {ms} ms" for name, ms in sorted(config.class_wait_ms.items())
+                          if ms > 0 and config.role(name) is ClassRole.BOSS)
+        logger.info("whack session %d: bosses wait %s before they are tapped", session_id, waits or "not at all")
 
     def stop(self) -> None:
         """正在进行的点击会完成，之后不再有别的点击；正在运行的动作也会被停止，倍率
@@ -974,10 +978,8 @@ class WhackEngine:
                     order = run.stake_job = _StakeJob(want, "auto", config.stake_method, _now())
                     logger.info("stake %s → %s (%s)", have, want, why)
                 else:
-                    targets = run.tracker.targets()
-                    if config.boss_wait_ms > 0:  # 大怪从第一次被看到起等一会儿再点（boss_wait_ms）
-                        since = frame.t - config.boss_wait_ms / 1000
-                        targets = [target for target in targets if target.slot >= 0 or target.t_appear <= since]
+                    # 大怪出来后按它这一类先等一会儿再点（class_wait_ms，见 Target.t_ready）
+                    targets = [target for target in run.tracker.targets() if target.t_ready <= frame.t]
                     if run.stake_may == NOTHING:
                         targets = []
                     elif run.stake_may == BOSSES:  # 大怪站在大怪位置上：小于 0 的槽位
@@ -2079,12 +2081,19 @@ def _money(coins: int) -> str:
 
 
 def _config_changes(before: WhackConfig, after: WhackConfig) -> str:
-    """两份设置不一样的地方，写进日志：「名字 旧 → 新」，类别的作用和出场时长这样的表只写名字；一样为空。"""
+    """两份设置不一样的地方，写进日志：「名字 旧 → 新」；类别的作用、出场时长、等待时间这样的表只写改了的那几类：
+    「名字 {类别 旧 → 新, …}」（没有的写 -）。一样为空。"""
     out = []
     for item in fields(WhackConfig):
         old, new = getattr(before, item.name), getattr(after, item.name)
-        if old != new:
-            out.append(item.name if isinstance(new, dict) else f"{item.name} {old} → {new}")
+        if old == new:
+            continue
+        if isinstance(new, dict):
+            entries = [f"{name} {old.get(name, '-')} → {new.get(name, '-')}"
+                       for name in sorted({*old, *new}) if old.get(name) != new.get(name)]
+            out.append(f"{item.name} {{{', '.join(entries)}}}")
+        else:
+            out.append(f"{item.name} {old} → {new}")
     return ", ".join(out)
 
 

@@ -338,11 +338,13 @@ class SettingsCase(WhackCase):
         self.assertEqual(body["limits"]["confidence"], [0.01, 0.99])
         changed = self.client.put("/api/whack/config", json={"tap_interval_ms": 200, "confidence": 0.5,
                                                               "class_roles": {"老鼠": "skip"},
-                                                              "class_life_ms": {"老鼠": 9000, "新怪": 7000}}).json()
+                                                              "class_life_ms": {"老鼠": 9000, "新怪": 7000},
+                                                              "class_wait_ms": {"狮子": 1750}}).json()
         self.assertEqual((changed["config"]["tap_interval_ms"], changed["config"]["confidence"]), (200, 0.5))
         self.assertEqual(changed["config"]["class_roles"], {**body["defaults"]["class_roles"], "老鼠": "skip"})
         self.assertEqual(changed["config"]["class_life_ms"],
                          {**body["defaults"]["class_life_ms"], "老鼠": 9000, "新怪": 7000})
+        self.assertEqual(changed["config"]["class_wait_ms"], {**body["defaults"]["class_wait_ms"], "狮子": 1750})
         self.assertFails(self.client.put("/api/whack/config", json={"class_life_ms": {"老鼠": -1}}), 422,
                          "VALIDATION_ERROR")
         self.assertFails(self.client.put("/api/whack/config", json={"confidence": 2}), 422, "VALIDATION_ERROR")
@@ -352,7 +354,8 @@ class SettingsCase(WhackCase):
         # 后端重启之间保留
         self.client.__exit__(None, None, None)
         self.client = self.start()
-        self.assertEqual(self.client.get("/api/whack/config").json()["config"]["tap_interval_ms"], 200)
+        saved = self.client.get("/api/whack/config").json()["config"]
+        self.assertEqual((saved["tap_interval_ms"], saved["class_wait_ms"]["狮子"]), (200, 1750))
         reset = self.client.delete("/api/whack/config").json()
         self.assertEqual(reset["config"], reset["defaults"])
 

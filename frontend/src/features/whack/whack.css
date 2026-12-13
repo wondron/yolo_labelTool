@@ -302,6 +302,9 @@
 .wk-class-life input::-webkit-inner-spin-button, .wk-class-life input::-webkit-outer-spin-button { appearance: none; margin: 0; }
 .wk-class-life small { color: var(--muted); font-size: 12px; }
 .wk-class-problem { grid-column: 1 / -1; margin-top: 3px; font-size: 12px; line-height: 1.5; }
+/* 大怪那一行下面的「出来后先等」：标签在作用那一列、靠右，输入框在出场时长那一列 */
+.wk-class-wait-label { grid-column: 3; justify-self: end; margin-top: 4px; color: var(--muted); font-size: 12px; }
+.wk-class-wait { grid-column: 4; margin-top: 4px; }
 
 /* The foot: what is not saved, and saving it; it stays while the page above it scrolls */
 .wk-params-foot {

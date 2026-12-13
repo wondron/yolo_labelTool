@@ -69,6 +69,7 @@ from app.services.whack.config import (
     default_boss_regions,
     with_default_lifetimes,
     with_default_roles,
+    with_default_waits,
 )
 from app.services.whack.flows import (
     FlowError,
@@ -185,7 +186,8 @@ def get_config(state: StateDep) -> WhackConfigResponse:
 
 @router.put("/api/whack/config", response_model=WhackConfigResponse, summary="Change some tunables",
             description="只传要改的项；立即生效（点击中也可以改），并存到数据目录的 config.json。"
-                        "class_roles、class_life_ms 整个替换，没列出的类别用默认的作用和出场时长。"
+                        "class_roles、class_life_ms、class_wait_ms 整个替换，没列出的类别用默认的作用、出场时长和"
+                        "大怪出来后先等的时间。"
                         "低置信度截图的下限 lowconf_min 要小于上限 lowconf_max，自动倍率打大怪的倍率 stake_boss "
                         "不能低于平时的 stake_low，否则 VALIDATION_ERROR（422）。点击中关掉自动倍率（stake_auto）时"
                         "先把倍率调回 stake_low。",
@@ -197,6 +199,8 @@ def put_config(state: StateDep, body: WhackConfigPatch) -> WhackConfigResponse:
             {name: ClassRole(role) for name, role in changes["class_roles"].items()})
     if "class_life_ms" in changes:
         changes["class_life_ms"] = with_default_lifetimes(changes["class_life_ms"])
+    if "class_wait_ms" in changes:
+        changes["class_wait_ms"] = with_default_waits(changes["class_wait_ms"])
     current = state.whack.config
     for name, value in changes.items():
         if isinstance(getattr(current, name), float) and not isinstance(value, float):

@@ -793,7 +793,7 @@ class ProfitStopCase(StakeCase):
 
 
 class BossWaitCase(StakeCase):
-    """大怪从第一次被看到起等 boss_wait_ms 才点；等的时候照常点小怪。"""
+    """大怪从第一次被看到起，按它这一类等 class_wait_ms 才点；等的时候照常点小怪。"""
 
     play = PayoutCase.play
     SCRIPT = (Spawn(0.3, -2, LION, 4, lifetime=LONG), Spawn(0.3, 9, DOG, 999, lifetime=LONG))
@@ -806,21 +806,75 @@ class BossWaitCase(StakeCase):
             (boss if x1 <= fx <= x2 and y1 <= fy <= y2 else other).append(at)
         return boss, other
 
-    def test_the_boss_is_tapped_after_the_wait(self) -> None:
-        """狮子 0.3 s 出来，等 1.5 s：第一下不早于 1.8 s；小狗照常点。"""
-        game, _ = self.play(list(self.SCRIPT), settlements={LION: 123_400}, boss_wait_ms=1500)
+    def first_boss_tap(self, **config) -> tuple[float, list[float]]:
+        """狮子被打掉以后：落在它身上的第一下的游戏时间，和落在别处的点击的游戏时间。"""
+        game, _ = self.play(list(self.SCRIPT), settlements={LION: 123_400}, **config)
         self.wait_for(lambda status: any(kill.class_id == LION for kill in game.kills), timeout=15)
         boss, other = self.taps(game)
         self.assertEqual(len(boss), 4)
-        self.assertGreaterEqual(boss[0], 1.8 - 1e-6)
-        self.assertLess(boss[0], 2.8)
+        return boss[0], other
+
+    def test_the_boss_is_tapped_after_the_wait_of_its_class(self) -> None:
+        """狮子 0.3 s 出来，狮子等 1.5 s：第一下不早于 1.8 s；小狗照常点。"""
+        first, other = self.first_boss_tap(class_wait_ms={"狮子": 1500})
+        self.assertGreaterEqual(first, 1.8 - 1e-6)
+        self.assertLess(first, 2.8)
         self.assertTrue(any(at < 1.8 for at in other))
 
+    def test_by_default_a_lion_waits_too(self) -> None:
+        """没给的类别用默认的：狮子等 1.5 s。"""
+        first, _ = self.first_boss_tap(class_wait_ms={})
+        self.assertGreaterEqual(first, 1.8 - 1e-6)
+        self.assertLess(first, 2.8)
+
+    def test_the_wait_of_another_class_does_not_hold_it(self) -> None:
+        """只有白熊要等：狮子一出来就点。"""
+        first, _ = self.first_boss_tap(class_wait_ms={"狮子": 0, "白熊": 3000})
+        self.assertLess(first, 1.0)
+
     def test_without_a_wait_it_is_tapped_at_once(self) -> None:
-        game, _ = self.play(list(self.SCRIPT), settlements={LION: 123_400})
-        self.wait_for(lambda status: any(kill.class_id == LION for kill in game.kills), timeout=15)
+        """FAST_CONFIG 里各类大怪都不等。"""
+        first, _ = self.first_boss_tap()
+        self.assertLess(first, 1.0)
+
+    def test_the_waits_go_into_the_log_when_tapping_starts(self) -> None:
+        """每场开始时写下各类大怪等多久（不等的不写），分析时对得上。"""
+        with mock.patch.object(engine_module.logger, "info") as info:
+            _, session = self.play(list(self.SCRIPT), class_wait_ms={"狮子": 1500})
+        info.assert_any_call("whack session %d: bosses wait %s before they are tapped", session,
+                             "牛魔王 2000 ms, 狮子 1500 ms, 腾蛇 2000 ms")
+
+    def test_the_log_leaves_out_classes_that_are_no_bosses(self) -> None:
+        """设了等待、作用却不是大怪的类（小怪、不参与的）不会等，日志里也不写。"""
+        with mock.patch.object(engine_module.logger, "info") as info:
+            _, session = self.play(list(self.SCRIPT), class_wait_ms={"老鼠": 800}, class_roles={"腾蛇": "ignore"})
+        info.assert_any_call("whack session %d: bosses wait %s before they are tapped", session,
+                             "牛魔王 2000 ms, 狮子 1500 ms")
+
+    def test_the_stake_goes_up_while_the_boss_waits(self) -> None:
+        """开着自动倍率：狮子等的时候照常先把倍率调到大怪倍率，等够了第一下就按大怪倍率点。（座位要约 2 秒
+        才看得清，所以狮子 2.6 秒才出来。）"""
+        game = self.game([Spawn(2.6, -2, LION, 4, lifetime=LONG)])
+        game.settlements = {LION: 123_400}
+        self.auto(class_wait_ms={"狮子": 1500})
+        self.connect(game, GameDetector(game, names=SETTLED_NAMES))
+        self.begin()
+        self.wait_for(lambda status: any(kill.class_id == LION for kill in game.kills), timeout=20)
         boss, _ = self.taps(game)
-        self.assertLess(boss[0], 1.0)
+        self.assertGreaterEqual(boss[0], 2.6 + 1.5 - 1e-6)
+        self.assertEqual([stake for class_id, stake in game.costs if class_id == LION], [1000] * 4)
+        self.assertEqual(game.table.taps[:1], ["up"])  # 打掉以后可能已经调回去了
+
+    def test_a_wait_changed_while_tapping_holds_the_next_boss(self) -> None:
+        """点击中改了出来后先等，之后出来的大怪立即按新的等（改参数交给了追踪器）。"""
+        game, _ = self.play([Spawn(3.0, -2, LION, 4, lifetime=LONG), Spawn(0.3, 9, DOG, 999, lifetime=LONG)],
+                            settlements={LION: 123_400})  # FAST_CONFIG：各类大怪都不等
+        response = self.client.put("/api/whack/config", json={"class_wait_ms": {"狮子": 2000}})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertLess(game.clock(), 3.0)  # 改的时候狮子还没出来
+        self.wait_for(lambda status: any(kill.class_id == LION for kill in game.kills), timeout=20)
+        boss, _ = self.taps(game)
+        self.assertGreaterEqual(boss[0], 3.0 + 2.0 - 1e-6)
 
 
 class AutoStopCase(StakeCase):
@@ -1008,22 +1062,34 @@ class AutoStopCase(StakeCase):
         self.assertTrue(self.status()["notice"].startswith("赚、亏多少就停没有生效："), self.status()["notice"])
 
     def test_the_settings(self) -> None:
-        names = ("boss_wait_ms", "stop_minutes", "stop_gain_wan", "stop_gain_pct", "stop_loss_wan", "stop_loss_pct")
+        names = ("stop_minutes", "stop_gain_wan", "stop_gain_pct", "stop_loss_wan", "stop_loss_pct")
         body = self.client.get("/api/whack/config").json()
         self.assertEqual({name: body["config"][name] for name in names}, dict.fromkeys(names, 0))
         self.assertEqual({name: body["limits"][name] for name in names},
-                         {"boss_wait_ms": [0, 30000], "stop_minutes": [0, 1440], "stop_gain_wan": [0, 10_000_000],
+                         {"stop_minutes": [0, 1440], "stop_gain_wan": [0, 10_000_000],
                           "stop_gain_pct": [0, 10000], "stop_loss_wan": [0, 10_000_000], "stop_loss_pct": [0, 100]})
-        # 改了什么写进日志，分析时对得上（测试里日志关着：看它记了什么）
+        # 大怪出来后先等，按类：默认狮子 1.5 秒、牛魔王和腾蛇 2 秒，另三类不等
+        self.assertEqual(body["defaults"]["class_wait_ms"],
+                         {"白熊": 0, "龙龟": 0, "狮子": 1500, "牛魔王": 2000, "火焰鸟": 0, "腾蛇": 2000})
+        self.assertEqual(body["config"]["class_wait_ms"], body["defaults"]["class_wait_ms"])
+        # 改了什么写进日志，分析时对得上（测试里日志关着：看它记了什么）；按类的表只写改了的那几类
         with mock.patch.object(engine_module.logger, "info") as info:
             changed = self.client.put("/api/whack/config", json={"stop_minutes": 90, "stop_loss_pct": 30})
-        self.assertEqual(changed.status_code, 200, changed.text)
+            self.assertEqual(changed.status_code, 200, changed.text)
+            waits = self.client.put("/api/whack/config", json={"class_wait_ms": {"狮子": 1750, "新怪": 300}})
+            self.assertEqual(waits.status_code, 200, waits.text)
         info.assert_any_call("whack config changed%s: %s", "", "stop_minutes 0 → 90, stop_loss_pct 0 → 30")
+        info.assert_any_call("whack config changed%s: %s", "", "class_wait_ms {新怪 - → 300, 狮子 1500 → 1750}")
+        # 整张表替换，没列出的类别用默认的
+        self.assertEqual(waits.json()["config"]["class_wait_ms"],
+                         {**body["defaults"]["class_wait_ms"], "狮子": 1750, "新怪": 300})
         status = self.status()
         self.assertEqual((status["stop_minutes"], status["stop_loss_pct"], status["stop_gain_wan"]), (90, 30, 0))
-        for name, bad in (("boss_wait_ms", 30001), ("stop_minutes", -1), ("stop_loss_pct", 101),
-                          ("stop_gain_wan", 2.5), ("stop_gain_pct", 10001)):
-            self.assertFails(self.client.put("/api/whack/config", json={name: bad}), 422, "VALIDATION_ERROR")
+        for change in ({"stop_minutes": -1}, {"stop_loss_pct": 101}, {"stop_gain_wan": 2.5}, {"stop_gain_pct": 10001},
+                       {"class_wait_ms": {"狮子": 30001}}, {"class_wait_ms": {"狮子": -1}},
+                       {"class_wait_ms": {"": 100}}, {"class_wait_ms": {"狮子": 1.5}},
+                       {"boss_wait_ms": 1500}):  # 12-12 以前所有大怪一个值的等待：不认了
+            self.assertFails(self.client.put("/api/whack/config", json=change), 422, "VALIDATION_ERROR")
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ import type { WhackConfigWire, WhackStakeWire, WhackStatusWire } from '../../sha
 import {
   balanceStopText, bonusNote, bonusSource, bossNet, moneyText, sessionGain, signedWhole,
   clampTunable, evidenceNote, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, payoutCell,
-  payoutSource, payoutText, reasonLabel, resultOf,
+  parseWait, payoutSource, payoutText, reasonLabel, resultOf, waitText,
   slotLabel, statusTitle,
   toConfigPatch, toHolesBody, toWhackConfigState, toWhackEventDetail, toWhackHolesState, toWhackSessions,
   toWhackKeptClip, toWhackStats, toWhackStatus, toWhackTrend,
@@ -79,7 +79,7 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
 }
 
 const CONFIG: WhackConfigWire = {
-  confidence: 0.35, effect_confidence: 0.3, tap_interval_ms: 150, hole_interval_ms: 350, boss_wait_ms: 3000,
+  confidence: 0.35, effect_confidence: 0.3, tap_interval_ms: 150, hole_interval_ms: 350,
   press_ms: 40, max_clicks_per_mole: 80, max_clicks_per_boss: 200, stop_profit: 0, stop_minutes: 120,
   stop_gain_wan: 500, stop_gain_pct: 0, stop_loss_wan: 0, stop_loss_pct: 30, appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
   switch_ms: 800, cooldown_ms: 300, effect_wait_ms: 1500, effect_lead_ms: 600, effect_margin: 0.25,
@@ -90,6 +90,7 @@ const CONFIG: WhackConfigWire = {
   class_roles: { 小怪打掉: 'kill_self', 小怪被抢: 'kill_other', 龙: 'skip', 狮子打掉: 'boss_hit', 狮子奖励: 'boss_reward',
     钥匙奖励: 'bonus' },
   class_life_ms: { 老鼠: 10600, 狮子: 51400, 狼人: 0 },
+  class_wait_ms: { 狮子: 1500, 白熊: 0 },
 }
 
 describe('whack status', () => {
@@ -297,6 +298,7 @@ describe('whack config', () => {
     expect(state.config.dragonStayMs).toBe(5000)
     expect(state.config.classRoles['钥匙奖励']).toBe('bonus')
     expect(state.config.classLifeMs).toEqual({ 老鼠: 10600, 狮子: 51400, 狼人: 0 })
+    expect(state.config.classWaitMs).toEqual({ 狮子: 1500, 白熊: 0 })
     expect(state.classes[1].role).toBe('kill_self')
     expect(state.classes[2].role).toBe('boss_stolen')
     expect(state.classes.map(entry => entry.lifeMs)).toEqual([10600, 0, 0])
@@ -336,6 +338,7 @@ describe('whack config', () => {
       stake_auto: true, stake_boss: 10000, stake_bankroll: 300, stake_method: 'panel',
     })
     expect(toConfigPatch({ stakeLow: 1000 })).toEqual({ stake_low: 1000 })
+    expect(toConfigPatch({ classWaitMs: { 狮子: 1750, 腾蛇: 2000 } })).toEqual({ class_wait_ms: { 狮子: 1750, 腾蛇: 2000 } })
     expect(state.config.clipSeconds).toBe(10)
   })
 
@@ -353,6 +356,26 @@ describe('whack config', () => {
     expect(parseLifetime('-1')).toBeNull()
     expect(parseLifetime('abc')).toBeNull()
     expect(parseLifetime('601')).toBeNull()
+  })
+
+  it('reads and writes the waits of the bosses in seconds', () => {
+    expect(waitText(1500)).toBe('1.5')
+    expect(waitText(0)).toBe('')
+    expect(parseWait(' 1.75 ')).toBe(1750)
+    expect(parseWait('')).toBe(0)
+    expect(parseWait('30')).toBe(30000)
+    expect(parseWait('30.001')).toBeNull()
+    expect(parseWait('-1')).toBeNull()
+    expect(parseWait('abc')).toBeNull()
+  })
+
+  it('rejects waits that are not a table of whole milliseconds by class', () => {
+    const body = (waits: unknown) => ({ ok: true, config: { ...CONFIG, class_wait_ms: waits }, defaults: CONFIG, limits: {}, classes: [] })
+    expect(toWhackConfigState(body({}))).not.toBeNull()
+    expect(toWhackConfigState(body({ 狮子: -5 }))).toBeNull()
+    expect(toWhackConfigState(body({ 狮子: 1.5 }))).toBeNull()
+    expect(toWhackConfigState(body([1500]))).toBeNull()
+    expect(toWhackConfigState(body(undefined))).toBeNull()
   })
 
   it('rejects a lifetime that is not a whole number of milliseconds', () => {
