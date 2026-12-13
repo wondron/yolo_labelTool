@@ -440,6 +440,23 @@ class TrackerCase(unittest.TestCase):
         [mole] = feed.settled
         self.assertEqual((mole.outcome, mole.reason), (MoleOutcome.UNCERTAIN, STARTED_MIDWAY))
 
+    def test_back_after_a_scene_change_before_the_start_is_not_counted(self) -> None:
+        """开始前 4 个洞同时变空（场景切换），开始以后它们回来：和开始时就在场的一样，打掉了也不计入。"""
+        feed = self.feed
+        four = [mouse(hole) for hole in range(4)]
+        feed.seconds(1.0, *four)
+        feed.seconds(0.3)
+        self.tracker.begin_session(1)
+        feed.frames(3, *four)
+        feed.tap(0)
+        feed.frames(3, *four)
+        feed.seconds(0.4, *four[1:])
+        feed.seconds(0.3, money(0), *four[1:])
+        feed.seconds(2.0, *four[1:])
+        [mole] = [settled for settled in feed.settled if settled.slot == 0]
+        self.assertEqual((mole.session_id, mole.outcome, mole.reason, len(mole.clicks)),
+                         (1, MoleOutcome.UNCERTAIN, STARTED_MIDWAY, 1))
+
     def test_still_there_when_the_session_ends(self) -> None:
         feed = self.feed
         self.tracker.begin_session(1)
@@ -586,6 +603,24 @@ class TrackerCase(unittest.TestCase):
         feed.seconds(1.0, boss(LEFT))
         feed.seconds(4.0)
         self.assertEqual(feed.settled, [settled])  # 从不记录两次
+
+    def test_missed_as_one_session_ends_and_back_in_the_next(self) -> None:
+        """场次结束时有一会儿没被看到（在等结果），下一场开始以后才回来：先记到上一场（不确定），这一场重新算，
+        上一场的点击不算到这一场。"""
+        feed = self.feed
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(LEFT))
+        feed.tap(LEFT)
+        feed.frames(3, boss(LEFT))
+        feed.seconds(0.4)
+        self.assertEqual(self.tracker.end_session(feed.t), [])
+        self.tracker.begin_session(2)
+        feed.frames(5, boss(LEFT))
+        [first] = feed.settled
+        self.assertEqual((first.session_id, first.reason, len(first.clicks)), (1, STOPPED, 1))
+        feed.tap(LEFT)
+        [second] = self.tracker.end_session(feed.t)
+        self.assertEqual((second.session_id, second.reason, len(second.clicks)), (2, STARTED_MIDWAY, 1))
 
 
 class BossCase(TrackerCase):
@@ -1058,6 +1093,68 @@ class BossCase(TrackerCase):
         feed.seconds(1.0, reward())
         [settled] = feed.settled
         self.assertEqual((settled.outcome, settled.session_id), (MoleOutcome.KILLED, 1))
+
+    def test_knocked_down_in_one_session_and_seen_again_as_the_next_starts_is_still_its_own(self) -> None:
+        """第 1 场打倒了狮子，停下来；倒下的余影又被看到，这时开始了第 2 场：奖励还是第 1 场的。"""
+        feed = self.feed
+        self.knock_down(LEFT)
+        self.assertEqual(self.tracker.end_session(feed.t), [])
+        for step in range(36):  # 飘走的小的那个
+            feed.frame(soul(0.30 + 0.01 * step))
+        feed.frames(3, boss(LEFT))  # 倒下的余影
+        self.tracker.begin_session(2)
+        feed.seconds(0.9)
+        feed.seconds(1.0, reward())
+        [settled] = feed.settled
+        self.assertEqual((settled.session_id, settled.outcome, settled.reason, len(settled.clicks)),
+                         (1, MoleOutcome.KILLED, None, 3))
+
+    def test_thought_knocked_down_in_one_session_and_standing_as_the_next_starts(self) -> None:
+        """第 1 场以为打倒了狮子（误读），停下来；它一直站着，还没站满就开始了第 2 场：第 1 场照常记下它（不确定），
+        第 2 场重新算，第 1 场的点击不算到第 2 场。"""
+        feed = self.feed
+        self.knock_down(LEFT)
+        self.assertEqual(self.tracker.end_session(feed.t), [])
+        feed.seconds(0.5, boss(LEFT))
+        self.tracker.begin_session(2)
+        feed.seconds(3.0, boss(LEFT))
+        [first] = feed.settled
+        self.assertEqual((first.session_id, first.reason, len(first.clicks)), (1, STOPPED, 3))
+        [target] = self.tracker.targets()
+        self.assertEqual(target.clicks, 0)
+        [second] = self.tracker.end_session(feed.t)
+        self.assertEqual((second.session_id, second.reason, len(second.clicks)), (2, STARTED_MIDWAY, 0))
+
+    def test_a_boss_missed_as_tapping_starts_is_tapped_when_back(self) -> None:
+        """开始点击时大怪正好漏检了一阵（已判为不见、在等结果），开始以后又看到它：和开始时就在场的一样，接着点、
+        切倍率，记下来但不计入（started_midway）。"""
+        feed = self.feed
+        feed.seconds(2.0, boss(LEFT))
+        feed.seconds(0.4)  # 漏检：判为不见，在等结果
+        self.tracker.begin_session(1)
+        feed.seconds(0.5, boss(LEFT))
+        [target] = self.tracker.targets()
+        self.assertEqual(target.slot, LEFT)
+        self.assertLessEqual(target.t_ready, feed.t)
+        self.assertTrue(self.tracker.boss_up())
+        feed.tap(LEFT)
+        [settled] = self.tracker.end_session(feed.t)
+        self.assertEqual((settled.session_id, settled.reason, len(settled.clicks)), (1, STARTED_MIDWAY, 1))
+
+    def test_hidden_by_a_dimming_reward_page_as_tapping_starts_is_tapped_after_it(self) -> None:
+        """开始前大怪和整个棋盘一起不见（奖励页出来之前屏幕先暗一下），开始以后奖励页出来、过去，它还在：
+        和开始时就在场的一样，接着点。"""
+        feed = self.feed
+        feed.seconds(2.0, boss(LEFT))
+        feed.seconds(0.3)  # 暗了一下
+        self.tracker.begin_session(1)
+        feed.seconds(0.6, key())
+        feed.seconds(1.0, boss(LEFT))
+        [target] = self.tracker.targets()
+        self.assertLessEqual(target.t_ready, feed.t)
+        self.assertTrue(self.tracker.boss_up())
+        [settled] = self.tracker.end_session(feed.t)
+        self.assertEqual((settled.session_id, settled.reason), (1, STARTED_MIDWAY))
 
     def test_a_boss_read_twice_is_not_knocked_down(self) -> None:
         """模型把站着的狮子读成 狮子，并且在同一个框上更确定地读成 狮子打掉：它是站着的

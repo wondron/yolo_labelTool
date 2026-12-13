@@ -640,10 +640,11 @@ class Tracker:
     # -- 场次 -----------------------------------------------------------------------------
 
     def begin_session(self, session_id: int) -> None:
-        """从此刻起记录动物；已经在场的也记录，但不计入（started_midway）。"""
+        """从此刻起记录动物；已经在场的也记录，但不计入（started_midway）。上一场打倒、还在等奖励的大怪不接管：
+        奖励来了记回上一场；其实没倒、站起来了，_release 先把它记回上一场，再交给这一场。"""
         self.session_id = session_id
         for slot in self._slots.values():
-            if slot.mole is not None:
+            if slot.mole is not None and slot.mole.session_id is None:
                 slot.mole.session_id = session_id
                 slot.mole.mark(STARTED_MIDWAY)
 
@@ -1185,6 +1186,10 @@ class Tracker:
         mole.t_vanish = mole.t_ended = None
         mole.settle_at = mole.deadline = math.inf
         slot.mole, slot.candidate, slot.quiet_until = mole, None, -math.inf
+        if mole.session_id is None and self.session_id is not None:
+            # 开始点击之前就不见了、在等结果，开始以后回来：和开始时就在场的一样，记下来但不计入
+            mole.session_id = self.session_id
+            mole.mark(STARTED_MIDWAY)
 
     def _bring_back(self) -> None:
         """奖励页刚出来（self._cover）。有的奖励页出来之前屏幕先暗一下，那一小段什么都认不出，上面的
