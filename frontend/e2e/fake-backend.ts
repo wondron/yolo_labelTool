@@ -4,8 +4,9 @@ import type {
   ChangeLabelCheckFrameRequestWire, DeleteFramesRequestWire, DetectFrameRequestWire, FrameStatusWire, LabelCheckClassWire,
   LabelCheckDifferenceWire, LabelCheckFrameWire, LabelCheckJobWire,
   SaveAnnotationRequestWire, StartAutoLabelRequestWire, StartExportRequestWire, StartLabelCheckRequestWire,
-  StartTrainRequestWire, TrainExportJobWire, VideoItemWire,
+  StartTrainRequestWire, TrainExportJobWire, VideoItemWire, WhackConfigPatchWire,
 } from '../src/shared/api'
+import { WHACK_CONFIG } from './whack-config'
 
 /** An 800×400 grey picture; size matters because boxes are fractions of it. */
 const PICTURE = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="#888"/></svg>`
@@ -121,6 +122,14 @@ export class FakeBackend {
   /** 这一次检查要比的帧，按比的先后。 */
   private checkFrames: [string, number][] = []
   private checkCount = 0
+  /** 打地鼠的参数：现在保存的。保存的和默认的分开复制：样本里它们是同一个对象，存参数时不能把默认的也改了。 */
+  whackConfig = {
+    ...WHACK_CONFIG, config: structuredClone(WHACK_CONFIG.config), defaults: structuredClone(WHACK_CONFIG.defaults),
+  }
+  /** 保存参数时发来的，按先后。 */
+  readonly whackConfigPuts: WhackConfigPatchWire[] = []
+  /** 给了时，保存参数的请求等它放行才回（看请求还在路上时页面怎么样）。 */
+  whackConfigHold: Promise<void> | null = null
 
   addVideo(key: string, frameCount: number): void {
     this.videos.unshift({
@@ -494,6 +503,16 @@ export class FakeBackend {
         defaults: { model_source: 'default', model_name: 'yolo26.onnx', confidence: 0.25, max_video_bytes: 2 ** 30, extensions: ['mp4', 'mov'] },
         source: null, job: null,
       })
+    } else if (path === '/whack/config') {
+      if (method === 'PUT') {
+        const body = request.postDataJSON() as WhackConfigPatchWire
+        this.whackConfigPuts.push(body)
+        await this.whackConfigHold
+        Object.assign(this.whackConfig.config, body)
+      } else if (method === 'DELETE') {
+        this.whackConfig.config = structuredClone(this.whackConfig.defaults)
+      }
+      await ok(this.whackConfig)
     } else if (path === '/whack/status') {
       // Read on every page: the whack-a-mole loop as the backend answers it with no device connected
       await ok({

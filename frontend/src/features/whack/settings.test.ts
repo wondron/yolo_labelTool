@@ -3,7 +3,8 @@ import {
   NUMBER_KEYS, type WhackClass, type WhackConfig, type WhackConfigState, type WhackNumberKey,
 } from '../../entities/whack'
 import {
-  NOT_A_NUMBER, NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, STAKE_FIELD_IDS, buildPatch, fieldText, firstInvalid,
+  NOT_A_NUMBER, NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, STAKE_FIELD_IDS, buildPatch, editsAfterSave, fieldText,
+  firstInvalid,
   groupClasses, lifeFieldId, markClasses, markTabs, paramFieldId, paramStep, settleLife, settleText, settleWait,
   shownNumber, shownText, stakeProblem, totalMark, typedLife, typedNumber, typedWait, waitFieldId, withDefault,
   withKeyframes, lowconfBandProblem, withLife,
@@ -455,5 +456,65 @@ describe('the classes', () => {
     const both = edits({ lives: { 狮子: 'x' }, waits: { 狮子: NOT_A_NUMBER } })
     expect(markClasses(bosses, both, STATE)).toEqual({ changed: 0, invalid: 2 })
     expect(markTabs(both, STATE).classes).toEqual({ changed: 0, invalid: 2 })
+  })
+})
+
+describe('保存的请求回来以后', () => {
+  // 原来保存的：两次点击的间隔 100、平时的倍率 100；这次存下了 200、1000
+  const SAVED: WhackConfigState = { ...STATE, config: { ...STATE.config, tapIntervalMs: 200, stakeLow: 1000 } }
+  const SENT = edits({ texts: { tapIntervalMs: '200' }, stakeLow: 1000 })
+
+  it('发出去时就有、之后没再动的已经存下了，都去掉', () => {
+    expect(editsAfterSave(SENT, SENT, STATE, SAVED)).toEqual(NO_EDITS)
+    // 不是同一份、但每一项都和发出去的一样（比如改了又改回来）也一样
+    expect(editsAfterSave({ ...SENT, texts: { ...SENT.texts } }, SENT, STATE, SAVED)).toEqual(NO_EDITS)
+  })
+
+  it('请求在路上时又改的留着', () => {
+    const now = edits({ texts: { tapIntervalMs: '200', pressMs: '60' }, stakeLow: 1000, stakeBoss: 5000, lowconf: false })
+    expect(editsAfterSave(now, SENT, STATE, SAVED)).toEqual(edits({ texts: { pressMs: '60' }, stakeBoss: 5000, lowconf: false }))
+  })
+
+  it('发出去的那一项在路上时又改了：按现在填的、选的留着', () => {
+    const now = edits({ texts: { tapIntervalMs: '250' }, stakeLow: 5000 })
+    expect(editsAfterSave(now, SENT, STATE, SAVED)).toEqual(now)
+  })
+
+  it('在路上时改回了原来保存的：原来的值留着，对新保存的来说是一项改动', () => {
+    // 填回 100、离开输入框，选回 100：和那时保存的一样，就都不算改动了
+    const now = edits({})
+    expect(editsAfterSave(now, SENT, STATE, SAVED)).toEqual(edits({ texts: { tapIntervalMs: '100' }, stakeLow: 100 }))
+  })
+
+  it('在路上时选的和新保存的一样：不算改动', () => {
+    const adjusted = { ...SAVED, config: { ...SAVED.config, stakeLow: 5000 } }
+    expect(editsAfterSave(edits({ stakeLow: 5000 }), edits({ stakeLow: 1000 }), STATE, adjusted)).toEqual(NO_EDITS)
+  })
+
+  it('作用和出场时长：在路上时改的留着；作用换成不是动物的，跟着去掉的出场时长不填回去', () => {
+    const sent = edits({ lives: { 老鼠: '12' } })
+    const after = { ...STATE, config: { ...STATE.config, classLifeMs: { ...STATE.config.classLifeMs, 老鼠: 12_000 } } }
+    // 在路上时把老鼠改成「不点」，小狗的出场时长填 8 秒
+    const now = withLife(withRole(sent, CLASSES[0], 'skip'), '小狗', '8')
+    expect(editsAfterSave(now, sent, STATE, after)).toEqual(edits({ roles: { 老鼠: 'skip' }, lives: { 小狗: '8' } }))
+    // 老鼠的出场时长在路上时改回了原来的 10.6 秒（离开输入框时就去掉了）：留着
+    expect(editsAfterSave(edits({}), sent, STATE, after)).toEqual(edits({ lives: { 老鼠: '10.6' } }))
+  })
+
+  it('恢复默认：确认时没保存的按说好的丢掉，请求在路上时改的留着', () => {
+    const defaults = { ...STATE, config: STATE.defaults }
+    const sent = edits({ texts: { pressMs: '60' } })
+    const now = edits({ texts: { pressMs: '60' }, keyframes: 'none' })
+    expect(editsAfterSave(now, sent, STATE, defaults)).toEqual(edits({ keyframes: 'none' }))
+  })
+
+  it('原因那一组：在路上时又勾的留着，整张列表按固定的顺序', () => {
+    const sent = withUncertainReason(NO_EDITS, 'frame_gap', true, STATE)
+    const after = { ...STATE, config: { ...STATE.config, uncertainReasons: pickedUncertainReasons(sent, STATE) } }
+    expect(editsAfterSave(withUncertainReason(withUncertainReason(sent, 'hidden', true, STATE), 'hidden', false, STATE),
+      sent, STATE, after)).toEqual(NO_EDITS)
+    const now = withUncertainReason(sent, 'hidden', true, STATE)
+    expect(editsAfterSave(now, sent, STATE, after).uncertainReasons)
+      .toEqual(['vanished_early', 'type_unclear', 'stood_up', 'boss_unresolved', 'hidden', 'frame_gap'])
   })
 })

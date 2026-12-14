@@ -1,7 +1,8 @@
 import {
-  useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode,
+  useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react'
-import { CircleCheck, CircleHelp, LoaderCircle, RotateCcw, Save, TriangleAlert, Undo2 } from 'lucide-react'
+import { ChevronRight, CircleCheck, CircleHelp, LoaderCircle, RotateCcw, Save, TriangleAlert, Undo2 } from 'lucide-react'
 import {
   FRACTION_KEYS, KEYFRAME_MODE_LABELS, KEYFRAME_MODES, REASON_LABELS, STAKE_METHOD_LABELS, STAKE_METHODS,
   UNCERTAIN_REASONS, WHACK_STAKES, getWhackConfig, putWhackConfig, resetWhackConfig, stakeText,
@@ -11,7 +12,7 @@ import {
 import { errorMessage, isAbort } from '../../shared/api'
 import { SettingsClasses } from './SettingsClasses'
 import {
-  NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, STAKE_FIELD_IDS, UNCERTAIN_FIELD_IDS, buildPatch, firstInvalid,
+  NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, STAKE_FIELD_IDS, UNCERTAIN_FIELD_IDS, buildPatch, editsAfterSave, firstInvalid,
   lowconfBandProblem, markTabs, paramFieldId, paramStep, pickedUncertainReasons, settleLife, settleText, settleWait,
   shownNumber, stakeProblem, totalMark, typedNumber,
   withDefault, withKeyframes, withLife, withLowconf, withRole, withStakeAuto, withStakeBoss, withStakeDragon,
@@ -51,6 +52,26 @@ function focusField(id: string): void {
   const element = document.getElementById(id)
   element?.closest('details')?.setAttribute('open', '')
   element?.focus()
+}
+
+/**
+ * 一行参数的说明只在键盘停在这一行时展开（:focus-within）。鼠标按下这一行以外的地方，键盘一离开，说明马上收起，下面的
+ * 东西整体上移：抬起时要点的已经不在鼠标底下，这一下就点空了（比如下一行的名字、下一节的「规则」）。按下时把这一行的
+ * 高度定住，这一下点完再放开：说明照样收起，只是空出的地方晚一点才合上。
+ */
+function holdFocusedRow(event: ReactPointerEvent<HTMLElement>): void {
+  const focused = document.activeElement
+  const row = focused instanceof HTMLElement ? focused.closest<HTMLElement>('.wk-param') : null
+  if (row === null || !event.currentTarget.contains(row) || row.contains(event.target as Node)) return
+  row.style.minHeight = `${row.getBoundingClientRect().height}px`
+  const release = () => {
+    window.removeEventListener('pointerup', release, true)
+    window.removeEventListener('pointercancel', release, true)
+    // 点击在抬起之后才派发：等它派发完再放开
+    window.setTimeout(() => { row.style.minHeight = '' }, 0)
+  }
+  window.addEventListener('pointerup', release, true)
+  window.addEventListener('pointercancel', release, true)
 }
 
 /**
@@ -153,7 +174,7 @@ function LowconfRow({ state, picked, onPick }: {
   return (
     <div className={`wk-param${picked === null ? '' : ' wk-param-edited'}`}>
       <div className="wk-param-row">
-        <span className="wk-param-name"><label htmlFor={id}>点击时</label></span>
+        <span className="wk-param-name"><label htmlFor={id}>点击时存截图</label></span>
         <select id={id} className="wk-param-select" value={(picked ?? state.config.lowconf) ? 'on' : 'off'}
           aria-describedby={`${id}-help`} onChange={event => onPick(event.target.value === 'on')}>
           <option value="on">{label(true)}</option>
@@ -259,8 +280,9 @@ function StakeMethodRow({ state, picked, onPick }: {
 
 /**
  * 不确定的画面：只放哪些原因的。一行一种，勾了的才放；默认勾的那几种（可能是模型漏认、认错造成的）单独一组，排在
- * 前面。整组算一项改动：发出去的是整张列表。说明一直显示（别的参数是键盘在上面时才显示）：它排在勾选框上面，
- * 点一下才冒出来的话，会把勾选框从鼠标底下推开，这一下就点空了。
+ * 前面，其余的折叠着（一共十几种，全展开要占一屏多），标题上写着勾了几种；有勾上的就先展开。整组算一项改动：发出去的
+ * 是整张列表。说明一直显示（别的参数是键盘在上面时才显示）：它排在勾选框上面，点一下才冒出来的话，会把勾选框从鼠标
+ * 底下推开，这一下就点空了。
  */
 function UncertainReasons({ state, edits, onToggle, onAll }: {
   state: WhackConfigState
@@ -274,12 +296,21 @@ function UncertainReasons({ state, edits, onToggle, onAll }: {
   const fallback = state.defaults.uncertainReasons
   const asDefault = picked.length === fallback.length && fallback.every(reason => picked.includes(reason))
   const none = picked.length === 0
-  // 鼠标按下时不把键盘从别的参数上拿走：那个参数的说明一收起，这一组就往上挪，这一下会点空（照样勾得上、点得着）
+  // 鼠标按下时不把键盘从别的参数上拿走：那个参数的说明就不会在这一下之后收起，这一组也不会跟着往上一跳（照样勾得上、点得着）
   const keepFocus = (event: MouseEvent) => event.preventDefault()
-  const groups = [
-    { title: '可能是模型漏认、认错造成的', reasons: UNCERTAIN_REASONS.filter(reason => fallback.includes(reason)) },
-    { title: '多半和模型认得准不准无关', reasons: UNCERTAIN_REASONS.filter(reason => !fallback.includes(reason)) },
-  ].filter(group => group.reasons.length > 0)
+  const common = UNCERTAIN_REASONS.filter(reason => fallback.includes(reason))
+  const others = UNCERTAIN_REASONS.filter(reason => !fallback.includes(reason))
+  const othersPicked = others.filter(reason => picked.includes(reason)).length
+  const [othersOpen, setOthersOpen] = useState(othersPicked > 0)
+  const box = (reason: WhackUncertainReason) => (
+    <li key={reason}>
+      <label onMouseDown={keepFocus}>
+        <input type="checkbox" checked={picked.includes(reason)}
+          onChange={event => onToggle(reason, event.target.checked)} />
+        <span>{REASON_LABELS[reason]}</span>
+      </label>
+    </li>
+  )
   return (
     <div id={id} role="group" aria-labelledby={`${id}-name`} aria-describedby={`${id}-help`}
       className={`wk-reasons${edits.uncertainReasons === null ? '' : ' wk-reasons-edited'}`}>
@@ -300,22 +331,24 @@ function UncertainReasons({ state, edits, onToggle, onAll }: {
           ? '一种都没勾：点击时不会放，「把记录里的放进来」也放不进来。'
           : '点击时自动放、数据页的「把记录里的放进来」都只放勾了的原因。默认只勾第一组'}
       </p>
-      {groups.map(group => (
-        <div key={group.title} role="group" aria-label={group.title}>
-          <span className="wk-reasons-title">{group.title}</span>
-          <ul>
-            {group.reasons.map(reason => (
-              <li key={reason}>
-                <label onMouseDown={keepFocus}>
-                  <input type="checkbox" checked={picked.includes(reason)}
-                    onChange={event => onToggle(reason, event.target.checked)} />
-                  <span>{REASON_LABELS[reason]}</span>
-                </label>
-              </li>
-            ))}
-          </ul>
+      {common.length > 0 && (
+        <div role="group" aria-label="可能是模型漏认、认错造成的">
+          <span className="wk-reasons-title">可能是模型漏认、认错造成的</span>
+          <ul>{common.map(box)}</ul>
         </div>
-      ))}
+      )}
+      {others.length > 0 && (
+        <details className="wk-reasons-more" open={othersOpen} onToggle={event => setOthersOpen(event.currentTarget.open)}>
+          <summary>
+            <ChevronRight size={14} className="wk-reasons-caret" aria-hidden="true" />
+            <span>其余 {others.length} 种：多半和模型认得准不准无关</span>
+            <small className={othersPicked > 0 ? 'wk-reasons-some' : undefined}>
+              {othersPicked > 0 ? `勾了 ${othersPicked} 种` : '都没勾'}
+            </small>
+          </summary>
+          <ul>{others.map(box)}</ul>
+        </details>
+      )}
     </div>
   )
 }
@@ -436,10 +469,13 @@ export function SettingsSection({ model }: {
     const patch = buildPatch(edits, current)
     setFailure(null)
     if (Object.keys(patch).length === 0) { setEdits(NO_EDITS); return }
+    const sent = edits
     setBusy('save')
     try {
-      setState(await putWhackConfig(patch))
-      setEdits(NO_EDITS)
+      const next = await putWhackConfig(patch)
+      setState(next)
+      // 只去掉发出去、存下了的：请求在路上时又改的留着
+      setEdits(now => editsAfterSave(now, sent, current, next))
       setDone('已保存，立即生效')
     } catch (error) {
       setFailure(errorMessage(error))
@@ -449,12 +485,15 @@ export function SettingsSection({ model }: {
   }
 
   async function reset() {
+    const sent = edits
     setBusy('reset')
     setAsking(false)
     setFailure(null)
     try {
-      setState(await resetWhackConfig())
-      setEdits(NO_EDITS)
+      const next = await resetWhackConfig()
+      setState(next)
+      // 确认时没保存的改动按说好的丢掉；请求在路上时又改的留着
+      setEdits(now => editsAfterSave(now, sent, current, next))
       setDone('已恢复默认')
     } catch (error) {
       setFailure(errorMessage(error))
@@ -467,7 +506,7 @@ export function SettingsSection({ model }: {
 
   return (
     <section className="mg-panel wk-params">
-      <form noValidate onSubmit={event => void save(event)}>
+      <form noValidate onSubmit={event => void save(event)} onPointerDownCapture={holdFocusedRow}>
         <div className="mg-panel-heading">
           <div><h2>参数</h2></div>
           <button type="button" className="mg-text-button" disabled={busy !== null || asking} onClick={() => setAsking(true)}>
@@ -513,7 +552,7 @@ export function SettingsSection({ model }: {
                   onPick={on => setEdits(now => withLowconf(now, on, current))} />
               )}
               {section.uncertain && (
-                <ChoiceRow id={UNCERTAIN_FIELD_IDS.on} label="点击时" options={PUT_OPTIONS}
+                <ChoiceRow id={UNCERTAIN_FIELD_IDS.on} label="点击时放画面" options={PUT_OPTIONS}
                   edited={edits.uncertainFrames !== null}
                   value={(edits.uncertainFrames ?? current.config.uncertainFrames) ? 'on' : 'off'}
                   onPick={value => setEdits(now => withUncertainFrames(now, value === 'on', current))}
@@ -570,6 +609,8 @@ export function SettingsSection({ model }: {
         ) : pending > 0 ? (
           <div className="wk-params-foot">
             {failure && <p className="mg-field-error wk-params-failure" role="alert">{failure}</p>}
+            {/* 保存的请求在路上时又改了几项：存下的照样说一声，下面写着还有几项没保存 */}
+            {done && <p className="wk-params-saved" role="status"><CircleCheck size={14} />{done}</p>}
             {total.invalid > 0 ? (
               <button type="button" className="wk-params-count wk-params-count-bad" title="去看第一处" onClick={locate}>
                 <TriangleAlert size={14} />{total.invalid} 项填得不对

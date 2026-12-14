@@ -1,7 +1,7 @@
 import {
-  FRACTION_KEYS, clampTunable, parseLifetime, parseWait, uncertainReasonsOf, type WhackClass, type WhackClassRole,
-  type WhackConfig, type WhackConfigState, type WhackKeyframeMode, type WhackNumberKey, type WhackStakeMethod,
-  type WhackUncertainReason,
+  FRACTION_KEYS, clampTunable, lifetimeText, parseLifetime, parseWait, uncertainReasonsOf, waitText, type WhackClass,
+  type WhackClassRole, type WhackConfig, type WhackConfigState, type WhackKeyframeMode, type WhackNumberKey,
+  type WhackStakeMethod, type WhackUncertainReason,
 } from '../../entities/whack'
 
 /** The pages of the parameters panel: four of numbers and choices, one of the model's classes. */
@@ -643,6 +643,91 @@ export function buildPatch(edits: SettingsEdits, state: WhackConfigState): Parti
   }
   if (Object.keys(waits).length > 0) patch.classWaitMs = { ...state.config.classWaitMs, ...waits }
   return patch
+}
+
+// --- 保存的请求回来以后 ---
+
+/** 这一类现在保存的作用；没有这一类时为 undefined。 */
+function savedRole(state: WhackConfigState, name: string): WhackClassRole | undefined {
+  return state.classes.find(entry => entry.name === name)?.role
+}
+
+/**
+ * 选的一项：请求在路上时没再动过，就是发出去了，去掉；动过的按现在选的（null 是选回了原来保存的）对着新保存的算，
+ * 和它一样就不算改动。
+ */
+function keptChoice<T>(
+  now: T | null, sent: T | null, before: T, after: T, same: (a: T, b: T) => boolean = Object.is,
+): T | null {
+  if (now === sent) return null
+  const wanted = now ?? before
+  return same(wanted, after) ? null : wanted
+}
+
+/**
+ * 填的（按 key）：请求在路上时没再动过的去掉；动过的照填的留着（人可能还在打字，不去改它）。动过、又不在了的，是离开
+ * 输入框时和原来保存的一样、被去掉了：按原来保存的填回去（was 给 null 时不填回），和新保存的一样就不算改动。
+ */
+function keptTyped(
+  now: Readonly<Record<string, string | undefined>>, sent: Readonly<Record<string, string | undefined>>,
+  was: (key: string) => string | null, same: (key: string, text: string) => boolean,
+): Record<string, string> {
+  const kept: Record<string, string> = {}
+  for (const key of new Set([...Object.keys(now), ...Object.keys(sent)])) {
+    const text = now[key]
+    if (text === sent[key]) continue
+    if (text !== undefined) {
+      kept[key] = text
+      continue
+    }
+    const before = was(key)
+    if (before !== null && !same(key, before)) kept[key] = before
+  }
+  return kept
+}
+
+/**
+ * 保存（或恢复默认）的请求回来以后，页面上还留着的改动。发出请求时就有、之后没再动的，已经存下了（恢复默认时是按说好的
+ * 丢掉了），去掉；请求在路上时又改的留着，对着新保存的值重新算。sent：发出请求时的改动；before、after：请求前、后保存的。
+ */
+export function editsAfterSave(
+  now: SettingsEdits, sent: SettingsEdits, before: WhackConfigState, after: WhackConfigState,
+): SettingsEdits {
+  if (now === sent) return NO_EDITS
+  const was = before.config
+  const is = after.config
+  const roles: Record<string, WhackClassRole> = {}
+  for (const name of new Set([...Object.keys(now.roles), ...Object.keys(sent.roles)])) {
+    const role = now.roles[name]
+    if (role === sent.roles[name]) continue
+    const wanted = role ?? savedRole(before, name)
+    if (wanted !== undefined && wanted !== savedRole(after, name)) roles[name] = wanted
+  }
+  // 出场时长只有动物那一行有、出来后先等只有大怪有：作用换成别的时，填的跟着去掉了，那不是改回了原来保存的
+  const roleNow = (name: string) => now.roles[name] ?? savedRole(before, name)
+  const animal = (name: string) => {
+    const role = roleNow(name)
+    return role !== undefined && isAnimal(role)
+  }
+  return {
+    texts: keptTyped(now.texts, sent.texts, key => shownNumber(was[key as WhackNumberKey], key as WhackNumberKey),
+      (key, text) => typedNumber(key as WhackNumberKey, text, after).kind === 'same') as SettingsEdits['texts'],
+    keyframes: keptChoice(now.keyframes, sent.keyframes, was.keyframes, is.keyframes),
+    lowconf: keptChoice(now.lowconf, sent.lowconf, was.lowconf, is.lowconf),
+    uncertainFrames: keptChoice(now.uncertainFrames, sent.uncertainFrames, was.uncertainFrames, is.uncertainFrames),
+    uncertainReasons: keptChoice<readonly WhackUncertainReason[]>(now.uncertainReasons, sent.uncertainReasons,
+      was.uncertainReasons, is.uncertainReasons, sameReasons),
+    stakeAuto: keptChoice(now.stakeAuto, sent.stakeAuto, was.stakeAuto, is.stakeAuto),
+    stakeLow: keptChoice(now.stakeLow, sent.stakeLow, was.stakeLow, is.stakeLow),
+    stakeBoss: keptChoice(now.stakeBoss, sent.stakeBoss, was.stakeBoss, is.stakeBoss),
+    stakeDragon: keptChoice(now.stakeDragon, sent.stakeDragon, was.stakeDragon, is.stakeDragon),
+    stakeMethod: keptChoice(now.stakeMethod, sent.stakeMethod, was.stakeMethod, is.stakeMethod),
+    roles,
+    lives: keptTyped(now.lives, sent.lives, name => animal(name) ? lifetimeText(was.classLifeMs[name] ?? 0) : null,
+      (name, text) => typedLife(name, text, after).kind === 'same'),
+    waits: keptTyped(now.waits, sent.waits, name => roleNow(name) === 'boss' ? waitText(was.classWaitMs[name] ?? 0) : null,
+      (name, text) => typedWait(name, text, after).kind === 'same'),
+  }
 }
 
 // --- the classes ---

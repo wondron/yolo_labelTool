@@ -291,6 +291,19 @@
   cursor: pointer;
 }
 .wk-reasons li input { flex-shrink: 0; width: 14px; height: 14px; margin: 2px 0 0; accent-color: var(--primary); }
+/* 不确定的画面：默认不勾的那十来种原因折叠着，标题上写着勾了几种 */
+.wk-reasons-more { margin-top: 8px; }
+.wk-reasons-more > summary {
+  display: flex; align-items: center; gap: 4px; padding: 2px 0; border-radius: 6px; color: #56657a; font-size: 12px;
+  font-weight: 600; cursor: pointer; list-style: none; user-select: none;
+}
+.wk-reasons-more > summary::-webkit-details-marker { display: none; }
+.wk-reasons-more > summary:focus-visible { outline: 2px solid #85a8e2; outline-offset: 2px; }
+.wk-reasons-more > summary:hover { color: #334155; }
+.wk-reasons-more > summary small { margin-left: auto; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.wk-reasons-more > summary small.wk-reasons-some { color: var(--primary); font-weight: 600; }
+.wk-reasons-caret { flex-shrink: 0; margin-left: -3px; color: #9aa3af; transition: transform .15s; }
+.wk-reasons-more[open] > summary .wk-reasons-caret { transform: rotate(90deg); }
 
 /* The classes, by what they do: one line each, the role and (of an animal) how long it stays up */
 .wk-classes-none { padding-top: 12px; }
@@ -336,6 +349,8 @@
 .wk-params-failure { flex-basis: 100%; margin: 0; }
 .wk-params-ask p { flex-basis: 100%; color: #8a5f2c; line-height: 1.6; }
 .wk-params-done { justify-content: flex-start; gap: 6px; color: #2f7d4a; font-weight: 600; }
+/* 保存完还留着在请求路上时又改的：存下的照样说一声 */
+.wk-params-saved { display: inline-flex; flex-basis: 100%; align-items: center; gap: 5px; margin: 0; color: #2f7d4a; font-weight: 600; }
 .wk-confirm { display: inline-flex; align-items: center; gap: 10px; color: #8a5f2c; font-size: 13px; }
 
 /* Flows */
