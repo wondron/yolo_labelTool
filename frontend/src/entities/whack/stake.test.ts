@@ -115,17 +115,38 @@ describe('what the page says about the stake', () => {
   it('says what a tap costs while 自动倍率 is off, loudly at more than the lowest stake', () => {
     const off = { auto: false, wanted: null, why: 'off', taps: null } as const
     expect(summary({ ...off, current: 100 })).toEqual({
-      tone: 'idle', text: '自动倍率没开，倍率不会被改动：每一下都按游戏里现在的倍率 100 算。',
+      tone: 'idle', text: '自动倍率没开，倍率不会被改动（龙头在场时除外）：每一下都按游戏里现在的倍率 100 算。',
     })
     expect(summary({ ...off, current: 200000 })).toEqual({
-      tone: 'warn', text: '自动倍率没开，倍率不会被改动：每一下都按游戏里现在的倍率 200,000 算。',
+      tone: 'warn', text: '自动倍率没开，倍率不会被改动（龙头在场时除外）：每一下都按游戏里现在的倍率 200,000 算。',
     })
     expect(summary({ ...off, current: 1000 }, { tapping: false })).toEqual({
-      tone: 'warn', text: '自动倍率没开，倍率不会被改动：开始点击后每一下都按游戏里现在的倍率 1,000 算。',
+      tone: 'warn', text: '自动倍率没开，倍率不会被改动（龙头在场时除外）：开始点击后每一下都按游戏里现在的倍率 1,000 算。',
     })
     expect(summary({ ...off, current: null, sure: false })).toEqual({
-      tone: 'idle', text: '自动倍率没开，倍率不会被改动：每一下都按游戏里现在的倍率算（现在读不出是多少）。',
+      tone: 'idle', text: '自动倍率没开，倍率不会被改动（龙头在场时除外）：每一下都按游戏里现在的倍率算（现在读不出是多少）。',
     })
+  })
+
+  it('自动倍率关着时只管龙头：在场时调到打龙头的倍率，走了调回原来的', () => {
+    const off = { auto: false } as const
+    expect(summary({ ...off, why: 'dragon', wanted: 100, current: 1000, taps: 'nothing' })).toEqual({
+      tone: 'warn', text: '自动倍率没开，只管龙头。龙头在场：倍率用 100。游戏里现在是 1,000，调下来之前先不点。',
+    })
+    expect(summary({ ...off, why: 'dragon', wanted: 100, current: 100, taps: 'all' }))
+      .toEqual({ tone: 'ok', text: '自动倍率没开，只管龙头。龙头在场：倍率用 100。都点。' })
+    // 调回去的这一会儿照旧都点，读不出倍率也一样
+    expect(summary({ ...off, why: 'back', wanted: 1000, current: 100, taps: null })).toEqual({
+      tone: 'ok', text: '自动倍率没开，只管龙头。龙头走了，调回原来的倍率：倍率用 1,000。游戏里现在是 100，都点。',
+    })
+    expect(summary({ ...off, why: 'back', wanted: 1000, current: null, sure: false, taps: null }).text)
+      .toBe('自动倍率没开，只管龙头。龙头走了，调回原来的倍率：倍率用 1,000。读不出游戏里现在的倍率，都点。')
+    expect(summary({ ...off, why: 'back', wanted: 1000, current: 1000, taps: null, error: '倍率没有变' })).toEqual({
+      tone: 'bad', text: '自动倍率没开，只管龙头。龙头走了，调回原来的倍率：倍率用 1,000。都点。上一次没切成：倍率没有变；过一会儿再试。',
+    })
+    // 没在点击时还是平常那句
+    expect(summary({ ...off, why: 'off', wanted: null, current: 1000, taps: null }, { tapping: false }).text)
+      .toBe('自动倍率没开，倍率不会被改动（龙头在场时除外）：开始点击后每一下都按游戏里现在的倍率 1,000 算。')
   })
 
   it('waits for tapping to start', () => {

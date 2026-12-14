@@ -755,8 +755,8 @@ class DragonCase(StakeCase):
                 if x1 <= fx <= x2 and y1 <= fy <= y2]
 
     def test_a_dragon_head_is_tapped_after_its_wait_and_paid_by_its_settlement(self) -> None:
-        """自动倍率关着：龙头按游戏里现有的倍率点。出来后先等（这里 0.6 s）；打掉后结算牌子上的 9,500 除以
-        倍率 100 是 95 倍。它和大怪一样记：槽位 -100，算进大怪的下数和倍数。"""
+        """自动倍率关着，游戏里本来就是打龙头的倍率 100：不用调。出来后先等（这里 0.6 s）；打掉后结算牌子上的
+        9,500 除以倍率 100 是 95 倍。它和大怪一样记：槽位 -100，算进大怪的下数和倍数。"""
         game = self.dragon()
         response = self.client.put("/api/whack/config", json={**FAST_CONFIG, "class_wait_ms": {"龙头": 600}})
         self.assertEqual(response.status_code, 200, response.text)
@@ -824,6 +824,58 @@ class DragonCase(StakeCase):
                 self.assertEqual([stake for class_id, stake in game.costs if class_id == DRAGON_HEAD], [played] * 6)
                 self.client.post("/api/whack/disconnect")
                 self.wait_for(lambda status: status["state"] == "idle")
+
+    def by_hand(self, game: FakeGame) -> None:
+        """自动倍率关着（游戏里是 1,000），打龙头 100、先等 0.3 s，连上并开始点击。"""
+        response = self.client.put("/api/whack/config", json={**FAST_CONFIG, "stake_auto": False, "stake_dragon": 100,
+                                                              "class_wait_ms": {"龙头": 300}})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.connect(game, GameDetector(game, names=DRAGON_NAMES))
+        self.begin()
+
+    def test_with_the_automatic_stake_off_the_dragon_head_still_gets_its_own_stake(self) -> None:
+        """自动倍率关着也照「龙头在场时」打：老鼠照游戏里的 1,000 点；龙头出来就调到 100，调下来之前一下都不点它；
+        打掉、结算过去以后调回龙头出来之前的 1,000，之后不再管倍率。"""
+        game = self.dragon(hits=8, at=2.6, stake=1000)
+        self.by_hand(game)
+        status = self.wait_for(lambda status: status["stake"]["why"] == "dragon" and status["stake"]["current"] == 100)
+        self.assertEqual((status["stake"]["auto"], status["stake"]["wanted"]), (False, 100))
+        self.wait_for(lambda status: any(item["reward"] is not None for item in status["recent"]), timeout=20)
+        status = self.wait_for(lambda status: status["stake"]["current"] == 1000 and status["stake"]["changing"] is None
+                               and status["stake"]["why"] == "off", timeout=15)
+        self.assertEqual((status["stake"]["wanted"], status["stake"]["taps"]), (None, None))
+        [recent] = [item for item in status["recent"] if item["class_name"] == "龙头"]
+        self.assertEqual((recent["reward"], recent["reward_stake"], recent["payout"]), (9_500, 100, 95.0))
+        self.assertEqual([stake for class_id, stake in game.costs if class_id == DRAGON_HEAD], [100] * 8)
+        self.assertEqual({stake for class_id, stake in game.costs if class_id == MOUSE}, {1000})
+        self.assertEqual((game.table.taps, game.table.stake), (["down", "up"], 1000))
+        log = [(entry["origin"], entry["before"], entry["after"], entry["status"])
+               for entry in reversed(status["stake"]["log"])]
+        self.assertEqual(log, [("auto", 1000, 100, "done"), ("auto", 100, 1000, "done")])
+
+    def test_stopping_with_the_dragon_head_up_puts_the_stake_back(self) -> None:
+        """自动倍率关着，为龙头调到了 100：这时停止点击，调回龙头出来之前的 1,000，龙头还在也不再点。"""
+        game = self.dragon(hits=999, at=2.6, stake=1000)
+        self.by_hand(game)
+        self.wait_for(lambda status: (DRAGON_HEAD, 100) in game.costs)
+        self.client.post("/api/whack/stop")
+        status = self.wait_for(lambda status: status["stake"]["changing"] is None and status["stake"]["current"] == 1000)
+        latest = status["stake"]["log"][0]
+        self.assertEqual((latest["origin"], latest["before"], latest["after"], latest["status"]),
+                         ("restore", 100, 1000, "done"))
+        self.assertEqual((game.table.taps, status["stake"]["why"], status["stake"]["wanted"]), (["down", "up"], "off", None))
+        taps = len(game.taps)
+        time.sleep(0.4)
+        self.assertEqual(len(game.taps), taps)
+
+    def test_disconnecting_with_the_dragon_head_up_says_where_the_stake_was_left(self) -> None:
+        """自动倍率关着，为龙头调到了 100 时断开：来不及调回，提示说游戏里停在 100。"""
+        game = self.dragon(hits=999, at=2.6, stake=1000)
+        self.by_hand(game)
+        self.wait_for(lambda status: (DRAGON_HEAD, 100) in game.costs)
+        self.client.post("/api/whack/disconnect")
+        status = self.wait_for(lambda status: status["state"] == "idle")
+        self.assertIn("断开时游戏里的倍率是 100，没有调回龙头出来之前的 1,000", status["notice"] or "")
 
 
 class BalanceCurveCase(StakeCase):

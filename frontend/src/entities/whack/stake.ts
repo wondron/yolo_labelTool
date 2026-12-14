@@ -7,7 +7,7 @@ import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../share
 /**
  * 倍率: the game's stake as its own controls show it, and 自动倍率, which keeps it low and raises it only while
  * we are alone at the table with a boss up (backend app/services/whack/hud.py)。龙头在场时用打龙头的倍率，
- * 不看桌上有没有别人。
+ * 不看桌上有没有别人；自动倍率关着时也是，龙头走了调回它出来之前的倍率。
  */
 export type WhackStakeMethod = WhackStakeMethodWire
 export type WhackStakeWhy = WhackStakeWhyWire
@@ -25,7 +25,9 @@ export const STAKE_STATUS_LABELS: Readonly<Record<WhackStakeLog['status'], strin
   done: '切好了', cancelled: '取消了', failed: '没切成',
 }
 
-const WHYS: readonly WhackStakeWhy[] = ['off', 'misfit', 'idle', 'others', 'unsure', 'quiet', 'boss', 'poor', 'dragon']
+const WHYS: readonly WhackStakeWhy[] = [
+  'off', 'misfit', 'idle', 'others', 'unsure', 'quiet', 'boss', 'poor', 'dragon', 'back',
+]
 const TAPS: readonly WhackStakeTaps[] = ['all', 'bosses', 'nothing']
 const ORIGINS: readonly WhackStakeOrigin[] = ['auto', 'manual', 'restore']
 const CHANGE_STATES: readonly WhackStakeChange['status'][] = ['waiting', 'running']
@@ -248,18 +250,21 @@ export interface StakeSummary {
   text: string
 }
 
-const WHY_TEXT: Readonly<Record<'others' | 'unsure' | 'quiet' | 'boss' | 'dragon', string>> = {
+const WHY_TEXT: Readonly<Record<'others' | 'unsure' | 'quiet' | 'boss' | 'dragon' | 'back', string>> = {
   others: '桌上有别的玩家',
   unsure: '还不确定桌上有没有别的玩家',
   quiet: '只有自己，没有大怪',
   boss: '只有自己，有大怪在场',
   // 不看桌上有没有别人：龙头按它自己的倍率打
   dragon: '龙头在场',
+  // 只在自动倍率关着时：调回龙头出来之前游戏里的那一档
+  back: '龙头走了，调回原来的倍率',
 }
 
 /**
  * What is being done about the stake and why, or why nothing is. With 自动倍率 off the stake is nobody's
  * business but the player's, so the line says what a tap costs: a stake left high is an expensive thing to forget.
+ * 例外是龙头：自动倍率关着时，龙头在场、和龙头走了调回原来倍率的那一会儿，照自动倍率的样子说。
  */
 export function stakeSummary(stake: WhackStake, connected: boolean, tapping: boolean): StakeSummary {
   if (!connected) return { tone: 'idle', text: '连接设备后，这里显示游戏里的倍率、余额，还有桌上有没有别的玩家。' }
@@ -280,12 +285,14 @@ export function stakeSummary(stake: WhackStake, connected: boolean, tapping: boo
   if (stake.changing) return { tone: 'busy', text: stakeChangingText(stake.changing) }
   if (stake.fits === null) return { tone: 'idle', text: '正在等设备画面…' }
   const have = stakeInPlay(stake)
-  if (!stake.auto) {
+  // 自动倍率关着也管龙头：在场时调到打龙头的倍率，走了调回它出来之前的
+  const dragonOnly = !stake.auto && tapping && stake.wanted !== null && (stake.why === 'dragon' || stake.why === 'back')
+  if (!stake.auto && !dragonOnly) {
     const lowest = stake.stakes[0] ?? WHACK_STAKES[0]
     const now = have !== null ? ` ${stakeText(have)} ` : ''
     return {
       tone: have !== null && have > lowest ? 'warn' : 'idle',
-      text: `自动倍率没开，倍率不会被改动：${tapping ? '' : '开始点击后'}每一下都按游戏里现在的倍率${now}算`
+      text: `自动倍率没开，倍率不会被改动（龙头在场时除外）：${tapping ? '' : '开始点击后'}每一下都按游戏里现在的倍率${now}算`
         + `${have === null ? '（现在读不出是多少）' : ''}。`,
     }
   }
@@ -298,7 +305,11 @@ export function stakeSummary(stake: WhackStake, connected: boolean, tapping: boo
   const wanted = stakeText(stake.wanted)
   let doing: string
   let tone: StakeTone = 'ok'
-  if (have === null) {
+  if (stake.why === 'back') {
+    // 调回去的这一会儿点什么不归它管
+    const now = have === null ? '读不出游戏里现在的倍率，' : have === stake.wanted ? '' : `游戏里现在是 ${stakeText(have)}，`
+    doing = `${now}都点`
+  } else if (have === null) {
     doing = '读不出游戏里现在的倍率，先不点'
     tone = 'warn'
   } else if (stake.taps === 'nothing') {
@@ -309,7 +320,8 @@ export function stakeSummary(stake: WhackStake, connected: boolean, tapping: boo
     doing = `${now}${stake.taps === 'bosses' ? '只点大怪' : '都点'}`
   }
   const failed = stake.error ? `上一次没切成：${stake.error}；过一会儿再试。` : ''
-  return { tone: failed ? 'bad' : tone, text: `${why}：倍率用 ${wanted}。${doing}。${failed}` }
+  const head = dragonOnly ? '自动倍率没开，只管龙头。' : ''
+  return { tone: failed ? 'bad' : tone, text: `${head}${why}：倍率用 ${wanted}。${doing}。${failed}` }
 }
 
 /** Why the stake cannot be changed by hand now; undefined when it can. */

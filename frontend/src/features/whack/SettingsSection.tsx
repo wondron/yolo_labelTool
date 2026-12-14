@@ -215,7 +215,8 @@ function StakeRuleRows({ state, edits, problem, onAuto, onLow, onBoss, onDragon 
     <>
       <ChoiceRow id={STAKE_FIELD_IDS.auto} label="点击时自动调倍率" options={ON_OFF} edited={edits.stakeAuto !== null}
         value={(edits.stakeAuto ?? config.stakeAuto) ? 'on' : 'off'} onPick={value => onAuto(value === 'on')}
-        help={`按下面的规则点游戏里的倍率控件；关着的时候不动游戏里的倍率。默认「${defaults.stakeAuto ? '打开' : '关闭'}」`} />
+        help={'按下面的规则点游戏里的倍率控件；关着的时候只管龙头（在场时调到「龙头在场时」那一档，走了调回原来的），'
+          + `别的时候不动游戏里的倍率。默认「${defaults.stakeAuto ? '打开' : '关闭'}」`} />
       <ChoiceRow id={STAKE_FIELD_IDS.low} label="平时的倍率" options={STAKE_OPTIONS} edited={edits.stakeLow !== null}
         value={edits.stakeLow ?? config.stakeLow} onPick={onLow}
         help={`桌上有别的玩家、没有大怪在场、或者还不确定有没有别人时用它；小怪只在这一档点。默认 ${stakeText(defaults.stakeLow)}`} />
@@ -226,7 +227,8 @@ function StakeRuleRows({ state, edits, problem, onAuto, onLow, onBoss, onDragon 
       <ChoiceRow id={STAKE_FIELD_IDS.dragon} label="龙头在场时" options={STAKE_OPTIONS} edited={edits.stakeDragon !== null}
         value={edits.stakeDragon ?? config.stakeDragon} onPick={onDragon}
         help={'「龙」的横幅之后进场的龙头用这一档打，不看桌上有没有别人；和上面两个谁高谁低都行。比平时的倍率高时同样要余额够'
-          + `「余额至少是倍率的」那么多倍，不够就用够得着的一档。默认 ${stakeText(defaults.stakeDragon)}`} />
+          + '「余额至少是倍率的」那么多倍，不够就用够得着的一档。自动倍率关着时也用它：龙头出来就调到这一档，'
+          + `走了调回它出来之前的倍率。默认 ${stakeText(defaults.stakeDragon)}`} />
     </>
   )
 }

@@ -31,7 +31,7 @@ HoleStateWire = Literal["empty", "confirmed", "hitting", "beaten", "ended", "coo
 KeyframeModeWire = Literal["all", "uncertain", "none"]
 StakeWire = Literal[100, 1000, 10000, 50000, 100000, 200000]  # 游戏拥有的倍率档位
 StakeMethodWire = Literal["arrows", "panel"]
-StakeWhyWire = Literal["off", "misfit", "idle", "others", "unsure", "quiet", "boss", "poor", "dragon"]
+StakeWhyWire = Literal["off", "misfit", "idle", "others", "unsure", "quiet", "boss", "poor", "dragon", "back"]
 EffectFilter = Literal["all", "kill_self", "kill_other"]
 KindWire = Literal["small", "boss"]
 TrendAxis = Literal["timeline", "hour"]
@@ -93,11 +93,13 @@ class WhackConfigItem(BaseModel):
     lowconf_gap_s: int = Field(description="低置信度截图：两张之间至少隔几秒")
     lowconf_max_frames: int = Field(description="低置信度截图：每次点击最多存几张")
     stake_auto: bool = Field(description="自动倍率：点击时自己调游戏里的倍率。桌上只有自己、又有大怪可打时用 stake_boss"
-                                         "（只点大怪），其余时候用 stake_low；读不出倍率时不点；停止点击后调回 stake_low")
+                                         "（只点大怪），其余时候用 stake_low；读不出倍率时不点；停止点击后调回 stake_low。"
+                                         "关着时只管龙头：龙头在场时调到 stake_dragon，走了调回它出来之前游戏里的倍率")
     stake_low: StakeWire = Field(description="自动倍率：平时的倍率，也是桌上有别的玩家时的倍率")
     stake_boss: StakeWire = Field(description="自动倍率：独自打大怪时的倍率；不能低于 stake_low")
-    stake_dragon: StakeWire = Field(description="自动倍率：龙头在场时的倍率，不看桌上有没有别人；比 stake_low 高时同样要余额够"
-                                                " stake_bankroll 倍。游戏里的倍率比它高时先不点，调下来再点")
+    stake_dragon: StakeWire = Field(description="龙头在场时的倍率，不看桌上有没有别人，自动倍率关着时也用它（龙头走了调回"
+                                                "它出来之前游戏里的倍率）；比平时的倍率高时同样要余额够 stake_bankroll 倍。"
+                                                "游戏里的倍率比它高时先不点龙头，调下来再点")
     stake_bankroll: int = Field(description="自动倍率：余额至少是倍率的多少倍才用这一档；不够就用低一档，直到 stake_low")
     stake_method: StakeMethodWire = Field(description="自动倍率怎么切换：arrows 点倍率两边的箭头，一次一档；"
                                                       "panel 点倍率打开面板直接选，不成再用箭头")
@@ -598,7 +600,8 @@ class WhackStakeItem(BaseModel):
     wanted: int | None = Field(description="自动倍率现在想用的倍率；没在管（没开、没在点击、画面对不上）为 null")
     why: StakeWhyWire = Field(description="为什么：off 没开；idle 没在点击；misfit 画面和控件布局对不上；others 桌上有别的玩家；"
                                           "unsure 还不确定有没有别的玩家；quiet 只有自己、没有大怪；boss 只有自己、有大怪；"
-                                          "poor 只有自己、有大怪，但余额不够（或读不出余额）")
+                                          "poor 只有自己、有大怪，但余额不够（或读不出余额）；dragon 龙头在场，用 stake_dragon；"
+                                          "back 自动倍率关着，龙头走了，调回它出来之前游戏里的倍率")
     taps: Literal["all", "bosses", "nothing"] | None = Field(
         description="按现在的倍率可以点什么：all 都点；bosses 只点大怪；nothing 不点（读不出倍率，或倍率比想用的高）；"
                     "null：自动倍率没在管，照常都点")

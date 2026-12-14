@@ -660,7 +660,8 @@ QUIET = "quiet"  # 独自一人，没有大怪可打：最低档
 BOSS = "boss"  # 独自一人，有大怪可打：大怪倍率
 POOR = "poor"  # 独自一人，有大怪可打，但余额不允许更高（或无法读取）
 DRAGON = "dragon"  # 龙头在场：打龙头的倍率，不看桌上有没有别人
-REASONS = (OFF, MISFIT, IDLE, OTHERS, UNSURE, QUIET, BOSS, POOR, DRAGON)
+BACK = "back"  # 自动倍率关着：龙头走了，调回它出来之前游戏里的倍率
+REASONS = (OFF, MISFIT, IDLE, OTHERS, UNSURE, QUIET, BOSS, POOR, DRAGON, BACK)
 
 
 def wanted(state: HudState, t: float, *, low: int, boss: int, bankroll: int, boss_up: bool,

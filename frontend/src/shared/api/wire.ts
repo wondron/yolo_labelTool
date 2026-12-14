@@ -517,10 +517,11 @@ export type WhackStakeMethodWire = 'arrows' | 'panel'
  * Why 自动倍率 wants the stake it wants. off: switched off; idle: not tapping; misfit: the picture is of another
  * shape than the one the controls were measured on; others: somebody else is at the table; unsure: not known yet
  * whether somebody is; quiet: alone, no boss up; boss: alone with a boss up; poor: the same, but the balance does
- * not allow the boss stake (or cannot be read)；dragon：龙头在场，用打龙头的倍率，不看桌上有没有别人。
+ * not allow the boss stake (or cannot be read)；dragon：龙头在场，用打龙头的倍率，不看桌上有没有别人（自动倍率关着
+ * 时也是）；back：自动倍率关着，龙头走了，调回它出来之前游戏里的倍率。
  */
 export type WhackStakeWhyWire =
-  | 'off' | 'misfit' | 'idle' | 'others' | 'unsure' | 'quiet' | 'boss' | 'poor' | 'dragon'
+  | 'off' | 'misfit' | 'idle' | 'others' | 'unsure' | 'quiet' | 'boss' | 'poor' | 'dragon' | 'back'
 /** What is tapped at the stake the game shows. */
 export type WhackStakeTapsWire = 'all' | 'bosses' | 'nothing'
 /** auto: 自动倍率; manual: asked for on the page; restore: back to the low stake once tapping is over. */
@@ -599,7 +600,7 @@ export type WhackConfigWire = {
   stake_low: WhackStakeValueWire
   /** Not below stake_low. */
   stake_boss: WhackStakeValueWire
-  /** 自动倍率：龙头在场时的倍率，不看桌上有没有别人；和 stake_low 谁高谁低都行。 */
+  /** 龙头在场时的倍率，不看桌上有没有别人，自动倍率关着时也用它；和 stake_low 谁高谁低都行。 */
   stake_dragon: WhackStakeValueWire
   /** The balance has to be this many times a stake for it to be played at. */
   stake_bankroll: number
