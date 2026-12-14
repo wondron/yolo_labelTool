@@ -8,6 +8,7 @@ import {
 import { errorMessage, isAbort } from '../../shared/api'
 import { EmptyState } from '../../shared/ui'
 import { useWorkbench } from '../workbench'
+import { BalancePanel } from './BalancePanel'
 import { ClassTable } from './ClassTable'
 import { EventsTab } from './EventsTab'
 import { sessionLabel, sessionNote } from './format'
@@ -20,11 +21,12 @@ import './whack-stats.css'
 /** While tapping, the numbers are read again this often. */
 const LIVE_REFRESH_MS = 3000
 
-type StatsTab = 'classes' | 'trend' | 'events'
+export type StatsTab = 'classes' | 'trend' | 'balance' | 'events'
 
 const TABS: readonly { key: StatsTab; label: string }[] = [
   { key: 'classes', label: '每类要打几下' },
   { key: 'trend', label: '随时间变化' },
+  { key: 'balance', label: '余额曲线' },
   { key: 'events', label: '每一只' },
 ]
 
@@ -47,10 +49,15 @@ function saveTab(tab: StatsTab): void {
   }
 }
 
+/** 下次打开「打地鼠统计」页时先看哪个页签：别的页面跳过来之前调用。 */
+export function showStatsTab(tab: StatsTab): void {
+  saveTab(tab)
+}
+
 /**
  * The records of the whack-a-mole loop. One row of filters scopes everything; under it the range in a row of
- * figures with what stands out in it, then three tabs: how many taps each type takes (and what the next one
- * will take), how that changes over time, and every mole.
+ * figures with what stands out in it, then the tabs: how many taps each type takes (and what the next one
+ * will take), how that changes over time, 一次点击的余额曲线, and every mole.
  */
 export function WhackStatsPanel({ onLive, onPurge }: {
   onLive: () => void
@@ -253,6 +260,10 @@ export function WhackStatsPanel({ onLive, onPurge }: {
                 onShowEvents={() => open('events')} onError={setBanner}
                 onPurge={onPurge && !tapping
                   ? piece => onPurge({ sessionId: piece.sessionId, fromS: piece.fromS, toS: piece.toS }) : undefined} />
+            )}
+            {tab === 'balance' && (
+              <BalancePanel sessionId={sessionId} sessions={sessions} liveId={tapping ? whack?.session?.id ?? null : null}
+                tick={tick} onError={setBanner} />
             )}
             {tab === 'events' && (
               <EventsTab sessionId={sessionId} classes={stats?.classes ?? []} selected={selected} onSelect={selectClass}

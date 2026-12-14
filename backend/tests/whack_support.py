@@ -4,6 +4,8 @@ FakeGame 是一个 Controller：地鼠按脚本在洞中出现，落在地鼠身
 没有剩余次数的地鼠倒下，片刻之后它的击杀特效（小怪打掉）显示在它所在的位置；
 被打倒的大怪在它所站的位置显示它的「X打掉」，然后在中央大大地显示它的奖励（「X奖励」）；
 没有被打掉的动物在它的存活时长之后回去（除非脚本另有说明，否则为 LIFETIME）。
+「龙」的横幅按 banners 里的时间出来；龙头（类别 DRAGON_HEAD 的 Spawn）在 DRAGON_HEAD_BOX，被打掉后没有
+「打掉」和奖励，紧接着就是「奖励结算」。
 点击门（如果有）会离开房间：房间里的一切都消失，下一个房间加载期间屏幕什么都不显示，
 然后下一个房间的脚本从那时起开始播放（切换房间，供流程使用）。
 GameDetector 扮演模型：对一帧，它回答游戏在该帧中显示的内容（帧号
@@ -46,6 +48,9 @@ SETTLED_NAMES = {**NAMES, TURTLE: "龙龟", TURTLE_HIT: "龙龟打掉", TURTLE_R
 # 还认识「白熊龙龟结算」的模型：白熊、龙龟的奖励过后，左下角头像旁边写着它赢了多少的小牌子
 PLAQUE = 32
 PLAQUE_NAMES = {**SETTLED_NAMES, PLAQUE: "白熊龙龟结算"}
+# 还认识「龙头」的模型：横幅（「龙」）之后进场的龙身上要打的地方。它没有自己的「打掉」「奖励」，打掉后直接是结算
+DRAGON_HEAD = 33
+DRAGON_NAMES = {**PLAQUE_NAMES, DRAGON_HEAD: "龙头"}
 BOSS_EFFECTS = {LION: (LION_HIT, LION_REWARD), BEAR: (BEAR_HIT, BEAR_REWARD)}
 COVERS = (LION_REWARD, BEAR_REWARD, KEY, SETTLEMENT)  # 在屏幕上：它是暗的，不接受点击
 FRAME = (1280, 592)
@@ -59,6 +64,8 @@ BOSS_BOXES = {
 REWARD_BOX = (0.25, 0.30, 0.75, 0.95)  # 大，在中间，无论大怪站在哪里
 SETTLE_BOX = (0.27, 0.20, 0.73, 0.72)  # 「奖励结算」的牌子：标题在上，写着赢了多少的底板在下
 PLAQUE_BOX = (0.13, 0.68, 0.29, 0.84)  # 「白熊龙龟结算」：左下角头像旁边（12-11 标注的录制里差不多在这）
+DRAGON_HEAD_BOX = (0.40, 0.08, 0.60, 0.40)  # 「龙头」：画面中间偏上，不在哪个洞、哪个大怪位置上
+BANNER_BOX = (0.40, 0.38, 0.62, 0.68)  # 「龙」（强敌来袭的横幅）：画面中间
 LIFETIME = 4.0  # 没人打掉时动物在场上停留多久
 
 
@@ -368,6 +375,11 @@ class FakeGame(Controller):
     # 隔 settle_delay 是写着开出多少的「奖励结算」
     keys: list[tuple[float, int]] = field(default_factory=list)
     key_length: float = 1.2
+    # 「龙」的横幅：游戏开始后的秒数，各显示 banner_length 秒。龙头（类别 DRAGON_HEAD 的 Spawn）被打掉后隔
+    # dragon_delay 就是「奖励结算」（settlements 里它那一类的金币；没列出时牌子上没有数），没有「打掉」和奖励
+    banners: list[float] = field(default_factory=list)
+    banner_length: float = 1.0
+    dragon_delay: float = 0.1
     door: tuple[float, float, float, float] | None = None  # 这里的点击会进入下一个房间
     next_room: list[Spawn] = field(default_factory=list)  # 它的脚本，从它加载完成起
     loading: float = 0.2
@@ -389,6 +401,7 @@ class FakeGame(Controller):
     _effects: list[_Effect] = field(default_factory=list)
     _next: int = 0
     _next_key: int = 0
+    _next_banner: int = 0
     _t0: float = 0.0
     _alive: bool = False
 
@@ -419,10 +432,12 @@ class FakeGame(Controller):
     @property
     def over(self) -> bool:
         with self._lock:
-            return (self._next >= len(self.script) and self._next_key >= len(self.keys) and not self._animals
-                    and not self._effects)
+            return (self._next >= len(self.script) and self._next_key >= len(self.keys)
+                    and self._next_banner >= len(self.banners) and not self._animals and not self._effects)
 
     def _box(self, spawn: Spawn) -> tuple[float, float, float, float]:
+        if spawn.class_id == DRAGON_HEAD:
+            return DRAGON_HEAD_BOX
         if spawn.hole < 0:
             return BOSS_BOXES.get(spawn.hole, BOSS_BOXES[-3])
         return mole_box(self.holes, spawn.hole)
@@ -443,6 +458,9 @@ class FakeGame(Controller):
                     at = now + self.key_length + self.settle_delay
                     self._effects.append(_Effect(SETTLEMENT, SETTLE_BOX, at, at + self.settle_length, amount))
                     self._next_key += 1
+                while self._next_banner < len(self.banners) and self.banners[self._next_banner] <= now:
+                    self._effects.append(_Effect(DRAGON, BANNER_BOX, now, now + self.banner_length))
+                    self._next_banner += 1
                 for animal in [a for a in self._animals if now - a.born >= a.spawn.lifetime]:
                     self._animals.remove(animal)
                     self.escapes.append(Kill(animal.spawn.class_id, animal.taps))
@@ -511,7 +529,11 @@ class FakeGame(Controller):
                         self._animals.remove(animal)
                         self.kills.append(Kill(animal.spawn.class_id, animal.taps))
                         boss = BOSS_EFFECTS.get(animal.spawn.class_id)
-                        if boss is None:
+                        if animal.spawn.class_id == DRAGON_HEAD:  # 龙头：没有「打掉」和奖励，紧接着就是结算
+                            at = now + self.dragon_delay
+                            self._effects.append(_Effect(SETTLEMENT, SETTLE_BOX, at, at + self.settle_length,
+                                                         self.settlements.get(DRAGON_HEAD)))
+                        elif boss is None:
                             self._effects.append(_Effect(KNOCKED, effect_box(animal.box), now + self.effect_delay,
                                                          now + self.effect_delay + self.effect_length))
                         else:

@@ -1,7 +1,8 @@
 import type { Page, Route } from '@playwright/test'
 import type {
   AnnotationResponseWire, ApplyDefaultOnnxRequestWire, AutoLabelJobWire, BoxWire, BuildDatasetRequestWire,
-  DeleteFramesRequestWire, DetectFrameRequestWire, FrameStatusWire, SaveAnnotationRequestWire, StartAutoLabelRequestWire, StartExportRequestWire,
+  DeleteFramesRequestWire, DetectFrameRequestWire, FrameStatusWire, LabelCheckClassWire, LabelCheckFrameWire, LabelCheckJobWire,
+  SaveAnnotationRequestWire, StartAutoLabelRequestWire, StartExportRequestWire, StartLabelCheckRequestWire,
   StartTrainRequestWire, TrainExportJobWire, VideoItemWire,
 } from '../src/shared/api'
 
@@ -69,6 +70,17 @@ export class FakeBackend {
   cancelRequests = 0
   private trainLog: string[] = []
   private jobCount = 0
+  /** 标注质检：模型和标注对不上的帧（测试定的）；比到那一帧时才列出来。 */
+  checkFindings: LabelCheckFrameWire[] = []
+  /** 最近一次检查；每读一次进度多比一帧，除非暂停。 */
+  checkJob: LabelCheckJobWire | null = null
+  checkPaused = false
+  /** 比到这么多帧就停住不往前走（像暂停，但停在哪一帧是定的）。 */
+  checkHoldAt: number | null = null
+  checkRequest: StartLabelCheckRequestWire | null = null
+  /** 这一次检查要比的帧，按比的先后。 */
+  private checkFrames: [string, number][] = []
+  private checkCount = 0
 
   addVideo(key: string, frameCount: number): void {
     this.videos.unshift({
@@ -114,6 +126,41 @@ export class FakeBackend {
       job.labelled++
       job.boxes++
     } else job.status = 'finished'
+  }
+
+  /** 已经比到的帧里和模型对不上的。 */
+  private checkFound(): LabelCheckFrameWire[] {
+    const compared = new Set(this.checkFrames.slice(0, this.checkJob?.done ?? 0).map(([key, index]) => `${key}/${index}`))
+    return this.checkFindings.filter(frame => compared.has(`${frame.video_key}/${frame.index}`))
+  }
+
+  /** 检查往前走一步：加载完模型，再一帧一帧地比；汇总按已经比到的帧算，和真后端一样记在标注的类别上。 */
+  private advanceCheck(): void {
+    const job = this.checkJob
+    if (!job || this.checkPaused || (job.status !== 'loading' && job.status !== 'running')) return
+    if (job.status === 'loading') { Object.assign(job, { status: 'running', device: 'CPU' }); return }
+    if (this.checkHoldAt !== null && job.done >= this.checkHoldAt) return
+    if (job.done >= job.total) { Object.assign(job, { status: 'finished', finished_at: '2026-12-02T00:10:00+00:00' }); return }
+    job.done++
+    const classes = new Map<number, LabelCheckClassWire>()
+    const of = (class_id: number) => {
+      if (!classes.has(class_id)) classes.set(class_id, { class_id, labels: 0, missing: 0, extra: 0, wrong: 0, shifted: 0 })
+      return classes.get(class_id)!
+    }
+    const counts = { missing: 0, extra: 0, class: 0, shifted: 0 }
+    let boxes = 0
+    for (const [key, index] of this.checkFrames.slice(0, job.done)) {
+      for (const box of this.frame(key, index).boxes) { of(box.class_id).labels++; boxes++ }
+    }
+    const found = this.checkFound()
+    for (const { kind, label, found: box } of found.flatMap(frame => frame.differences)) {
+      counts[kind]++
+      if (kind === 'missing') of(box!.class_id).missing++
+      else if (kind === 'extra') of(label!.class_id).extra++
+      else if (kind === 'class') of(label!.class_id).wrong++
+      else of(label!.class_id).shifted++
+    }
+    Object.assign(job, { differing: found.length, boxes, counts, classes: [...classes.values()].sort((a, b) => a.class_id - b.class_id) })
   }
 
   /** A finished export of TRAINED.best, as if it ran before the page was opened. */
@@ -265,6 +312,39 @@ export class FakeBackend {
       const waiting = [...this.frames.get(key)!.values()].filter(frame => frame.status === 'suggested')
       for (const frame of waiting) Object.assign(frame, path.endsWith('/confirm') ? { status: 'done', version: frame.version + 1 } : { status: 'pending', boxes: [] })
       await ok({ frames: waiting.length })
+    } else if (path === '/label-check') {
+      // GET 每个页面都会读：没检查过时 job 是 null
+      if (method === 'POST') {
+        const body = request.postDataJSON() as StartLabelCheckRequestWire
+        if (![MODEL_PATH, TRAINED.onnx, TRAINED.defaultModel].includes(body.model_path)) {
+          await fail(404, 'MODEL_NOT_FOUND', `没有这个模型文件：${body.model_path}`)
+          return
+        }
+        this.checkRequest = body
+        // 只比人标注过的帧
+        this.checkFrames = body.video_keys.flatMap(key => [...this.frames.get(key)!].flatMap(([index, { status }]): [string, number][] =>
+          status === 'done' ? [[key, index]] : []))
+        this.checkJob = {
+          status: 'loading', device: null, model_path: body.model_path, confidence: body.confidence, iou: body.iou,
+          video_keys: body.video_keys, total: this.checkFrames.length, done: 0, differing: 0, unreadable: 0, boxes: 0,
+          skipped_class_ids: [], skipped_boxes: 0, counts: { missing: 0, extra: 0, class: 0, shifted: 0 }, classes: [],
+          error: null, started_at: `2026-12-02T00:0${++this.checkCount}:00+00:00`, finished_at: null,
+        }
+      } else if (method === 'DELETE') Object.assign(this.checkJob!, { status: 'cancelled', finished_at: '2026-12-02T00:10:00+00:00' })
+      else this.advanceCheck()
+      await ok({ choices: { model_path: this.choices.model_path, confidence: this.choices.confidence, iou: 0.5 }, job: this.checkJob })
+    } else if (path === '/label-check/frames') {
+      const kind = url.searchParams.get('kind')
+      const classId = url.searchParams.get('class_id')
+      const videoKey = url.searchParams.get('video_key')
+      const offset = Number(url.searchParams.get('offset') ?? 0)
+      const limit = Number(url.searchParams.get('limit') ?? 50)
+      // 种类和类别都给时要同一处差异都符合；类别看标注的框或模型的框
+      const picked = this.checkFound().filter(frame => (videoKey === null || frame.video_key === videoKey)
+        && frame.differences.some(difference => (kind === null || difference.kind === kind)
+          && (classId === null || [difference.label, difference.found].some(box => box?.class_id === Number(classId)))))
+        .sort((a, b) => b.score - a.score)
+      await ok({ total: picked.length, offset, frames: picked.slice(offset, offset + limit) })
     } else if (path === '/video-detect' && method === 'GET') {
       // Also read on every page: the detect demo with nothing uploaded and nothing running
       await ok({

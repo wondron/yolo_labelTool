@@ -22,6 +22,7 @@ from app.services.whack.store import (
     hours_covered,
     pieces,
     rank_shift,
+    thin,
 )
 from app.services.whack.tracker import Click, Settled
 
@@ -330,6 +331,172 @@ class StoreCase(unittest.TestCase):
         self.assertTrue(again.flush())
         self.assertIsNone(again.error)
         self.assertEqual((bonus, again.stats()["total_moles"]), (1, 9))
+
+
+class BalanceCase(StoreCase):
+    """每一场的余额曲线：场次进行中存下的余额，以及读回来的曲线。"""
+
+    def curve(self, session: int, **more: int) -> dict:
+        self.assertTrue(self.store.flush())
+        self.assertIsNone(self.store.error)
+        curve = self.store.balance_curve(session, **more)
+        assert curve is not None
+        return curve
+
+    def samples(self) -> list[tuple]:
+        connection = sqlite3.connect(self.directory / "whack.db")
+        try:
+            return connection.execute("SELECT session_id, t, balance FROM balance_samples ORDER BY session_id, t"
+                                      ).fetchall()
+        finally:
+            connection.close()
+
+    def test_no_such_session(self) -> None:
+        self.assertIsNone(self.store.balance_curve(1))  # 还没有数据库
+        self.fill()
+        self.assertIsNone(self.store.balance_curve(99))
+
+    def test_the_samples_of_a_session_in_order(self) -> None:
+        """时间从场次开始起算；余额没变的那一笔不重复给。"""
+        session = self.store.begin_session(INFO, 100.0)
+        for t, balance in ((100.5, 5000), (103.0, 4700), (101.5, 4900), (104.0, 4700), (109.0, 9000)):
+            self.store.balance(session, t, balance)
+        self.store.end_session(session, 130.0)
+        curve = self.curve(session)
+        self.assertEqual(curve["points"], [{"t": 0.5, "balance": 5000}, {"t": 1.5, "balance": 4900},
+                                           {"t": 3.0, "balance": 4700}, {"t": 9.0, "balance": 9000}])
+        self.assertEqual((curve["start"], curve["end"], curve["low"], curve["high"]), (5000, 9000, 4700, 9000))
+        self.assertEqual((curve["source"], curve["samples"], curve["duration_s"]), ("samples", 4, 30.0))
+        self.assertEqual((curve["session_id"], curve["ended_at"] is not None), (session, True))
+
+    def test_only_its_own_session(self) -> None:
+        first = self.store.begin_session(INFO, 0.0)
+        second = self.store.begin_session(INFO, 50.0)
+        self.store.balance(first, 1.0, 111)
+        self.store.balance(second, 51.0, 222)
+        self.assertEqual(self.curve(first)["points"], [{"t": 1.0, "balance": 111}])
+        self.assertEqual(self.curve(second)["points"], [{"t": 1.0, "balance": 222}])
+
+    def test_a_session_without_a_balance(self) -> None:
+        session = self.fill()  # 从 0.5 到 9.5，点击都没有余额
+        curve = self.curve(session)
+        self.assertEqual((curve["points"], curve["samples"]), ([], 0))
+        self.assertEqual((curve["start"], curve["end"], curve["low"], curve["high"]), (None, None, None, None))
+        self.assertEqual(curve["duration_s"], 9.0)
+
+    def test_older_sessions_read_it_from_their_taps(self) -> None:
+        """有余额曲线之前的场次：用每一下点击前读到的余额；没读到的和读成 0 的不算。"""
+        session = self.store.begin_session(INFO, 0.5)
+        mole = settled(session, "老鼠", 5)  # 第 n 下在 1.1 + n 下令
+        for tap, balance in zip(mole.clicks, (8000, None, 0, 7800, 7800), strict=True):
+            tap.balance = balance
+        self.store.record(mole, keyframes=False)
+        self.store.end_session(session, 9.5)
+        curve = self.curve(session)
+        self.assertEqual(curve["source"], "clicks")
+        self.assertEqual(curve["points"], [{"t": 1.6, "balance": 8000}, {"t": 4.6, "balance": 7800}])
+        self.assertEqual((curve["start"], curve["end"], curve["low"], curve["high"]), (8000, 7800, 7800, 8000))
+
+    def test_samples_are_read_rather_than_taps(self) -> None:
+        session = self.store.begin_session(INFO, 0.5)
+        mole = settled(session, "老鼠", 2)
+        for tap in mole.clicks:
+            tap.balance = 8000
+        self.store.record(mole, keyframes=False)
+        self.store.balance(session, 1.5, 7000)
+        curve = self.curve(session)
+        self.assertEqual((curve["source"], curve["points"]), ("samples", [{"t": 1.0, "balance": 7000}]))
+
+    def test_a_session_still_running_goes_as_far_as_its_last_sample(self) -> None:
+        session = self.store.begin_session(INFO, 100.0)
+        self.store.balance(session, 160.0, 5000)
+        curve = self.curve(session)
+        self.assertEqual((curve["duration_s"], curve["ended_at"]), (60.0, None))
+
+    def test_the_same_frame_twice_keeps_the_later(self) -> None:
+        session = self.store.begin_session(INFO, 0.0)
+        self.store.balance(session, 2.0, 100)
+        self.store.balance(session, 2.0, 300)
+        self.assertEqual(self.curve(session)["points"], [{"t": 2.0, "balance": 300}])
+
+    def test_a_balance_of_nothing_is_a_balance(self) -> None:
+        """输光了读到的 0 也是余额（点击里读成 0 的不算，是因为那是修好以前读错的）。"""
+        session = self.store.begin_session(INFO, 0.0)
+        self.store.balance(session, 1.0, 500)
+        self.store.balance(session, 2.0, 0)
+        curve = self.curve(session)
+        self.assertEqual((curve["end"], curve["low"]), (0, 0))
+
+    def test_a_late_sample_of_a_session_taken_out_is_dropped(self) -> None:
+        session = self.fill()
+        self.store.forget_sessions([session])
+        self.store.balance(session, 3.0, 100)
+        self.assertTrue(self.store.flush())
+        self.assertIsNone(self.store.error)
+        self.assertEqual(self.samples(), [])
+
+    def test_a_long_curve_is_thinned_but_keeps_its_peaks(self) -> None:
+        session = self.store.begin_session(INFO, 0.0)
+        for index in range(3000):
+            balance = {1234: 5_000_000, 2000: 10}.get(index, 1_000_000 - index * 100)
+            self.store.balance(session, 1.0 + index, balance)
+        curve = self.curve(session)
+        points = curve["points"]
+        self.assertLessEqual(len(points), 800)
+        self.assertGreater(len(points), 300)
+        self.assertEqual((curve["samples"], curve["low"], curve["high"]), (3000, 10, 5_000_000))
+        self.assertEqual((points[0], points[-1]), ({"t": 1.0, "balance": 1_000_000}, {"t": 3000.0, "balance": 700_100}))
+        self.assertEqual([point["t"] for point in points], sorted(point["t"] for point in points))
+        self.assertIn({"t": 1235.0, "balance": 5_000_000}, points)
+        self.assertIn({"t": 2001.0, "balance": 10}, points)
+        self.assertEqual(len(self.curve(session, max_points=5000)["points"]), 3000)
+
+    def test_a_database_from_before_the_curve_gets_its_table(self) -> None:
+        """旧版本写出的数据库没有 balance_samples：打开时补上，原来的记录照旧。"""
+        session = self.fill()
+        self.store.close()
+        connection = sqlite3.connect(self.directory / "whack.db")
+        with connection:
+            connection.execute("DROP TABLE balance_samples")
+        connection.close()
+        again = WhackStore(self.directory)
+        self.addCleanup(again.close)
+        self.assertEqual(again.balance_curve(session)["points"], [])
+        again.balance(session, 3.0, 100)
+        self.assertTrue(again.flush())
+        self.assertIsNone(again.error)
+        self.assertEqual((again.balance_curve(session)["points"], again.stats()["total_moles"]),
+                         ([{"t": 2.5, "balance": 100}], 9))
+
+    def test_the_samples_go_with_their_session(self) -> None:
+        """场次的行没了，它的余额也跟着没（外键）。"""
+        session = self.store.begin_session(INFO, 0.0)
+        self.store.balance(session, 1.0, 500)
+        self.assertEqual(len(self.curve(session)["points"]), 1)
+        connection = sqlite3.connect(self.directory / "whack.db")
+        connection.execute("PRAGMA foreign_keys = ON")
+        with connection:
+            connection.execute("DELETE FROM sessions WHERE id = ?", (session,))
+        connection.close()
+        self.assertEqual(self.samples(), [])
+
+
+class ThinCase(unittest.TestCase):
+    def test_few_points_are_left_as_they_are(self) -> None:
+        points = [(float(index), index % 7) for index in range(40)]
+        self.assertEqual(thin(points, 40), points)
+        self.assertEqual(thin([], 8), [])
+
+    def test_each_piece_keeps_its_first_last_lowest_and_highest(self) -> None:
+        # 两段（limit 8）：0–49 秒和 50–99 秒
+        points = [(float(index), 100 + index) for index in range(100)]
+        points[20], points[30], points[70] = (20.0, 5), (30.0, 900), (70.0, 1)
+        self.assertEqual(thin(points, 8), [(0.0, 100), (20.0, 5), (30.0, 900), (49.0, 149),
+                                           (50.0, 150), (70.0, 1), (99.0, 199)])
+
+    def test_points_at_one_moment(self) -> None:
+        points = [(3.0, index) for index in range(20)]
+        self.assertEqual(thin(points, 8), [(3.0, 0), (3.0, 19)])
 
 
 class ForecastCase(unittest.TestCase):

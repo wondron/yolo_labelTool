@@ -15,4 +15,16 @@ describe('format', () => {
     expect(samePath('D:\\Runs\\best.onnx', 'd:/runs/best.onnx')).toBe(true)
     expect(samePath('D:\\runs\\best.onnx', 'D:\\runs\\last.onnx')).toBe(false)
   })
+
+  it('把相对仓库的写法和完整路径认成同一个文件', () => {
+    expect(samePath('runs/train/weights/best.onnx', 'D:\\code\\repo\\runs\\train\\weights\\best.onnx')).toBe(true)
+    expect(samePath('D:\\code\\repo\\backend\\config\\model\\yolo26.onnx', 'backend/config/model/yolo26.onnx')).toBe(true)
+    expect(samePath('/home/me/repo/runs/train/weights/best.onnx', 'runs\\train\\weights\\best.onnx')).toBe(true)
+    // 要断在目录的边界上
+    expect(samePath('weights/best.onnx', 'D:\\code\\repo\\runs\\train\\myweights\\best.onnx')).toBe(false)
+    expect(samePath('runs/train/weights/best.onnx', 'backend/config/model/yolo26.onnx')).toBe(false)
+    // 两个都是完整路径：不按结尾比
+    expect(samePath('D:\\a\\best.onnx', 'E:\\b\\a\\best.onnx')).toBe(false)
+    expect(samePath('', 'D:\\models\\best.onnx')).toBe(false)
+  })
 })

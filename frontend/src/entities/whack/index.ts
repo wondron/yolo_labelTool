@@ -1,11 +1,15 @@
 export {
   getWhackStatus, getWhackDevices, connectWhack, disconnectWhack, startWhack, stopWhack, estopWhack,
   getWhackConfig, putWhackConfig, resetWhackConfig, getWhackHoles, putWhackHoles, resetWhackHoles,
-  calibrateWhackHoles, saveWhackClip, getWhackStats, getWhackTrend, getWhackSessions, getWhackEvents, getWhackEvent,
+  calibrateWhackHoles, saveWhackClip, getWhackStats, getWhackTrend, getWhackSessions, getWhackBalance, getWhackEvents,
+  getWhackEvent,
   getWhackFlows, putWhackFlows, runWhackFlow, cancelWhackFlow, operateWhack, setWhackStake,
   getWhackData, previewWhackPurge, purgeWhackData, restoreWhackTrash, discardWhackTrash,
   whackPreviewUrl, whackKeyframeUrl, whackKeyframeThumbUrl, whackSocketUrl, type WhackEventsQuery, type WhackTrendQuery,
 } from './api'
+export {
+  toWhackBalance, balanceGain, type WhackBalanceSource, type WhackBalancePoint, type WhackBalanceCurve,
+} from './balance'
 export {
   toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, toWhackTrashEntry,
   type WhackDataScope, type WhackDataBusy, type WhackTrashScope, type WhackDataSelection, type WhackDataSession,
@@ -36,7 +40,7 @@ export {
   type WhackStakeLog, type WhackStake, type StakeTone, type StakeSummary,
 } from './stake'
 export {
-  BOSS_SLOT, DEFAULT_REGIONS, CLASS_ROLES, OUTCOMES, EFFECT_ROLES, RESULTS, HOLE_STATES, KEYFRAME_MODES,
+  BOSS_SLOT, DRAGON_SLOT, DEFAULT_REGIONS, CLASS_ROLES, OUTCOMES, EFFECT_ROLES, RESULTS, HOLE_STATES, KEYFRAME_MODES,
   EFFECT_FILTERS, KINDS, TREND_AXES, TREND_DIRECTIONS, NUMBER_KEYS, FRACTION_KEYS, ROLE_LABELS, RESULT_LABELS,
   HOLE_STATE_LABELS,
   EFFECT_FILTER_LABELS, KIND_LABELS,

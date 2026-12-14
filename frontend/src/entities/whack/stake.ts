@@ -6,7 +6,8 @@ import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../share
 
 /**
  * 倍率: the game's stake as its own controls show it, and 自动倍率, which keeps it low and raises it only while
- * we are alone at the table with a boss up (backend app/services/whack/hud.py).
+ * we are alone at the table with a boss up (backend app/services/whack/hud.py)。龙头在场时用打龙头的倍率，
+ * 不看桌上有没有别人。
  */
 export type WhackStakeMethod = WhackStakeMethodWire
 export type WhackStakeWhy = WhackStakeWhyWire
@@ -24,7 +25,7 @@ export const STAKE_STATUS_LABELS: Readonly<Record<WhackStakeLog['status'], strin
   done: '切好了', cancelled: '取消了', failed: '没切成',
 }
 
-const WHYS: readonly WhackStakeWhy[] = ['off', 'misfit', 'idle', 'others', 'unsure', 'quiet', 'boss', 'poor']
+const WHYS: readonly WhackStakeWhy[] = ['off', 'misfit', 'idle', 'others', 'unsure', 'quiet', 'boss', 'poor', 'dragon']
 const TAPS: readonly WhackStakeTaps[] = ['all', 'bosses', 'nothing']
 const ORIGINS: readonly WhackStakeOrigin[] = ['auto', 'manual', 'restore']
 const CHANGE_STATES: readonly WhackStakeChange['status'][] = ['waiting', 'running']
@@ -247,11 +248,13 @@ export interface StakeSummary {
   text: string
 }
 
-const WHY_TEXT: Readonly<Record<'others' | 'unsure' | 'quiet' | 'boss', string>> = {
+const WHY_TEXT: Readonly<Record<'others' | 'unsure' | 'quiet' | 'boss' | 'dragon', string>> = {
   others: '桌上有别的玩家',
   unsure: '还不确定桌上有没有别的玩家',
   quiet: '只有自己，没有大怪',
   boss: '只有自己，有大怪在场',
+  // 不看桌上有没有别人：龙头按它自己的倍率打
+  dragon: '龙头在场',
 }
 
 /**

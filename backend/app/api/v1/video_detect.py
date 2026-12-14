@@ -8,7 +8,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import FileResponse
 from starlette.requests import ClientDisconnect
 
-from app.api.deps import StateDep
+from app.api.deps import StateDep, refuse_while_checking_labels
 from app.bootstrap.state import ApplicationState
 from app.core import errors
 from app.schemas.common import error_statuses
@@ -147,10 +147,11 @@ def delete_video_detect_source(state: StateDep) -> VideoDetectSourceDeleteRespon
     response_model=VideoDetectJobResponse,
     status_code=202,
     summary="Start detect + overlay demo video job",
-    description="立即返回；与自动标注/训练导出互斥（本资源侧）。不依赖 workspace。",
+    description="立即返回；与自动标注/训练导出/标注质检互斥（本资源侧）。不依赖 workspace。",
     responses=error_statuses(404, 409, 422, 503),
 )
 def start_video_detect(state: StateDep, body: StartVideoDetectRequest) -> VideoDetectJobResponse:
+    refuse_while_checking_labels(state)
     job = state.video_detect.start(
         source_id=body.source_id,
         confidence=body.confidence,

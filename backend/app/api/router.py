@@ -8,6 +8,7 @@ from app.api.v1.classes import router as classes_router
 from app.api.v1.dataset import router as dataset_router
 from app.api.v1.frames import router as frames_router
 from app.api.v1.health import router as health_router
+from app.api.v1.label_check import router as label_check_router
 from app.api.v1.train_export import router as train_export_router
 from app.api.v1.video_detect import router as video_detect_router
 from app.api.v1.videos import router as videos_router
@@ -24,6 +25,7 @@ for sub_router in (
     videos_router,
     frames_router,
     auto_label_router,
+    label_check_router,
     dataset_router,
     train_export_router,
     video_detect_router,

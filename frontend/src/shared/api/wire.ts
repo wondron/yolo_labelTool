@@ -199,6 +199,110 @@ export interface DetectFrameResponseWire {
   boxes: BoxWire[]
 }
 
+// -- /api/label-check：标注质检 ------------------------------------------------------------------
+
+export type LabelCheckStatusWire = 'loading' | 'running' | 'finished' | 'cancelled' | 'failed'
+
+/**
+ * 一处差异的种类。missing：模型找到了、标注里没有；extra：标注里有、模型没找到；class：位置对得上、类别不同；
+ * shifted：同一类、有重叠但没对齐。
+ */
+export type LabelDifferenceWire = 'missing' | 'extra' | 'class' | 'shifted'
+
+/** 页面先填上的设置：自动标注在这个保存位置上次用的模型（没有就是默认模型）。 */
+export interface LabelCheckChoicesWire {
+  model_path: string
+  confidence: number
+  iou: number
+}
+
+/** 一个类别：比过多少个它的标注框，各种差异各多少处。 */
+export interface LabelCheckClassWire {
+  class_id: number
+  labels: number
+  /** 模型找到了这一类、标注里没有 */
+  missing: number
+  /** 标注了这一类、模型没找到 */
+  extra: number
+  /** 标注是这一类、模型说是别的类 */
+  wrong: number
+  /** 标注和模型都是这一类、但框没对齐 */
+  shifted: number
+}
+
+export interface LabelCheckJobWire {
+  status: LabelCheckStatusWire
+  /** GPU 或 CPU；模型加载完才有 */
+  device: string | null
+  model_path: string
+  confidence: number
+  iou: number
+  video_keys: string[]
+  /** 要比的帧数：所选视频里已标注的帧 */
+  total: number
+  done: number
+  /** 其中和模型对不上的帧数 */
+  differing: number
+  /** 其中图片或标注文件读不出来、没有比的帧数 */
+  unreadable: number
+  /** 比过的标注框数 */
+  boxes: number
+  /** 模型里没有对应的类别：它们的标注框没有比 */
+  skipped_class_ids: number[]
+  skipped_boxes: number
+  counts: Record<LabelDifferenceWire, number>
+  /** 只列出现过的类别 */
+  classes: LabelCheckClassWire[]
+  error: string | null
+  started_at: string
+  finished_at: string | null
+}
+
+export interface LabelCheckResponseWire {
+  ok: true
+  choices: LabelCheckChoicesWire
+  /** 最近一次检查；后端重启后为 null */
+  job: LabelCheckJobWire | null
+}
+
+/** POST /api/label-check：不写任何标注文件。 */
+export interface StartLabelCheckRequestWire {
+  model_path: string
+  confidence: number
+  /** 标注的框和模型的框重叠（IoU）到这个程度才算对上了 */
+  iou: number
+  video_keys: string[]
+}
+
+export interface LabelCheckDifferenceWire {
+  kind: LabelDifferenceWire
+  /** 标注的框；missing 时为 null */
+  label: BoxWire | null
+  /** 模型的框，带置信度；extra 时为 null */
+  found: BoxWire | null
+  /** 两个框的重叠；只有一个框时为 null */
+  iou: number | null
+}
+
+export interface LabelCheckFrameWire {
+  video_key: string
+  index: number
+  /** 这一帧差多少：各处差异的分量之和；列表按它从大到小排 */
+  score: number
+  /** 检查之后这一帧的标注改过了（或跳过、删掉了） */
+  changed: boolean
+  differences: LabelCheckDifferenceWire[]
+}
+
+/** GET /api/label-check/frames：有差异的帧，差得多的在前。 */
+export interface LabelCheckFramesResponseWire {
+  ok: true
+  /** 符合筛选的帧数 */
+  total: number
+  offset: number
+  frames: LabelCheckFrameWire[]
+}
+
 // -- /api/dataset ---------------------------------------------------------------------------
 
 export type SplitModeWire = 'time' | 'video' | 'random'
@@ -413,9 +517,10 @@ export type WhackStakeMethodWire = 'arrows' | 'panel'
  * Why 自动倍率 wants the stake it wants. off: switched off; idle: not tapping; misfit: the picture is of another
  * shape than the one the controls were measured on; others: somebody else is at the table; unsure: not known yet
  * whether somebody is; quiet: alone, no boss up; boss: alone with a boss up; poor: the same, but the balance does
- * not allow the boss stake (or cannot be read).
+ * not allow the boss stake (or cannot be read)；dragon：龙头在场，用打龙头的倍率，不看桌上有没有别人。
  */
-export type WhackStakeWhyWire = 'off' | 'misfit' | 'idle' | 'others' | 'unsure' | 'quiet' | 'boss' | 'poor'
+export type WhackStakeWhyWire =
+  | 'off' | 'misfit' | 'idle' | 'others' | 'unsure' | 'quiet' | 'boss' | 'poor' | 'dragon'
 /** What is tapped at the stake the game shows. */
 export type WhackStakeTapsWire = 'all' | 'bosses' | 'nothing'
 /** auto: 自动倍率; manual: asked for on the page; restore: back to the low stake once tapping is over. */
@@ -430,6 +535,8 @@ export type WhackConfigWire = {
   max_clicks_per_mole: number
   /** A boss takes many more taps than a small mole: a limit of its own. */
   max_clicks_per_boss: number
+  /** 龙头（「龙」的横幅之后进场的那条龙）单独一个上限。 */
+  max_clicks_per_dragon: number
   /**
    * 自动停止：本次点击里，我们打掉的大怪读到的倍数之和减去点在大怪上的下数，达到这个数就停止点击（和按「停止」一样）；
    * 0：不自动停。
@@ -492,6 +599,8 @@ export type WhackConfigWire = {
   stake_low: WhackStakeValueWire
   /** Not below stake_low. */
   stake_boss: WhackStakeValueWire
+  /** 自动倍率：龙头在场时的倍率，不看桌上有没有别人；和 stake_low 谁高谁低都行。 */
+  stake_dragon: WhackStakeValueWire
   /** The balance has to be this many times a stake for it to be played at. */
   stake_bankroll: number
   stake_method: WhackStakeMethodWire
@@ -649,9 +758,12 @@ export type WhackSessionWire = {
 }
 
 export type WhackSlotWire = {
-  /** Hole number from 0; a boss place -2, -3 … in the order of the boss regions; -1 every boss when there are none. */
+  /**
+   * Hole number from 0; a boss place -2, -3 … in the order of the boss regions; -1 every boss when there are none.
+   * -100：龙头的槽位（模型认识「龙头」这一类才有），它不站在哪个位置上。
+   */
   slot: number
-  /** A hole: itself; a boss place: the holes it covers. */
+  /** A hole: itself; a boss place: the holes it covers；龙头的槽位：空。 */
   holes: number[]
   state: WhackHoleStateWire
   class_name: string | null
@@ -1191,6 +1303,35 @@ export type WhackSessionRowWire = {
 export type WhackSessionsResponseWire = {
   ok: true
   sessions: WhackSessionRowWire[]
+}
+
+/** samples：点击进行中存下的余额（变了才存，每秒最多一笔）；clicks：旧记录，用每一下点击前读到的余额。 */
+export type WhackBalanceSourceWire = 'samples' | 'clicks'
+
+export type WhackBalancePointWire = {
+  /** 这一次开始后的秒数。 */
+  t: number
+  balance: number
+}
+
+/** GET /api/whack/sessions/{id}/balance：一次点击的余额曲线。 */
+export type WhackBalanceResponseWire = {
+  ok: true
+  session_id: number
+  started_at: string
+  ended_at: string | null
+  /** 这一次持续了多少秒；还在进行时到最后一条记录或最后一笔余额为止。 */
+  duration_s: number
+  source: WhackBalanceSourceWire
+  /** 余额变了多少次；points 最多约 800 个，更多时按时间分段，每段留头、尾、最低、最高。 */
+  samples: number
+  /** 读到的第一笔余额；一笔都没读到时为 null（end、low、high 也是）。 */
+  start: number | null
+  end: number | null
+  low: number | null
+  high: number | null
+  /** 按时间排；余额没变的不重复给，每个点的余额一直保持到下一个点。 */
+  points: WhackBalancePointWire[]
 }
 
 export type WhackKeyframesWire = {

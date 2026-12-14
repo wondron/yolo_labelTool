@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  ChartColumn, CircleHelp, Clapperboard, Database, Film, FolderCog, FolderOpen, Hammer, Menu, PackageCheck, PanelLeftClose, PanelLeftOpen, RefreshCw, SquareDashedMousePointer, Tags, UploadCloud,
+  ChartColumn, CircleHelp, Clapperboard, Database, Film, FolderCog, FolderOpen, Hammer, Menu, PackageCheck, PanelLeftClose, PanelLeftOpen, RefreshCw, ScanSearch, SquareDashedMousePointer, Tags, UploadCloud,
   WandSparkles, Workflow,
 } from 'lucide-react'
 import { Dialog } from './components/Dialog'
 import { MessageBanner } from './components/MessageBanner'
 import { isLabelling } from './entities/auto-label'
+import { isCheckingLabels } from './entities/label-check'
 import { isTrainExportActive } from './entities/train-export'
 import { isVideoDetectActive } from './entities/video-detect'
 import { isWhackActive } from './entities/whack'
@@ -14,16 +15,17 @@ import { AutoLabelPanel } from './features/auto-label'
 import { BackgroundJobs } from './features/background-jobs'
 import { ClassConfigPanel } from './features/class-config'
 import { DatasetPanel } from './features/dataset-build'
+import { LabelCheckPanel } from './features/label-check'
 import { VideoDetectPanel } from './features/video-detect'
 import { SaveLocationDialog } from './features/save-location'
 import { VideoImportPanel, useUploadQueue } from './features/video-import'
 import { VideoLibraryPanel } from './features/video-library'
 import { WhackActionsPanel, WhackPanel, showSettingsTab } from './features/whack'
 import { WhackDataPanel, type WhackDataRequest } from './features/whack-data'
-import { WhackStatsPanel } from './features/whack-stats'
+import { WhackStatsPanel, showStatsTab } from './features/whack-stats'
 import { useWorkbench } from './features/workbench'
 
-type View = 'annotate' | 'import' | 'videos' | 'classes' | 'auto' | 'dataset' | 'detect' | 'whack' | 'whack-actions' | 'whack-stats' | 'whack-data'
+type View = 'annotate' | 'import' | 'videos' | 'classes' | 'auto' | 'dataset' | 'check' | 'detect' | 'whack' | 'whack-actions' | 'whack-stats' | 'whack-data'
 
 const NAVIGATION = [
   { key: 'annotate' as const, name: '标注工作台', icon: SquareDashedMousePointer, description: '逐帧画框，自动保存' },
@@ -32,6 +34,7 @@ const NAVIGATION = [
   { key: 'classes' as const, name: '类别配置', icon: Tags, description: '要识别的目标' },
   { key: 'auto' as const, name: '自动标注', icon: WandSparkles, description: '用 YOLO26 模型先标一遍，再由人确认' },
   { key: 'dataset' as const, name: '生成数据集', icon: PackageCheck, description: '划分训练集与验证集，用于 YOLO26' },
+  { key: 'check' as const, name: '标注质检', icon: ScanSearch, description: '用训练好的模型把已标注的帧再推理一遍，找出和标注对不上的帧，去改标注' },
   { key: 'detect' as const, name: '检测展示', icon: Film, description: '上传测试视频，逐帧检测并生成带框成片' },
   { key: 'whack' as const, name: '打地鼠', icon: Hammer, description: '连接安卓设备，实时检测并按洞点击地鼠，记下每只打了几下' },
   { key: 'whack-actions' as const, name: '打地鼠动作', icon: Workflow, description: '把一串点击、滑动存成动作：摆到实时画面上点一下就执行，或绑定触发条件（类别、玩家、倍率、余额）自动执行' },
@@ -73,7 +76,7 @@ function readAddress(): { view: View; place: FramePlace } {
 }
 
 export default function App() {
-  const { connection, workspace, problem, classes, videos, autoLabel, trainExport, videoDetect, whack, reconnect, refreshVideos, adoptWorkspace } = useWorkbench()
+  const { connection, workspace, problem, classes, videos, autoLabel, labelCheck, trainExport, videoDetect, whack, reconnect, refreshVideos, adoptWorkspace } = useWorkbench()
   const [{ view, place }, setAddress] = useState(readAddress)
   const [mobileNav, setMobileNav] = useState(false)
   const [navCollapsed, setNavCollapsed] = useState(false)
@@ -141,6 +144,7 @@ export default function App() {
   }
   const running: Partial<Record<View, boolean>> = {
     dataset: isTrainExportActive(trainExport?.job), auto: isLabelling(autoLabel?.job),
+    check: isCheckingLabels(labelCheck?.job),
     detect: isVideoDetectActive(videoDetect?.job),
     whack: isWhackActive(whack),
   }
@@ -171,8 +175,8 @@ export default function App() {
           <div className="topbar-title"><h1>{page.name}</h1><span>YOLO26 视频标注 / {page.description}</span></div>
         </div>
         <div className="topbar-actions">
-          {connection === 'online' && <BackgroundJobs page={view === 'dataset' || view === 'auto' || view === 'detect' || view === 'whack' ? view : 'other'}
-            onDataset={() => navigate('dataset')} onAutoLabel={() => navigate('auto')} onDetect={() => navigate('detect')}
+          {connection === 'online' && <BackgroundJobs page={view === 'dataset' || view === 'auto' || view === 'check' || view === 'detect' || view === 'whack' ? view : 'other'}
+            onDataset={() => navigate('dataset')} onAutoLabel={() => navigate('auto')} onCheck={() => navigate('check')} onDetect={() => navigate('detect')}
             onWhack={() => navigate('whack')} onReview={review} />}
           <button type="button" className="icon-button" title="快捷键" aria-label="快捷键" onClick={() => setHelpOpen(true)}><CircleHelp size={17} /></button>
           <button type="button" className="icon-button" title="保存位置" aria-label="保存位置" disabled={!workspace || queue.running} onClick={() => setLocationOpen(true)}><FolderCog size={17} /></button>
@@ -194,8 +198,11 @@ export default function App() {
           onReview={review} onImport={() => navigate('import')} onTrain={() => navigate('dataset')} />}
         {usable && view === 'dataset' && <DatasetPanel key={workspace.path} onAnnotate={() => annotate()} onAutoLabel={() => navigate('auto')}
           onUseModel={autoLabelWith} />}
+        {usable && view === 'check' && <LabelCheckPanel key={workspace.path} onAnnotate={annotateFrame} onTrain={() => navigate('dataset')}
+          onLabel={() => annotate()} />}
         {connection === 'online' && view === 'detect' && <VideoDetectPanel />}
-        {connection === 'online' && view === 'whack' && <WhackPanel onStats={() => navigate('whack-stats')} onAnnotate={annotate}
+        {connection === 'online' && view === 'whack' && <WhackPanel onStats={() => navigate('whack-stats')}
+          onBalance={() => { showStatsTab('balance'); navigate('whack-stats') }} onAnnotate={annotate}
           onActions={() => navigate('whack-actions')} />}
         {connection === 'online' && view === 'whack-actions' && <WhackActionsPanel onLive={() => navigate('whack')} />}
         {connection === 'online' && view === 'whack-stats' && <WhackStatsPanel onLive={() => navigate('whack')}

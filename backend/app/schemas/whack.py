@@ -31,7 +31,7 @@ HoleStateWire = Literal["empty", "confirmed", "hitting", "beaten", "ended", "coo
 KeyframeModeWire = Literal["all", "uncertain", "none"]
 StakeWire = Literal[100, 1000, 10000, 50000, 100000, 200000]  # 游戏拥有的倍率档位
 StakeMethodWire = Literal["arrows", "panel"]
-StakeWhyWire = Literal["off", "misfit", "idle", "others", "unsure", "quiet", "boss", "poor"]
+StakeWhyWire = Literal["off", "misfit", "idle", "others", "unsure", "quiet", "boss", "poor", "dragon"]
 EffectFilter = Literal["all", "kill_self", "kill_other"]
 KindWire = Literal["small", "boss"]
 TrendAxis = Literal["timeline", "hour"]
@@ -55,6 +55,7 @@ class WhackConfigItem(BaseModel):
     press_ms: int
     max_clicks_per_mole: int = Field(description="每只小怪最多点几下")
     max_clicks_per_boss: int = Field(description="每只大怪最多点几下")
+    max_clicks_per_dragon: int = Field(description="每只龙头（横幅之后进场的龙）最多点几下")
     stop_profit: int = Field(description="本次点击里，我们打掉的大怪的倍数之和减去点在大怪上的下数，达到这个数就自动停止点击"
                                          "（和按「停止」一样）；0：不自动停")
     stop_minutes: int = Field(description="点击满多少分钟就自动停止；0：不按时间停")
@@ -95,6 +96,8 @@ class WhackConfigItem(BaseModel):
                                          "（只点大怪），其余时候用 stake_low；读不出倍率时不点；停止点击后调回 stake_low")
     stake_low: StakeWire = Field(description="自动倍率：平时的倍率，也是桌上有别的玩家时的倍率")
     stake_boss: StakeWire = Field(description="自动倍率：独自打大怪时的倍率；不能低于 stake_low")
+    stake_dragon: StakeWire = Field(description="自动倍率：龙头在场时的倍率，不看桌上有没有别人；比 stake_low 高时同样要余额够"
+                                                " stake_bankroll 倍。游戏里的倍率比它高时先不点，调下来再点")
     stake_bankroll: int = Field(description="自动倍率：余额至少是倍率的多少倍才用这一档；不够就用低一档，直到 stake_low")
     stake_method: StakeMethodWire = Field(description="自动倍率怎么切换：arrows 点倍率两边的箭头，一次一档；"
                                                       "panel 点倍率打开面板直接选，不成再用箭头")
@@ -116,6 +119,7 @@ class WhackConfigPatch(BaseModel):
     press_ms: _limited("press_ms", int) = None
     max_clicks_per_mole: _limited("max_clicks_per_mole", int) = None
     max_clicks_per_boss: _limited("max_clicks_per_boss", int) = None
+    max_clicks_per_dragon: _limited("max_clicks_per_dragon", int) = None
     stop_profit: _limited("stop_profit", int) = None
     stop_minutes: _limited("stop_minutes", int) = None
     stop_gain_wan: _limited("stop_gain_wan", int) = None
@@ -153,6 +157,7 @@ class WhackConfigPatch(BaseModel):
     stake_auto: bool | None = None
     stake_low: StakeWire | None = None
     stake_boss: StakeWire | None = None
+    stake_dragon: StakeWire | None = None
     stake_bankroll: _limited("stake_bankroll", int) = None
     stake_method: StakeMethodWire | None = None
     class_roles: dict[Annotated[str, Field(min_length=1, max_length=100)], ClassRoleWire] | None = None
@@ -425,8 +430,9 @@ class WhackSessionItem(BaseModel):
 
 
 class WhackSlotItem(BaseModel):
-    slot: int = Field(description="洞号从 0 起；大怪位置 -2、-3 …（按 boss_regions 的顺序）；没有大怪位置时大怪都在 -1")
-    holes: list[int] = Field(description="洞：它自己；大怪位置：它占的洞")
+    slot: int = Field(description="洞号从 0 起；大怪位置 -2、-3 …（按 boss_regions 的顺序）；没有大怪位置时大怪都在 -1；"
+                                  "龙头（模型认识这一类才有）是 -100")
+    holes: list[int] = Field(description="洞：它自己；大怪位置：它占的洞；龙头：空")
     state: HoleStateWire
     class_name: str | None
     clicks: int
@@ -808,6 +814,28 @@ class WhackSessionRow(BaseModel):
 class WhackSessionsResponse(BaseModel):
     ok: bool = True
     sessions: list[WhackSessionRow]
+
+
+class WhackBalancePoint(BaseModel):
+    t: float = Field(description="这一次开始后的秒数")
+    balance: int
+
+
+class WhackBalanceResponse(BaseModel):
+    ok: bool = True
+    session_id: int
+    started_at: str
+    ended_at: str | None
+    duration_s: float = Field(description="这一次持续了多少秒；还在进行时到最后一条记录或最后一笔余额为止")
+    source: Literal["samples", "clicks"] = Field(
+        description="samples：点击进行中存下的余额（变了才存，每秒最多一笔）；"
+                    "clicks：有余额曲线之前的记录，用每一下点击前读到的余额（读成 0 的当没读到）")
+    samples: int = Field(description="余额变了多少次；points 最多约 800 个，更多时按时间分段，每段留头、尾、最低、最高")
+    start: int | None = Field(description="这一次读到的第一笔余额；一笔都没读到时为 null（end、low、high 也是）")
+    end: int | None = Field(description="最后一笔")
+    low: int | None
+    high: int | None
+    points: list[WhackBalancePoint] = Field(description="按时间排；余额没变的不重复给，每个点的余额一直保持到下一个点")
 
 
 class WhackKeyframes(BaseModel):

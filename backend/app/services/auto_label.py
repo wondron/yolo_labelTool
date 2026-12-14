@@ -22,6 +22,7 @@ from app.repositories.classes import ClassesRepository
 from app.repositories.labels import Box, LabelsRepository
 from app.repositories.videos import VideosRepository, frame_name
 from app.repositories.workspace import Workspace
+from app.services.train_export import is_allowed_product_path, resolve_user_path
 
 logger = logging.getLogger("auto_label")
 
@@ -142,7 +143,7 @@ def find_model(text: str) -> Path:
     """用户指定的 ONNX 文件。"""
     path = Path(text.strip().strip('"'))  # 资源管理器的 复制文件地址 会在路径两侧加上引号
     if not path.is_absolute():
-        raise errors.model_not_found("请填写模型文件的完整路径，例如 D:\\models\\yolo26.onnx")
+        path = _product_model(path)
     if path.suffix.lower() == ".pt":
         raise errors.model_invalid(f"这是 PyTorch 模型，请先转成 ONNX：yolo export model=\"{path}\" format=onnx")
     try:
@@ -154,6 +155,21 @@ def find_model(text: str) -> Path:
     if path.suffix.lower() != ".onnx":
         raise errors.model_invalid("模型要是 ONNX 格式，扩展名 .onnx")
     return path
+
+
+def _product_model(path: Path) -> Path:
+    """相对路径只认「生成数据集」页给出的写法：相对仓库，在 runs/train 或 backend/config/model 之下。
+
+    那一页不往外给带盘符的路径：页面上「刚导出的」「默认」填进输入框的就是这种写法，照着找。
+    别的相对路径说不清相对哪里，仍然要用户填完整路径。
+    """
+    try:
+        found = resolve_user_path(path)
+    except (OSError, ValueError):  # 任何文件系统都无法容纳的路径
+        found = None
+    if found is None or not is_allowed_product_path(found):
+        raise errors.model_not_found("请填写模型文件的完整路径，例如 D:\\models\\yolo26.onnx")
+    return found
 
 
 class AutoLabelUseCase:

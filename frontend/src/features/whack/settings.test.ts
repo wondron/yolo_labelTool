@@ -7,7 +7,8 @@ import {
   groupClasses, lifeFieldId, markClasses, markTabs, paramFieldId, paramStep, settleLife, settleText, settleWait,
   shownNumber, shownText, stakeProblem, totalMark, typedLife, typedNumber, typedWait, waitFieldId, withDefault,
   withKeyframes, lowconfBandProblem, withLife,
-  withLowconf, withRole, withStakeAuto, withStakeBoss, withStakeLow, withStakeMethod, withText, withWait,
+  withLowconf, withRole, withStakeAuto, withStakeBoss, withStakeDragon, withStakeLow, withStakeMethod, withText,
+  withWait,
   withoutUnreadable, type ParamField, type SettingsEdits,
 } from './settings'
 
@@ -18,7 +19,8 @@ function config(patch: Partial<WhackConfig> = {}): WhackConfig {
   return {
     ...numbers, confidence: 0.35, effectConfidence: 0.3, tapIntervalMs: 150, holeIntervalMs: 350, pressMs: 40,
     lowconfMin: 0.15, lowconfMax: 0.5, stakeBankroll: 500,
-    keyframes: 'all', lowconf: true, stakeAuto: false, stakeLow: 100, stakeBoss: 1000, stakeMethod: 'arrows',
+    keyframes: 'all', lowconf: true, stakeAuto: false, stakeLow: 100, stakeBoss: 1000, stakeDragon: 100,
+    stakeMethod: 'arrows',
     classRoles: { 狮子: 'boss', 狮子打掉: 'boss_hit', 小怪打掉: 'kill_self', 龙: 'skip' },
     classLifeMs: { 老鼠: 10600, 狮子: 51400 },
     classWaitMs: { 狮子: 1500 },
@@ -238,6 +240,8 @@ describe('自动倍率', () => {
     expect(withStakeLow(edits({ stakeLow: 1000 }), 100, STATE)).toEqual(NO_EDITS)
     expect(withStakeBoss(NO_EDITS, 50000, STATE).stakeBoss).toBe(50000)
     expect(withStakeBoss(edits({ stakeBoss: 50000 }), 1000, STATE)).toEqual(NO_EDITS)
+    expect(withStakeDragon(NO_EDITS, 1000, STATE).stakeDragon).toBe(1000)
+    expect(withStakeDragon(edits({ stakeDragon: 1000 }), 100, STATE)).toEqual(NO_EDITS)
     expect(withStakeMethod(NO_EDITS, 'panel', STATE).stakeMethod).toBe('panel')
     expect(withStakeMethod(edits({ stakeMethod: 'panel' }), 'arrows', STATE)).toEqual(NO_EDITS)
   })
@@ -250,6 +254,14 @@ describe('自动倍率', () => {
     expect(stakeProblem(edits({ stakeBoss: 100 }), STATE)).toBeNull()
     const high: typeof STATE = { ...STATE, config: { ...STATE.config, stakeLow: 1000, stakeBoss: 10000 } }
     expect(stakeProblem(edits({ stakeBoss: 100 }), high)).toBe('独自打大怪时的倍率不能低于平时的倍率')
+  })
+
+  it('龙头的倍率和另外两个谁高谁低都行', () => {
+    const high: typeof STATE = { ...STATE, config: { ...STATE.config, stakeLow: 1000, stakeBoss: 10000 } }
+    expect(stakeProblem(edits({ stakeDragon: 100 }), high)).toBeNull()
+    expect(stakeProblem(edits({ stakeDragon: 200000 }), high)).toBeNull()
+    expect(markTabs(edits({ stakeDragon: 200000 }), high).stake).toEqual({ changed: 1, invalid: 0 })
+    expect(firstInvalid(edits({ stakeDragon: 200000 }), high)).toBeNull()
   })
 
   it('counts on its page, and is found there when it cannot be saved', () => {
@@ -268,6 +280,9 @@ describe('自动倍率', () => {
       .toEqual({ stakeAuto: true, stakeBoss: 10000, stakeBankroll: 10 })
     expect(buildPatch(edits({ stakeAuto: false, stakeLow: 100, stakeBoss: 1000, stakeMethod: 'arrows' }), STATE)).toEqual({})
     expect(buildPatch(edits({ stakeMethod: 'panel', stakeLow: 1000 }), STATE)).toEqual({ stakeMethod: 'panel', stakeLow: 1000 })
+    // 龙头的倍率：和保存的一样就不发
+    expect(buildPatch(edits({ stakeDragon: 1000 }), STATE)).toEqual({ stakeDragon: 1000 })
+    expect(buildPatch(edits({ stakeDragon: 100 }), STATE)).toEqual({})
   })
 })
 

@@ -1,0 +1,32 @@
+import { checked, requestJson } from '../../shared/api'
+import {
+  framesQuery, toLabelCheck, toLabelCheckFrames, toStartRequest,
+  type LabelCheck, type LabelCheckChoices, type LabelCheckFilter, type LabelCheckFrames,
+} from './model'
+
+/** 先填上的设置，和最近一次检查的进度、汇总。 */
+export async function getLabelCheck(signal?: AbortSignal): Promise<LabelCheck> {
+  const action = '读取标注质检状态'
+  return checked(toLabelCheck(await requestJson('/api/label-check', { signal, action })), action)
+}
+
+/** 一开始就返回；后端不写任何标注文件。自动标注、检测展示在进行或打地鼠连着设备时后端会拒绝。 */
+export async function startLabelCheck(choices: LabelCheckChoices, videoKeys: readonly string[]): Promise<LabelCheck> {
+  const action = '开始标注质检'
+  return checked(toLabelCheck(await requestJson('/api/label-check', { method: 'POST', json: toStartRequest(choices, videoKeys), action })), action)
+}
+
+/** 比完手上这一帧就停，已比出的结果保留。 */
+export async function stopLabelCheck(): Promise<LabelCheck> {
+  const action = '停止标注质检'
+  return checked(toLabelCheck(await requestJson('/api/label-check', { method: 'DELETE', action })), action)
+}
+
+/** 最近一次检查里和模型对不上的帧，差得多的在前；检查进行中读到的是已比出的。 */
+export async function listLabelCheckFrames(
+  filter: LabelCheckFilter, offset: number, limit: number, signal?: AbortSignal,
+): Promise<LabelCheckFrames> {
+  const action = '读取有差异的帧'
+  const path = `/api/label-check/frames?${framesQuery(filter, offset, limit)}`
+  return checked(toLabelCheckFrames(await requestJson(path, { signal, action })), action)
+}

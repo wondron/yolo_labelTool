@@ -10,7 +10,8 @@
 空间。
 
 可以请求三种内容：按 id 指定的场次、全部，或一段时间，即在这段时间内
-首次出现的地鼠以及落在它们身上的点击。一天中的某个时刻通过场次的 started_at 和 t_start
+首次出现的地鼠以及落在它们身上的点击（那段时间里读到的余额，即余额曲线的点，也随着走）。
+一天中的某个时刻通过场次的 started_at 和 t_start
 换算成场次时钟上的时刻；在其场次开始时就已经在场上的地鼠归到
 场次开始时，与统计时间线上一样。被一段时间弄得一只地鼠都不剩的场次
 整个移出；仍保留一些地鼠的场次会把这段时间记入 purges，并且它不再计入
@@ -74,6 +75,10 @@ CREATE TABLE IF NOT EXISTS taken (
 # （bonus_events）也有 session_id 和 t_appear，按同样的规则随着走。
 _PICKED = ("EXISTS (SELECT 1 FROM temp.picked p WHERE p.session_id = {m}.session_id"
            " AND (p.low IS NULL OR {m}.t_appear >= p.low) AND (p.high IS NULL OR {m}.t_appear < p.high))")
+# 余额曲线的点（balance_samples）按读到它的时间随着走：场次整个移出时全部，只移出一段时间时落在那一段里的。
+# {m} 是 balance_samples 的表名或别名。
+_SAMPLED = ("EXISTS (SELECT 1 FROM temp.picked p WHERE p.session_id = {m}.session_id"
+            " AND (p.low IS NULL OR {m}.t >= p.low) AND (p.high IS NULL OR {m}.t < p.high))")
 _WHOLE = ("(SELECT s.id FROM trash.sessions s LEFT JOIN trash.taken t ON t.session_id = s.id"
           " WHERE COALESCE(t.whole, 1) = 1)")
 _SESSIONS = (
@@ -546,9 +551,9 @@ class Cleanup:
 
     # -- 移出 ---------------------------------------------------------------------------
 
-    def _copy(self, folder: Path, parts: list[Part]) -> tuple[int, int, int, int, int]:
+    def _copy(self, folder: Path, parts: list[Part]) -> tuple[int, int, int, int, int, int]:
         """把计划要移出的内容复制到条目的数据库并在那里提交：要从 whack.db 离开的
-        点击、地鼠、随机奖励、purges 和场次。"""
+        点击、地鼠、随机奖励、余额曲线的点、purges 和场次。"""
         with closing(sqlite3.connect(folder / DB_NAME, isolation_level=None)) as entry:
             entry.executescript(ENTRY_TABLES)
             entry.execute("ATTACH DATABASE ? AS live", (str(self.store.path),))
@@ -568,12 +573,15 @@ class Cleanup:
             columns = _shared(entry, "bonus_events", "main", "live")
             bonuses = entry.execute(f"INSERT INTO main.bonus_events ({columns}) SELECT {columns}"
                                     f" FROM live.bonus_events b WHERE {_PICKED.format(m='b')}").rowcount
+            columns = _shared(entry, "balance_samples", "main", "live")
+            samples = entry.execute(f"INSERT INTO main.balance_samples ({columns}) SELECT {columns}"
+                                    f" FROM live.balance_samples b WHERE {_SAMPLED.format(m='b')}").rowcount
             columns = _shared(entry, "purges", "main", "live")
             purges = entry.execute(f"INSERT INTO main.purges ({columns}) SELECT {columns} FROM live.purges"
                                    f" WHERE session_id IN {whole}").rowcount
             sessions = entry.execute(f"SELECT COUNT(*) FROM main.sessions WHERE id IN {whole}").fetchone()[0]
             entry.execute("COMMIT")
-        return clicks, moles, bonuses, purges, sessions
+        return clicks, moles, bonuses, samples, purges, sessions
 
     def _move_out(self, folder: Path, parts: list[Part]) -> int:
         """被移出内容的关键帧随之进入条目；无法移动的数量。"""
@@ -630,12 +638,15 @@ class Cleanup:
                                      f" WHERE {_PICKED.format(m='m')})").rowcount,
                         live.execute(f"DELETE FROM mole_events WHERE {_PICKED.format(m='mole_events')}").rowcount,
                         live.execute(f"DELETE FROM bonus_events WHERE {_PICKED.format(m='bonus_events')}").rowcount,
+                        live.execute("DELETE FROM balance_samples"
+                                     f" WHERE {_SAMPLED.format(m='balance_samples')}").rowcount,
                         live.execute(f"DELETE FROM purges WHERE session_id IN {whole}").rowcount,
                         live.execute(f"DELETE FROM sessions WHERE id IN {whole}").rowcount,
                     )
                     if deleted != copied:
                         raise errors.internal_error(
-                            f"purge: copied {copied} (taps, moles, bonuses, purges, sessions) but would delete {deleted}")
+                            f"purge: copied {copied} (taps, moles, bonuses, balances, purges, sessions)"
+                            f" but would delete {deleted}")
                     now = _now()
                     live.executemany(
                         "INSERT INTO purges (session_id, t_from, t_to, trash, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -717,6 +728,9 @@ class Cleanup:
                         columns = _shared(live, "bonus_events", "main", "trash")
                         live.execute(f"INSERT OR IGNORE INTO main.bonus_events ({columns}) SELECT {columns}"
                                      " FROM trash.bonus_events")
+                        columns = _shared(live, "balance_samples", "main", "trash")
+                        live.execute(f"INSERT OR IGNORE INTO main.balance_samples ({columns}) SELECT {columns}"
+                                     " FROM trash.balance_samples")
                         # 这个条目所代表的时间段重新计入；整个场次的那些已随之恢复
                         live.execute("DELETE FROM main.purges WHERE trash = ?", (name,))
                         columns = _shared(live, "purges", "main", "trash", skip=("id",))
@@ -734,6 +748,8 @@ class Cleanup:
                             " (SELECT 1 FROM main.clicks c WHERE c.mole_id = t.mole_id AND c.n = t.n)",
                             "SELECT COUNT(*) FROM trash.bonus_events t"
                             " WHERE NOT EXISTS (SELECT 1 FROM main.bonus_events b WHERE b.id = t.id)",
+                            "SELECT COUNT(*) FROM trash.balance_samples t WHERE NOT EXISTS"
+                            " (SELECT 1 FROM main.balance_samples b WHERE b.session_id = t.session_id AND b.t = t.t)",
                         ))
                         if missing:
                             raise errors.whack_data_conflict(

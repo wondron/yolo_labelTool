@@ -28,6 +28,23 @@ class AutoLabelStatus(StrEnum):
     FAILED = "failed"  # 原因在 error
 
 
+class LabelCheckStatus(StrEnum):
+    LOADING = "loading"  # 正在加载模型
+    RUNNING = "running"  # 正在逐帧比对
+    FINISHED = "finished"
+    CANCELLED = "cancelled"  # 被停止，已比过的保留
+    FAILED = "failed"  # 原因在 error
+
+
+class LabelDifference(StrEnum):
+    """标注质检：一帧里标注和模型对不上的一处。"""
+
+    MISSING = "missing"  # 模型找到了、标注里没有：可能漏标
+    EXTRA = "extra"  # 标注里有、模型没找到：可能多标，也可能模型还认不出
+    CLASS = "class"  # 位置对得上、类别不同：可能标错了类别
+    SHIFTED = "shifted"  # 同一类、有重叠但对不齐：框的位置或大小差得多
+
+
 class SplitMode(StrEnum):
     """训练集 / 验证集的划分方式。同一段视频里相邻的帧几乎一样，要避免它们分到两边。"""
 

@@ -62,6 +62,7 @@ from app.services.whack.config import DEFAULT_HOLES, NO_SETTLEMENT, ConfigFiles,
 from app.services.whack.flows import SURE_S, Flow, FlowStep, FlowWatcher, Sighting, Table, Trigger, met
 from app.services.whack.hud import (
     BOSSES,
+    DRAGON,
     IDLE,
     MISFIT,
     NOTHING,
@@ -252,6 +253,8 @@ _STOP_HOLD_S = 2.0
 # 该停的时候屏幕上有奖励页、或者正在执行动作：先等它们完，最多等这么久。确认的时候一直读不到余额（奖励页遮住了
 # 控件）也最多等这么久，之后按最后读到的停
 _STOP_DEFER_S = 20.0
+# 余额曲线：场次进行中读到的余额变了就存一笔，最多每这么久一笔（每点一下余额都变，一秒好几下）
+_BALANCE_SAMPLE_S = 1.0
 
 
 @dataclass(eq=False, slots=True)
@@ -338,6 +341,10 @@ class _Session:
     # 动作完，_STOP_DEFER_S）
     balance_start: int | None = None
     balance: int | None = None
+    t_balance: float | None = None  # 最近读到余额的那一帧
+    # 余额曲线（store.balance）：最近存下的一笔，和它是哪一帧的
+    sampled: int | None = None
+    t_sampled: float = -math.inf
     t_holding: float | None = None
     holding: tuple[str, str] | None = None
     due: tuple[str, str] | None = None
@@ -693,6 +700,9 @@ class WhackEngine:
         if self._run is not None:
             for settled in self._run.tracker.end_session(t):
                 self._record(settled)
+        if session.balance is not None and session.t_balance is not None:
+            # 最后读到的余额：这一场的曲线停在它上面，哪怕它离上一笔不到 _BALANCE_SAMPLE_S
+            self._sample_balance(session, session.t_balance, session.balance, last=True)
         self.store.end_session(session.id, t)
         logger.info("whack session %d ended: %d taps, %d killed, %d stolen, %d escaped, %d uncertain, "
                     "balance %s → %s", session.id, session.taps, session.killed, session.stolen, session.escaped,
@@ -961,7 +971,8 @@ class WhackEngine:
                 run.stake_want_since = frame.t
             have = run.hud.stake_at(frame.t) if run.hud_fits else None
             run.stake_want, run.stake_why = want, why
-            run.stake_may = None if want is None else tappable(have, want, config.stake_low)
+            run.stake_may = (None if want is None
+                             else tappable(have, want, config.stake_low, only=why == DRAGON))
             run.trigger_states = self._trigger_states(run, frame, found)
             # 在自动停止（确认要不要停，或者等奖励页和动作完）：什么都不再开始，触发条件照常计时
             stopping = session is not None and session.stopping
@@ -982,7 +993,7 @@ class WhackEngine:
                     targets = [target for target in run.tracker.targets() if target.t_ready <= frame.t]
                     if run.stake_may == NOTHING:
                         targets = []
-                    elif run.stake_may == BOSSES:  # 大怪站在大怪位置上：小于 0 的槽位
+                    elif run.stake_may == BOSSES:  # 大怪站在大怪位置上：小于 0 的槽位（龙头的槽位也是）
                         targets = [target for target in targets if target.slot < 0]
                     target = self._scheduler.pick(targets, now, config)
                     if target is not None:
@@ -1008,6 +1019,8 @@ class WhackEngine:
         奖励照常记上，动作不会做到一半，调回平时的倍率时控件看得见。确认了就算数：等的时候余额读不到、又回到
         线内也照样停。从确认要不要停起就不点了（session.stopping）。停了为 True。"""
         balance = self._see_balance(run, session, t)
+        if balance is not None:
+            self._sample_balance(session, t, balance)
         if session.due is None:
             why = self._stop_why(run, session, balance, t, now, config)
             if why is None:
@@ -1070,8 +1083,16 @@ class WhackEngine:
         if session.balance_start is None:
             session.balance_start = state.balance
             logger.info("whack session %d: the balance at the start is %d", session.id, state.balance)
-        session.balance = state.balance
+        session.balance, session.t_balance = state.balance, t
         return state.balance
+
+    def _sample_balance(self, session: _Session, t: float, balance: int, *, last: bool = False) -> None:
+        """持锁：把在 t 读到的余额存进这一场的余额曲线。余额变了才存，而且最多每 _BALANCE_SAMPLE_S 秒一笔
+        （每点一下它都变）；last：场次结束时补上最后读到的，不管离上一笔多近。"""
+        if balance == session.sampled or (not last and t - session.t_sampled < _BALANCE_SAMPLE_S):
+            return
+        session.sampled, session.t_sampled = balance, t
+        self.store.balance(session.id, t, balance)
 
     @staticmethod
     def _balance_why(run: _Run, session: _Session, balance: int, t: float,
@@ -1448,7 +1469,8 @@ class WhackEngine:
         if not run.hud_fits:
             return None, MISFIT
         return wanted(run.hud, t, low=config.stake_low, boss=config.stake_boss, bankroll=config.stake_bankroll,
-                      boss_up=run.tracker.boss_up())
+                      boss_up=run.tracker.boss_up(),
+                      dragon=config.stake_dragon if run.tracker.dragon_up() else None)
 
     @staticmethod
     def _stake_due(run: _Run, t: float, now: float, want: int, have: int | None) -> bool:
@@ -1880,6 +1902,12 @@ class WhackEngine:
     def connected(self) -> bool:
         with self._lock:
             return self._run is not None
+
+    @property
+    def holds_model(self) -> bool:
+        """连着设备，或者正在连：模型加载了（或正在加载），显卡在用。"""
+        with self._lock:
+            return self._run is not None or self._state is WhackState.CONNECTING
 
     def frame_size(self) -> tuple[int, int] | None:
         with self._lock:

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackConfigWire, WhackStakeWire, WhackStatusWire } from '../../shared/api'
 import {
-  balanceStopText, bonusNote, bonusSource, bossNet, moneyText, sessionGain, signedWhole,
+  DRAGON_SLOT, balanceStopText, bonusNote, bonusSource, bossNet, moneyText, sessionGain, signedWhole,
   clampTunable, evidenceNote, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, payoutCell,
   parseWait, payoutSource, payoutText, reasonLabel, resultOf, waitText,
   slotLabel, statusTitle,
@@ -80,13 +80,15 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
 
 const CONFIG: WhackConfigWire = {
   confidence: 0.35, effect_confidence: 0.3, tap_interval_ms: 150, hole_interval_ms: 350,
-  press_ms: 40, max_clicks_per_mole: 80, max_clicks_per_boss: 200, stop_profit: 0, stop_minutes: 120,
+  press_ms: 40, max_clicks_per_mole: 80, max_clicks_per_boss: 200, max_clicks_per_dragon: 240, stop_profit: 0,
+  stop_minutes: 120,
   stop_gain_wan: 500, stop_gain_pct: 0, stop_loss_wan: 0, stop_loss_pct: 30, appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
   switch_ms: 800, cooldown_ms: 300, effect_wait_ms: 1500, effect_lead_ms: 600, effect_margin: 0.25,
   reward_wait_ms: 3000, plain_payout: 85, life_tolerance_ms: 1000, dragon_stay_ms: 5000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
   scene_change_ms: 400, keyframes: 'all', preview_fps: 12, clip_seconds: 10, clip_fps: 10,
   lowconf: true, lowconf_min: 0.15, lowconf_max: 0.5, lowconf_gap_s: 2, lowconf_max_frames: 500,
-  stake_auto: false, stake_low: 100, stake_boss: 1000, stake_bankroll: 500, stake_method: 'arrows',
+  stake_auto: false, stake_low: 100, stake_boss: 1000, stake_dragon: 10000, stake_bankroll: 500,
+  stake_method: 'arrows',
   class_roles: { 小怪打掉: 'kill_self', 小怪被抢: 'kill_other', 龙: 'skip', 狮子打掉: 'boss_hit', 狮子奖励: 'boss_reward',
     钥匙奖励: 'bonus' },
   class_life_ms: { 老鼠: 10600, 狮子: 51400, 狼人: 0 },
@@ -262,6 +264,9 @@ describe('whack status', () => {
     expect(slotLabel(-2, [{ slot: -2, holes: [0, 1] }])).toBe('大怪 1·2')
     expect(slotLabel(-1)).toBe('大怪')
     expect(slotLabel(9)).toBe('10 号洞')
+    // 龙头有它自己的槽位，不在哪个大怪位置上
+    expect(slotLabel(DRAGON_SLOT)).toBe('龙头')
+    expect(slotLabel(-100, [{ slot: -100, holes: [0, 1] }])).toBe('龙头')
   })
 
   it('says why a mole is uncertain', () => {
@@ -306,6 +311,8 @@ describe('whack config', () => {
       state.config.lowconfMaxFrames]).toEqual([true, 0.15, 0.5, 2, 500])
     expect([state.config.stakeAuto, state.config.stakeLow, state.config.stakeBoss, state.config.stakeBankroll,
       state.config.stakeMethod]).toEqual([false, 100, 1000, 500, 'arrows'])
+    // 龙头：它自己的点击上限和倍率
+    expect([state.config.maxClicksPerDragon, state.config.stakeDragon]).toEqual([240, 10000])
   })
 
   it('rejects stakes the game does not have, and a way to change them it does not know', () => {
@@ -313,6 +320,9 @@ describe('whack config', () => {
     expect(toWhackConfigState(body({}))).not.toBeNull()
     expect(toWhackConfigState(body({ stake_low: 500 }))).toBeNull()
     expect(toWhackConfigState(body({ stake_boss: '1000' }))).toBeNull()
+    expect(toWhackConfigState(body({ stake_dragon: 300 }))).toBeNull()
+    expect(toWhackConfigState(body({ stake_dragon: undefined }))).toBeNull()
+    expect(toWhackConfigState(body({ max_clicks_per_dragon: undefined }))).toBeNull()
     expect(toWhackConfigState(body({ stake_method: 'swipe' }))).toBeNull()
     expect(toWhackConfigState(body({ stake_auto: 1 }))).toBeNull()
   })
@@ -338,6 +348,8 @@ describe('whack config', () => {
       stake_auto: true, stake_boss: 10000, stake_bankroll: 300, stake_method: 'panel',
     })
     expect(toConfigPatch({ stakeLow: 1000 })).toEqual({ stake_low: 1000 })
+    expect(toConfigPatch({ stakeDragon: 1000, maxClicksPerDragon: 150 }))
+      .toEqual({ stake_dragon: 1000, max_clicks_per_dragon: 150 })
     expect(toConfigPatch({ classWaitMs: { 狮子: 1750, 腾蛇: 2000 } })).toEqual({ class_wait_ms: { 狮子: 1750, 腾蛇: 2000 } })
     expect(state.config.clipSeconds).toBe(10)
   })

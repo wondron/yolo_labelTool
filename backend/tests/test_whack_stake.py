@@ -16,13 +16,16 @@ from app.core.enums import ClassRole, MoleOutcome
 from app.services.whack import engine as engine_module
 from app.services.whack.hud import DEFAULT_HUD
 from app.services.whack.store import WhackStore
-from app.services.whack.tracker import Tracker
+from app.services.whack.tracker import DRAGON_SLOT, Tracker
 from tests.test_whack_api import WhackCase
 from tests.test_whack_store import INFO, click, settled
 from tests.whack_support import (
     BEAR,
     BOSS_BOXES,
     DOG,
+    DRAGON_HEAD,
+    DRAGON_HEAD_BOX,
+    DRAGON_NAMES,
     FAST_CONFIG,
     FRAME,
     LION,
@@ -734,6 +737,201 @@ class PayoutCase(StakeCase):
         self.assertEqual([event["payout"] for event in self.events(session)], [60.0, None])
 
 
+class DragonCase(StakeCase):
+    """龙头，端到端：「龙」的横幅 → 龙头出来 → 先等 → 按打龙头的倍率点 → 打掉后直接是「奖励结算」→ 牌子上的数
+    除以那时的倍率，记到它的记录上。模型认识「龙头」（DRAGON_NAMES）。"""
+
+    def dragon(self, *, hits: int = 6, at: float = 2.0, amount: int = 9_500, **table) -> FakeGame:
+        """0.3 s 一只老鼠，1.0 s 横幅，at 秒龙头出来（要挨 hits 下），打掉后结算牌子上是 amount。"""
+        game = self.game([Spawn(0.3, 0, MOUSE, 2), Spawn(at, DRAGON_SLOT, DRAGON_HEAD, hits, lifetime=LONG)], **table)
+        game.banners = [1.0]
+        game.settlements = {DRAGON_HEAD: amount}
+        return game
+
+    def on_head(self, game: FakeGame) -> list[float]:
+        """落在龙头上的点击的游戏时间。"""
+        x1, y1, x2, y2 = DRAGON_HEAD_BOX
+        return [at for (fx, fy), at in zip(list(game.taps), list(game.tapped_at), strict=False)
+                if x1 <= fx <= x2 and y1 <= fy <= y2]
+
+    def test_a_dragon_head_is_tapped_after_its_wait_and_paid_by_its_settlement(self) -> None:
+        """自动倍率关着：龙头按游戏里现有的倍率点。出来后先等（这里 0.6 s）；打掉后结算牌子上的 9,500 除以
+        倍率 100 是 95 倍。它和大怪一样记：槽位 -100，算进大怪的下数和倍数。"""
+        game = self.dragon()
+        response = self.client.put("/api/whack/config", json={**FAST_CONFIG, "class_wait_ms": {"龙头": 600}})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.connect(game, GameDetector(game, names=DRAGON_NAMES))
+        session = self.begin()
+        status = self.wait_for(lambda status: any(slot["slot"] == DRAGON_SLOT and slot["state"] != "empty"
+                                                  for slot in status["slots"]))
+        [slot] = [slot for slot in status["slots"] if slot["slot"] == DRAGON_SLOT]
+        self.assertEqual((slot["holes"], slot["class_name"]), ([], "龙头"))
+        self.assertNotIn(DRAGON_SLOT, [region["slot"] for region in status["layout"]["regions"]])  # 不是大怪位置
+        status = self.wait_for(lambda status: any(item["reward"] is not None for item in status["recent"]), timeout=15)
+        [recent] = [item for item in status["recent"] if item["class_name"] == "龙头"]
+        self.assertEqual((recent["slot"], recent["outcome"], recent["effect_role"], recent["effect_class"]),
+                         (DRAGON_SLOT, "killed", "kill_self", "奖励结算"))
+        self.assertEqual((recent["reward"], recent["reward_stake"], recent["payout"]), (9_500, 100, 95.0))
+        self.assertEqual({name: status["session"][name] for name in ("boss_taps", "boss_kills", "boss_paid", "boss_payout")},
+                         {"boss_taps": 6, "boss_kills": 1, "boss_paid": 1, "boss_payout": 95.0})
+        taps = self.on_head(game)
+        self.assertEqual(len(taps), 6)
+        self.assertGreaterEqual(taps[0], 2.0 + 0.6 - 1e-6)  # 出来后先等
+        self.assertEqual([(kill.class_id, kill.taps) for kill in game.kills], [(MOUSE, 2), (DRAGON_HEAD, 6)])
+        self.client.post("/api/whack/stop")
+        [head] = [event for event in self.events(session) if event["class_name"] == "龙头"]
+        self.assertEqual((head["slot"], head["outcome"], head["effect_role"], head["effect_class"], head["clicks"]),
+                         (DRAGON_SLOT, "killed", "kill_self", "奖励结算", 6))
+        self.assertEqual((head["reward"], head["reward_stake"], head["payout"]), (9_500, 100, 95.0))
+        bosses = self.client.get("/api/whack/events", params={"session_id": session, "kind": "boss"}).json()["events"]
+        self.assertEqual([event["class_name"] for event in bosses], ["龙头"])  # 在记录里算大怪
+        stats = self.client.get("/api/whack/stats", params={"session_id": session}).json()
+        by_name = {item["class_name"]: item["payout"] for item in stats["classes"]}
+        self.assertEqual(by_name["龙头"], {"samples": 1, "read": 1, "left_out": 0, "mean": 95.0, "median": 95.0,
+                                         "min": 95.0, "max": 95.0})
+
+    def test_the_dragon_head_is_played_at_its_own_stake(self) -> None:
+        """开着自动倍率，平时 1,000、打龙头 100，桌上还有别人：龙头在场就调到 100（不看桌上有没有别人），调下来
+        之前一下都不点它；打掉以后调回 1,000。"""
+        game = self.dragon(hits=8, at=2.6, stake=1000, seats=[None, 1000])
+        self.auto(stake_low=1000, stake_boss=1000, stake_dragon=100, class_wait_ms={"龙头": 300})
+        self.connect(game, GameDetector(game, names=DRAGON_NAMES))
+        self.begin()
+        status = self.wait_for(lambda status: status["stake"]["why"] == "dragon" and status["stake"]["current"] == 100)
+        self.assertEqual((status["stake"]["wanted"], status["stake"]["others"]), (100, 1))
+        status = self.wait_for(lambda status: any(item["reward"] is not None for item in status["recent"]), timeout=20)
+        [recent] = [item for item in status["recent"] if item["class_name"] == "龙头"]
+        self.assertEqual((recent["reward"], recent["reward_stake"], recent["payout"]), (9_500, 100, 95.0))
+        self.assertEqual([stake for class_id, stake in game.costs if class_id == DRAGON_HEAD], [100] * 8)
+        self.assertEqual({stake for class_id, stake in game.costs if class_id == MOUSE}, {1000})
+        status = self.wait_for(lambda status: status["stake"]["current"] == 1000 and status["stake"]["changing"] is None
+                               and status["stake"]["why"] != "dragon", timeout=15)
+        self.assertEqual((game.table.taps, game.table.stake), (["down", "up"], 1000))
+        self.assertEqual(status["stake"]["why"], "others")
+
+    def test_a_dragon_stake_above_the_low_one_needs_the_balance(self) -> None:
+        """打龙头的倍率比平时的高：和大怪的倍率一样要余额够（这里 500 倍），够就调上去只点它，不够就留在平时的。"""
+        for balance, played in ((843_000, 1000), (300_000, 100)):
+            with self.subTest(balance=balance):
+                game = self.dragon(hits=6, at=2.6, balance=balance)
+                self.auto(stake_dragon=1000, class_wait_ms={"龙头": 1200})
+                self.connect(game, GameDetector(game, names=DRAGON_NAMES))
+                self.begin()
+                status = self.wait_for(lambda status: status["stake"]["why"] == "dragon"
+                                       and status["stake"]["current"] == played and status["stake"]["sure"])
+                self.assertEqual(status["stake"]["wanted"], played)
+                self.wait_for(lambda status: any(kill.class_id == DRAGON_HEAD for kill in game.kills), timeout=20)
+                self.assertEqual([stake for class_id, stake in game.costs if class_id == DRAGON_HEAD], [played] * 6)
+                self.client.post("/api/whack/disconnect")
+                self.wait_for(lambda status: status["state"] == "idle")
+
+
+class BalanceCurveCase(StakeCase):
+    """每一场的余额曲线，端到端：场次进行中读到的余额变了就存一笔（最多每 _BALANCE_SAMPLE_S 秒一笔），停止时补上
+    最后读到的；页面从 GET /api/whack/sessions/{id}/balance 读它。假游戏的余额一开始是 843,000。"""
+
+    play = PayoutCase.play
+
+    def tapping(self) -> tuple[FakeGame, int]:
+        """一只一直在、打不死的小狗，一直有得点。读到本金以后才返回。"""
+        game, session = self.play([Spawn(0.3, 9, DOG, 999, lifetime=LONG)], stake=100)
+        self.wait_for(lambda status: (status["session"] or {}).get("balance_start") == 843_000)
+        return game, session
+
+    def curve(self, session: int) -> dict:
+        self.assertTrue(self.engine.store.flush())
+        self.assertIsNone(self.engine.store.error)
+        response = self.client.get(f"/api/whack/sessions/{session}/balance")
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def balances(self, session: int) -> list[int]:
+        return [point["balance"] for point in self.curve(session)["points"]]
+
+    def rows(self, session: int) -> int:
+        """库里为这一场存了多少笔余额（读曲线时余额没变的不重复给，这里数的是存下的）。"""
+        self.assertTrue(self.engine.store.flush())
+        connection = sqlite3.connect(self.engine.store.path)
+        try:
+            return connection.execute("SELECT COUNT(*) FROM balance_samples WHERE session_id = ?",
+                                      (session,)).fetchone()[0]
+        finally:
+            connection.close()
+
+    def test_the_balance_is_kept_while_tapping(self) -> None:
+        """每点一下游戏扣一个倍率：曲线从本金一路往下，每秒最多一笔，最后一笔是停止时读到的余额。"""
+        game, session = self.tapping()
+        game.table.charge = True
+        time.sleep(2.6)
+        self.client.post("/api/whack/stop")
+        last = self.status()["last_session"]
+        curve = self.curve(session)
+        points = curve["points"]
+        balances = [point["balance"] for point in points]
+        self.assertEqual((curve["source"], curve["session_id"]), ("samples", session))
+        self.assertEqual((balances[0], balances[-1]), (843_000, last["balance"]))
+        self.assertLess(last["balance"], 843_000)
+        self.assertEqual(balances, sorted(set(balances), reverse=True))  # 只扣不加，没变的不重复
+        self.assertGreaterEqual(len(points), 3)
+        self.assertLessEqual(len(points), 5)  # 约 3 秒：每秒最多一笔，加上停止时补的
+        # 停止时补的那一笔可以离上一笔很近，其余的至少隔 _BALANCE_SAMPLE_S
+        gaps = [later["t"] - earlier["t"] for earlier, later in zip(points, points[1:-1])]
+        self.assertTrue(all(gap >= 0.99 for gap in gaps), gaps)
+        self.assertEqual((curve["start"], curve["end"], curve["low"], curve["high"], curve["samples"]),
+                         (843_000, last["balance"], last["balance"], 843_000, len(points)))
+        self.assertLess(points[0]["t"], 0.5)  # 第一笔在开始点击时就存下
+        self.assertGreaterEqual(curve["duration_s"], points[-1]["t"])
+        self.assertIsNotNone(curve["ended_at"])
+
+    def test_a_balance_that_does_not_move_is_kept_once(self) -> None:
+        """余额没变就不再存：过了 _BALANCE_SAMPLE_S 不存，停止时也不补。"""
+        _, session = self.tapping()
+        time.sleep(1.5)
+        self.assertEqual(self.rows(session), 1)
+        self.client.post("/api/whack/stop")
+        self.assertEqual((self.rows(session), self.balances(session)), (1, [843_000]))
+
+    def test_the_last_balance_read_is_kept_when_tapping_stops(self) -> None:
+        """余额在上一笔之后不到 _BALANCE_SAMPLE_S 就变了、接着就停了：最后读到的照样补上。"""
+        with mock.patch.object(engine_module, "_BALANCE_SAMPLE_S", 60.0):  # 这一场里轮不到下一笔
+            game, session = self.tapping()
+            game.table.balance = 900_000
+            self.wait_for(lambda status: status["session"]["balance"] == 900_000)
+            self.assertEqual(self.balances(session), [843_000])
+            game.table.balance = None  # 之后读不到余额了（比如奖励页遮住了控件）
+            time.sleep(1.0)
+            self.client.post("/api/whack/stop")
+        curve = self.curve(session)
+        self.assertEqual([point["balance"] for point in curve["points"]], [843_000, 900_000])
+        # 记在读到它的那一帧上，不是停止的时候
+        self.assertGreaterEqual(curve["duration_s"] - curve["points"][-1]["t"], 0.8)
+
+    def test_the_curve_of_a_session_still_running(self) -> None:
+        game, session = self.tapping()
+        game.table.balance = 700_000
+        deadline = time.monotonic() + 5.0
+        while self.balances(session) != [843_000, 700_000] and time.monotonic() < deadline:
+            time.sleep(0.05)
+        curve = self.curve(session)
+        self.assertEqual([point["balance"] for point in curve["points"]], [843_000, 700_000])
+        self.assertIsNone(curve["ended_at"])
+        self.assertEqual(self.status()["session"]["id"], session)  # 还在点
+
+    def test_each_session_has_its_own_curve(self) -> None:
+        game, first = self.tapping()
+        self.client.post("/api/whack/stop")
+        game.table.balance = 500_000
+        self.wait_for(lambda status: status["stake"]["balance"] == 500_000)
+        second = self.begin()
+        self.wait_for(lambda status: (status["session"] or {}).get("balance_start") == 500_000)
+        self.client.post("/api/whack/stop")
+        self.assertEqual((self.balances(first), self.balances(second)), ([843_000], [500_000]))
+
+    def test_no_such_session(self) -> None:
+        response = self.client.get("/api/whack/sessions/99/balance")
+        self.assertEqual((response.status_code, response.json()["error"]), (404, "NOT_FOUND"))
+
+
 class ProfitStopCase(StakeCase):
     """大怪的「倍数 − 击打数」：本次点击里我们打掉的大怪读到的倍数之和，减去点在大怪上的下数；达到 stop_profit
     就自动停止点击，和按「停止」一样。"""
@@ -842,14 +1040,14 @@ class BossWaitCase(StakeCase):
         with mock.patch.object(engine_module.logger, "info") as info:
             _, session = self.play(list(self.SCRIPT), class_wait_ms={"狮子": 1500})
         info.assert_any_call("whack session %d: bosses wait %s before they are tapped", session,
-                             "牛魔王 2000 ms, 狮子 1500 ms, 腾蛇 2000 ms")
+                             "牛魔王 2000 ms, 狮子 1500 ms, 腾蛇 2000 ms, 龙头 3000 ms")
 
     def test_the_log_leaves_out_classes_that_are_no_bosses(self) -> None:
         """设了等待、作用却不是大怪的类（小怪、不参与的）不会等，日志里也不写。"""
         with mock.patch.object(engine_module.logger, "info") as info:
             _, session = self.play(list(self.SCRIPT), class_wait_ms={"老鼠": 800}, class_roles={"腾蛇": "ignore"})
         info.assert_any_call("whack session %d: bosses wait %s before they are tapped", session,
-                             "牛魔王 2000 ms, 狮子 1500 ms")
+                             "牛魔王 2000 ms, 狮子 1500 ms, 龙头 3000 ms")
 
     def test_the_stake_goes_up_while_the_boss_waits(self) -> None:
         """开着自动倍率：狮子等的时候照常先把倍率调到大怪倍率，等够了第一下就按大怪倍率点。（座位要约 2 秒
@@ -1068,9 +1266,9 @@ class AutoStopCase(StakeCase):
         self.assertEqual({name: body["limits"][name] for name in names},
                          {"stop_minutes": [0, 1440], "stop_gain_wan": [0, 10_000_000],
                           "stop_gain_pct": [0, 10000], "stop_loss_wan": [0, 10_000_000], "stop_loss_pct": [0, 100]})
-        # 大怪出来后先等，按类：默认狮子 1.5 秒、牛魔王和腾蛇 2 秒，另三类不等
+        # 大怪出来后先等，按类：默认狮子 1.5 秒、牛魔王和腾蛇 2 秒，另三类不等；龙头 3 秒
         self.assertEqual(body["defaults"]["class_wait_ms"],
-                         {"白熊": 0, "龙龟": 0, "狮子": 1500, "牛魔王": 2000, "火焰鸟": 0, "腾蛇": 2000})
+                         {"白熊": 0, "龙龟": 0, "狮子": 1500, "牛魔王": 2000, "火焰鸟": 0, "腾蛇": 2000, "龙头": 3000})
         self.assertEqual(body["config"]["class_wait_ms"], body["defaults"]["class_wait_ms"])
         # 改了什么写进日志，分析时对得上（测试里日志关着：看它记了什么）；按类的表只写改了的那几类
         with mock.patch.object(engine_module.logger, "info") as info:

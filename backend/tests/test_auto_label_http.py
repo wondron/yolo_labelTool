@@ -320,6 +320,42 @@ class RunTest(AutoLabelCase):
         self.assertEqual(self.statuses(), ["suggested", "pending", "suggested"])
 
 
+class ModelOfTheDatasetPageTest(AutoLabelCase):
+    """「生成数据集」页给出的模型是相对仓库的写法（它不往外给带盘符的路径）：照着找。"""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.temp / "仓库"
+        patcher = patch("app.services.train_export.REPO_ROOT", self.repo)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for place in ("runs/train/weights/best.onnx", "backend/config/model/yolo26.onnx", "别处/best.onnx"):
+            file = self.repo / place
+            file.parent.mkdir(parents=True)
+            file.write_bytes(b"read by the fake detector only")
+
+    def test_the_exported_and_the_default_model_are_found_in_the_repository(self):
+        for place in ("runs/train/weights/best.onnx", "backend/config/model/yolo26.onnx",
+                      "runs\\train\\weights\\best.onnx", '  "runs/train/weights/best.onnx" '):
+            with self.subTest(place):
+                self.assertEqual(self.run_model(model_path=place)["status"], "finished")
+                # 记下来的是完整路径：下次打开页面看到的就是哪个文件
+                remembered = self.client.get("/api/auto-label").json()["choices"]["model_path"]
+                self.assertEqual(remembered, str((self.repo / place.strip(' "')).resolve()))
+
+    def test_any_other_relative_path_still_needs_the_whole_path(self):
+        for place in ("别处/best.onnx", "runs/train/../../别处/best.onnx", "best.onnx", "runs/trained/best.onnx",
+                      "runs/train/a\0b.onnx"):
+            with self.subTest(place):
+                body = self.assertFails(self.begin(model_path=place), 404, "MODEL_NOT_FOUND")
+                self.assertIn("完整路径", body["detail"])
+        body = self.assertFails(self.begin(model_path="runs/train/weights/没有.onnx"), 404, "MODEL_NOT_FOUND")
+        self.assertIn("没有这个模型文件", body["detail"])
+        (self.repo / "runs/train/weights/best.pt").write_bytes(b"")
+        self.assertFails(self.begin(model_path="runs/train/weights/best.pt"), 422, "MODEL_INVALID")
+        self.assertFalse((self.save_dir / "auto_label.json").exists())
+
+
 class DetectFrameTest(AutoLabelCase):
     """按请求处理一帧：页面把返回的内容放到该帧标注的位置。"""
 

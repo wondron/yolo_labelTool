@@ -18,8 +18,8 @@ import numpy as np
 from app.clients.detector import Detection
 from app.core.enums import ClassRole, HoleState
 from app.services.video_detect import class_color_bgr, class_text_color_bgr
-from app.services.whack.config import Holes
-from app.services.whack.tracker import BOSS_SLOT, EFFECT_ROLES, TARGET_ROLES, SlotView
+from app.services.whack.config import DRAGON_HEAD, Holes
+from app.services.whack.tracker import BOSS_SLOT, DRAGON_SLOT, EFFECT_ROLES, TARGET_ROLES, SlotView
 
 _FONTS = (
     Path(r"C:\Windows\Fonts\msyh.ttc"),
@@ -144,6 +144,7 @@ def render(image: np.ndarray, *, detections: Sequence[Detection], names: Mapping
             label = _LABELS.get(text, color, _ink(view.state))
             _paste(out, label, centre[0] - label.shape[1] // 2, centre[1] + radius - label.shape[0] // 2)
     boss = next((view for view in slots if view.slot == BOSS_SLOT), None)
+    dragon = next((view for view in slots if view.slot == DRAGON_SLOT), None)
     for found in detections:
         role = roles.get(found.class_id, ClassRole.IGNORE)
         x1, y1 = int(found.x1 * width), int(found.y1 * height)
@@ -155,7 +156,10 @@ def render(image: np.ndarray, *, detections: Sequence[Detection], names: Mapping
             fill, ink = _GREY, (255, 255, 255)
             cv2.rectangle(out, (x1, y1), (x2, y2), fill, 1)
         name = names.get(found.class_id, str(found.class_id))
-        if role is ClassRole.BOSS and boss is not None and boss.clicks:  # 没有大怪位置：唯一的大怪槽位
+        if name == DRAGON_HEAD:  # 龙头在它自己的槽位里，不占大怪位置
+            if role in TARGET_ROLES and dragon is not None and dragon.clicks:
+                name = f"{name} ×{dragon.clicks}"
+        elif role is ClassRole.BOSS and boss is not None and boss.clicks:  # 没有大怪位置：唯一的大怪槽位
             name = f"{name} ×{boss.clicks}"
         label = _LABELS.get(f"{name} {found.confidence:.2f}", fill, ink)
         _paste(out, label, x1, y1 - label.shape[0])

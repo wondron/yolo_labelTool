@@ -17,11 +17,13 @@ from app.services.extract_frames import ExtractFramesUseCase
 from app.services.import_clip import ImportClipUseCase
 from app.services.import_video import ImportVideoUseCase
 from app.services.keep_hard_frames import KeepHardFramesUseCase
+from app.services.label_check import LabelCheckUseCase
 from app.services.train_export import TrainExportEngine, build_engine
 from app.services.video_detect import VideoDetectEngine, build_engine as build_video_detect_engine
 from app.services.whack.engine import WhackEngine, build_engine as build_whack_engine
 from app.workers.auto_label import AutoLabelWorker
 from app.workers.extraction import ExtractionWorker
+from app.workers.label_check import LabelCheckWorker
 
 
 @dataclass(slots=True)
@@ -41,6 +43,8 @@ class ApplicationState:
     build_dataset: BuildDatasetUseCase
     auto_label: AutoLabelUseCase
     auto_label_worker: AutoLabelWorker
+    label_check: LabelCheckUseCase  # 标注质检：用模型核对已标注的帧
+    label_check_worker: LabelCheckWorker
     train_export: TrainExportEngine
     video_detect: VideoDetectEngine
     whack: WhackEngine
@@ -54,6 +58,9 @@ def build_state(settings: Settings) -> ApplicationState:
     worker = ExtractionWorker(ExtractFramesUseCase(videos, settings.video).run)
     auto_label = AutoLabelUseCase(videos, labels, classes, AutoLabelRepository(), settings.auto_label)
     auto_label_worker = AutoLabelWorker(auto_label.run)
+    # 模型的类别怎么对上这里的类别，沿用自动标注记下的对应（同一个 auto_label.json）
+    label_check = LabelCheckUseCase(videos, labels, classes, AutoLabelRepository(), settings.auto_label)
+    label_check_worker = LabelCheckWorker(label_check.run)
 
     def get_auto_label_status() -> str | None:
         return auto_label_worker.active_status()
@@ -91,6 +98,8 @@ def build_state(settings: Settings) -> ApplicationState:
         build_dataset=BuildDatasetUseCase(videos, labels, classes),
         auto_label=auto_label,
         auto_label_worker=auto_label_worker,
+        label_check=label_check,
+        label_check_worker=label_check_worker,
         train_export=train_export,
         video_detect=video_detect,
         whack=whack,

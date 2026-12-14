@@ -39,6 +39,16 @@ _STOOD_UP_S 的大怪并没有被打倒，或者它那个类型的另一只立�
 倒计时：它们最多再停留 dragon_stay_ms，本来剩得更少的照旧；横幅出现后、倒计时结束之前出来的
 也一样（t_rush）。
 
+龙头。动物退场之后龙进场，模型把它身上要打的地方认成「龙头」。它不站在洞里，也不占大怪位置：有自己的
+槽位 DRAGON_SLOT（模型认识这一类才有），其余和大怪一样跟踪：出来后按 class_wait_ms 先等再点，点击数照常
+记。它只在横幅之后出来：横幅是 _DRAGON_HEAD_S 以内确认的，或者已经在跟着一只龙头，认出的才算；没看到
+横幅时（连上设备时龙已经在场），只有场上没有别的动物才算（_dragon_due）。横幅的倒计时不管它，奖励页
+挡住之后再看到的也还是它（一次只有一条龙）。它没有自己的「打掉」「奖励」「被抢」：我们打掉它，屏幕上
+直接弹出「奖励结算」。一页奖励页从结算开始（前面没有大怪的奖励，这一页里也没认出过钥匙），而龙头在
+那之前 _DRAGON_SETTLE_S 以内还看得到、我们点过它，这个结算就是它的（_slay_dragon）：算我们打掉的，
+到这一页结束屏幕上是它的奖励页（paying），牌子上的数记到它头上。没等到结算就不见了的，和没被打倒的
+大怪一样按存活时长判：到了算超时，没到的不计入（vanished_early / hidden；奖励页挡着时不见的算被抢）。
+
 结果（我们打掉的和被抢的都是 killed，由 effect_role 区分：kill_self / kill_other）：
 
     小怪    killed    它的击杀特效首次出现在它最后一个框内，时间在它最后被看到之前的
@@ -134,6 +144,7 @@ from app.core.enums import ClassRole, HoleState, MoleOutcome
 from app.services.whack.config import (
     BOSS_SUFFIXES,
     DRAGON,
+    DRAGON_HEAD,
     NO_SETTLEMENT,
     PLAIN_SETTLEMENT,
     SETTLEMENT,
@@ -142,6 +153,9 @@ from app.services.whack.config import (
 )
 
 BOSS_SLOT = -1  # 洞没有大怪区域时，每只大怪
+# 「龙头」的槽位：它不站在哪个大怪位置上（大怪位置是 -1，或 -2 … -9），不覆盖洞。小于 0，所以到处都和大怪
+# 一样算（点击数、记录、统计里的「大怪」）
+DRAGON_SLOT = -100
 Box = tuple[float, float, float, float]  # x1, y1, x2, y2，以帧的比例表示
 
 # 动物为何不确定（mole_events.reason）
@@ -186,6 +200,14 @@ _DIM_S = 1.0
 _PAGE_S = 15.0
 _DRAGON_FRAMES = 2  # 「龙」在这么多帧中被看到才算来了
 _DRAGON_GAP_S = 1.0  # 这么久没看到「龙」之后再看到它，是新的一次
+# 「龙」（横幅）确认之后这么久以内认出的「龙头」算数：12-13 标注的录制里，横幅之后约 10 s 龙头第一次被认出，
+# 之后龙在场约 50 s（用户给的数；有一段录制里至少 52 s）。已经在跟着的那只不受这个限制
+_DRAGON_HEAD_S = 120.0
+# 龙头最后被看到之后，它的「奖励结算」最晚这么久出来才是它的；不见了的龙头也至少等这么久才判定。12-13 标注的
+# 两段录制里，龙头的最后一帧和结算的第一帧相邻（抽帧间隔 0.33 s）
+_DRAGON_SETTLE_S = 3.0
+# 我们打掉的龙头的结算页过去之后这么久以内认出的「龙头」，是它退场的样子，不跟踪（结算牌子后面龙还在）
+_DRAGON_GONE_S = 2.0
 # 奖励首次被看到之前这么久的点击可能已经落在它上面：显示它的帧来晚了
 _BLOCK_LEAD_S = 0.15
 _UNSEEN_KEEP_S = 180.0  # 遮挡会记住这么久：比任何动物在场并等待的时间都长
@@ -472,7 +494,7 @@ class SlotView:
     """页面显示的一个槽位。"""
 
     slot: int
-    holes: tuple[int, ...]  # 洞：它自己；大怪位置：它覆盖的洞
+    holes: tuple[int, ...]  # 洞：它自己；大怪位置：它覆盖的洞；龙头的槽位：空
     state: HoleState
     class_id: int | None  # 当前动物到目前为止的类型；ended：等待结果的那只的类型
     clicks: int
@@ -549,6 +571,11 @@ class Tracker:
         self._dragon_first = self._dragon_last = -math.inf
         self._dragon_frames = 0
         self._rush_from = self._rush_until = -math.inf
+        # 「龙头」：模型认识这一类才有它的槽位（set_holes）；刚凭结算判了我们打掉的那只（uid），它的结算页
+        # 过去后到 _slain_until 之前认出的龙头不跟踪
+        self._dragon_known = any(name == DRAGON_HEAD for name in self._names.values())
+        self._slain: int | None = None
+        self._slain_until = -math.inf
         self._unseen: list[_Unseen] = []  # 遮挡和场景切换，最旧的在前
         self._cover: _Unseen | None = None  # 现在屏幕上的奖励
         self._hold: _Unseen | None = None  # 现在在屏幕上做别的事的流程
@@ -600,6 +627,8 @@ class Tracker:
         self._wait = {class_id: config.wait_ms(name) / 1000 for class_id, name in self._names.items()
                       if config.wait_ms(name) > 0}
         self._dragons = {class_id for class_id, name in self._names.items() if name == DRAGON}
+        # 「龙头」的类别：作用是要点的（大怪或小怪）时都进它自己的槽位；设成别的作用的本来就不跟踪（_assign）
+        self._dragon_heads = {class_id for class_id, name in self._names.items() if name == DRAGON_HEAD}
         self._dragon_stay_s = config.dragon_stay_ms / 1000
         self._appear_s = config.appear_ms / 1000
         self._vanish_s = config.vanish_ms / 1000
@@ -613,13 +642,15 @@ class Tracker:
 
     def set_holes(self, holes: Holes) -> None:
         """洞里的地鼠被遗忘（引擎只允许在场次之外这样做）；大怪在
-        它的位置仍在时保留。"""
+        它的位置仍在时保留，龙头也保留。"""
         self.holes = holes
         regions = regions_of(holes)
         old = self._slots
         self._slots = {index: _Slot(index) for index in range(len(holes.points))}
         for region in regions:
             self._slots[region.slot] = old.get(region.slot) or _Slot(region.slot)
+        if self._dragon_known:
+            self._slots[DRAGON_SLOT] = old.get(DRAGON_SLOT) or _Slot(DRAGON_SLOT)
         self._regions = {region.slot: region for region in regions}
         self._sharing = {
             region.slot: frozenset(other.slot for other in regions
@@ -650,13 +681,15 @@ class Tracker:
 
     def end_session(self, t: float) -> list[Settled]:
         """仍在场的动物被判定为不确定（stopped）；已消失的仍会得到它们的
-        结果，被打倒或正在倒下的大怪也一样（它的奖励可能还会来）。"""
+        结果，被打倒或正在倒下的大怪也一样（它的奖励可能还会来）。我们点过的龙头也先等结果：它被打掉没有
+        迹象，结算紧跟着最后一下就出来；其实还在场的，下一帧回到槽位，照样记成 stopped（_release）。"""
         out: list[Settled] = []
         for slot in self._slots.values():
             mole = slot.mole
             if mole is None or mole.session_id is None:
                 continue
-            if mole.beaten is not None or mole.verdict is not None or self._falling(mole):
+            if mole.beaten is not None or mole.verdict is not None or self._falling(mole) or (
+                    slot.index == DRAGON_SLOT and mole.clicks):
                 self._end(slot, mole, t, vanished_at=None)
                 continue
             self._let_go(mole, t, out)
@@ -737,6 +770,7 @@ class Tracker:
         self._reward_until = self._settle_by = self._reward_seen = self._board_seen = self._hold_until = -math.inf
         self._dragon_first = self._dragon_last = self._rush_from = self._rush_until = -math.inf
         self._dragon_frames = 0
+        self._slain, self._slain_until = None, -math.inf
         self._floor, self._floor_until = -math.inf, math.inf  # 未知，直到下一个棋盘显示
         return out
 
@@ -774,6 +808,7 @@ class Tracker:
         self._rush(t)
         self._claim()
         self._claim_boss(t)
+        self._slay_dragon(t)
         self._follow_plaque(t, found)
         self._stand_up(t)
         out: list[Settled] = []
@@ -788,8 +823,8 @@ class Tracker:
 
     @property
     def paying(self) -> int | None:
-        """屏幕上的奖励页（「X奖励」到它后面的「奖励结算」）是我们打掉的哪只大怪的：它的 uid。None：现在
-        没有奖励页，或者它不是哪只大怪的（钥匙的宝库：钥匙比大怪的奖励出现得晚）。"""
+        """屏幕上的奖励页（「X奖励」到它后面的「奖励结算」；龙头的只有结算）是我们打掉的哪只大怪的：它的 uid。
+        None：现在没有奖励页，或者它不是哪只大怪的（钥匙的宝库：钥匙比大怪的奖励出现得晚）。"""
         if self._paying is None or self._cover is None:
             return None
         return self._paying[0] if self._paying[2] >= self._bonus_seen else None
@@ -851,7 +886,7 @@ class Tracker:
     def _assign(self, detections: Sequence[Detection], width: int, height: int, t: float
                 ) -> tuple[dict[int, Seen], list[tuple[Seen, ClassRole]], bool]:
         """每只小怪归到它底部中央附近最近的洞（除非有大怪站在那个
-        洞上），每只大怪归到它的位置，每个槽位取最确定的一个；证据另算。其他一切不
+        洞上），每只大怪归到它的位置，龙头归到它自己的槽位，每个槽位取最确定的一个；证据另算。其他一切不
         跟踪，刚领了奖励的大怪在原地演的奖励动画（_encore）也不跟踪。最后一项：棋盘上看到了动物，
         站着的大怪的洞里那些不跟踪的小怪也算（棋盘露出来了）。"""
         config = self.config
@@ -871,10 +906,16 @@ class Tracker:
                 continue
             if role not in TARGET_ROLES or found.confidence < config.confidence:
                 continue
-            if role is ClassRole.BOSS:
+            index: int | None
+            if found.class_id in self._dragon_heads:
+                # 龙头进它自己的槽位，不看它在屏幕上哪里；不算数的（_dragon_due）和刚打掉的那只退场的样子不跟踪
+                if not self._dragon_known or t <= self._slain_until or not self._dragon_due(t):
+                    continue
+                index = DRAGON_SLOT
+            elif role is ClassRole.BOSS:
                 if self._encore(seen, aspect, t):
                     continue
-                index: int | None = self._place(seen, aspect)
+                index = self._place(seen, aspect)
             else:
                 anchor_x, anchor_y = (found.x1 + found.x2) / 2, found.y2
                 index, nearest = None, radius
@@ -945,6 +986,9 @@ class Tracker:
         for effect in rewards:  # 这一页是谁的（paying、bonus_paying）
             if effect.class_id in self._settlements:
                 self._settlement = effect.box
+                if self._paying is not None and effect.class_id == self._paying[1]:
+                    # 龙头的奖励页只有结算：它还在，就还是龙头的（一两帧被读成钥匙也不改）
+                    self._paying = (self._paying[0], effect.class_id, t)
             elif effect.role is ClassRole.BONUS:
                 self._bonus_seen = t
                 bonus = effect.class_id if bonus is None else min(bonus, effect.class_id)
@@ -1044,7 +1088,9 @@ class Tracker:
 
     def _overdue(self, mole: Mole, t: float) -> bool:
         """棋盘被遮住时没看到它，而它的存活时长从那时起已经用完：现在它的槽位中显示的是
-        另一只动物。"""
+        另一只动物。龙头不算：一次只有一条龙，下一条要先有横幅、等动物退场，遮挡之后再看到的还是它。"""
+        if mole.slot == DRAGON_SLOT:
+            return False
         due = self._due(mole, mole.t_appear)
         return due is not None and t > due + self._life_tol_s and self._unseen_between(mole.t_last_seen, t)
 
@@ -1092,15 +1138,70 @@ class Tracker:
 
     def _rush(self, t: float) -> None:
         """龙的倒计时期间：场上的动物、这期间出来的、这期间不见了还在等结果的，最晚在倒计时
-        结束时离场；本来剩得更少的照旧（_due 取较早的那个）。"""
+        结束时离场；本来剩得更少的照旧（_due 取较早的那个）。龙头不算：倒计时是给它腾地方的。"""
         if t > self._rush_until:
             return
         for slot in self._slots.values():
-            if slot.mole is not None:
+            if slot.mole is not None and slot.index != DRAGON_SLOT:
                 slot.mole.t_rush = min(slot.mole.t_rush, self._rush_until)
         for mole in self._pending:
-            if mole.t_vanish is not None and mole.t_vanish >= self._rush_from:
+            if mole.slot != DRAGON_SLOT and mole.t_vanish is not None and mole.t_vanish >= self._rush_from:
                 mole.t_rush = min(mole.t_rush, self._rush_until)
+
+    def _dragon_due(self, t: float) -> bool:
+        """这一帧认出的「龙头」算不算数。龙头只在「龙」（横幅）之后进场：横幅是 _DRAGON_HEAD_S 以内确认的，
+        或者已经在跟着一只龙头（在它的槽位里、还是候选，或者不见了还在等结果），就算。没看到横幅时（比如
+        连上设备时龙已经在场），只有洞里和大怪位置上都没有动物才算：龙进场之前动物都退场了，场上还有动物时
+        认出的是误读。"""
+        slot = self._slots[DRAGON_SLOT]
+        if slot.mole is not None or slot.candidate is not None:
+            return True
+        if any(mole.slot == DRAGON_SLOT and mole.verdict is None for mole in self._pending):
+            return True
+        if t - self._rush_from <= _DRAGON_HEAD_S:
+            return True
+        return all(other.mole is None for other in self._slots.values())
+
+    def _dragon_heads_left(self) -> list[Mole]:
+        """还没判定的龙头：在它的槽位里的，然后是不见了还在等结果的（最后被看到的在前）。"""
+        slot = self._slots.get(DRAGON_SLOT)
+        heads = [slot.mole] if slot is not None and slot.mole is not None else []
+        heads += sorted((mole for mole in self._pending if mole.slot == DRAGON_SLOT),
+                        key=lambda mole: -mole.t_last_seen)
+        return [head for head in heads if head.verdict is None]
+
+    def _slay_dragon(self, t: float) -> None:
+        """龙头没有自己的「打掉」「奖励」：我们打掉它，屏幕上直接弹出「奖励结算」。一页奖励页是从结算开始的
+        （前面没有大怪的奖励：_paying 为空；这一页里也没认出过钥匙：那是宝库开奖的结算），而龙头在结算出来
+        之前 _DRAGON_SETTLE_S 以内还看得到、那之前我们点过它，这个结算就是它的：算我们打掉的（KILL_SELF），
+        从现在到这一页结束屏幕上是它的奖励页（paying），引擎把结算牌子上的数记到它头上。没点过的不认：打掉
+        它的不是我们，那是单独出来的结算。"""
+        if self._slain is not None:  # 刚打掉的那只：它的结算页还在时，牌子后面露出来的龙头不跟踪（_assign）
+            if self._cover is not None and self._paying is not None and self._paying[0] == self._slain:
+                self._slain_until = t + _DRAGON_GONE_S
+            else:
+                self._slain = None
+        cover = self._cover
+        if cover is None or self._paying is not None or self._bonus_seen >= cover.start:
+            return
+        effect = min((e for e in self._effects if e.class_id in self._settlements and e.t_last == t
+                      and e.owner in (None, -1) and e.t_first - cover.start <= _EFFECT_TRACK_S),
+                     key=lambda e: e.t_first, default=None)
+        if effect is None:
+            return
+        head = next((m for m in self._dragon_heads_left() if m.t_appear <= effect.t_first
+                     and self._ours(m, effect.t_first) and effect.t_first - m.t_last_seen <= _DRAGON_SETTLE_S), None)
+        if head is None:
+            return
+        effect.owner = head.uid
+        head.effect = effect
+        head.verdict = ClassRole.KILL_SELF
+        self._paying = (head.uid, effect.class_id, t)
+        self._slain, self._slain_until = head.uid, t + _DRAGON_GONE_S
+        slot = self._slots.get(head.slot)
+        if slot is not None and slot.mole is head:
+            self._end(slot, head, t, vanished_at=None)
+            slot.quiet_until = t + self._cooldown_s
 
     # -- 一个槽位 -----------------------------------------------------------------------------
 
@@ -1154,7 +1255,8 @@ class Tracker:
 
     def _back(self, slot: int, class_id: int, t: float) -> Mole | None:
         """离开这个槽位、可能回来的这个类型的动物：仍在等待结果的大怪，
-        或在棋盘无法被看到时消失的小怪。不包括存活时长已用完的。"""
+        或在棋盘无法被看到时消失的小怪。不包括存活时长已用完的；龙头不看存活时长（一次只有一条龙，
+        还在等结果的那只回来了就是它）。"""
         found = []
         for mole in self._pending:
             if mole.slot != slot or mole.leading()[0] != class_id:
@@ -1165,7 +1267,7 @@ class Tracker:
             elif mole.effect is not None or not (mole.unseen_end or mole.scene):
                 continue
             due = self._due(mole, mole.t_appear)
-            if due is not None and t > due + self._life_tol_s:
+            if due is not None and t > due + self._life_tol_s and slot != DRAGON_SLOT:
                 continue
             found.append(mole)
         return max(found, key=lambda mole: mole.t_last_seen, default=None)
@@ -1404,10 +1506,11 @@ class Tracker:
             best.effect = effect
 
     def _bosses(self) -> list[Mole]:
-        """尚未判定的大怪：站在它们的位置上，或已消失并在等待结果。"""
+        """尚未判定的大怪：站在它们的位置上，或已消失并在等待结果。不包括龙头：它没有自己的「打掉」「奖励」
+        「被抢」，别的大怪的这些证据也不能落到它头上（它凭结算判：_slay_dragon）。"""
         bosses = [slot.mole for slot in self._slots.values() if slot.mole is not None and slot.mole.boss]
         bosses += [mole for mole in self._pending if mole.boss]
-        return [mole for mole in bosses if mole.verdict is None]
+        return [mole for mole in bosses if mole.verdict is None and mole.slot != DRAGON_SLOT]
 
     def _claim_boss(self, t: float) -> None:
         """大怪证据。在大怪所站位置的「X打掉」说明它可能正在倒下，在大怪刚刚站过的位置的
@@ -1612,10 +1715,11 @@ class Tracker:
     def _boss_outcome(self, boss: Mole, t: float) -> tuple[MoleOutcome, ClassRole | None] | None:
         """被打掉（KILL_SELF：它的奖励；KILL_OTHER：被抢）、逃脱（超时），或 None：还没有。等奖励的
         reward_wait 从关于它的最后一个迹象算起；其间有奖励页挡着的，从奖励页结束算起：奖励页还在时
-        它的奖励出不来。"""
+        它的奖励出不来。龙头等它的结算，至少等 _DRAGON_SETTLE_S。"""
         if boss.verdict is not None:
             return MoleOutcome.KILLED, boss.verdict
-        waited = t - self._after_rewards(max(boss.t_last_seen, boss.t_sign)) >= self._reward_wait_s
+        wait = max(self._reward_wait_s, _DRAGON_SETTLE_S) if boss.slot == DRAGON_SLOT else self._reward_wait_s
+        waited = t - self._after_rewards(max(boss.t_last_seen, boss.t_sign)) >= wait
         if boss.beaten is None:
             if not (waited or self._displaced(boss, t)):
                 return None
@@ -1687,6 +1791,8 @@ class Tracker:
     # -- 循环和页面需要的内容 ------------------------------------------------------
 
     def _tap_limit(self, mole: Mole) -> int:
+        if mole.slot == DRAGON_SLOT:
+            return self.config.max_clicks_per_dragon
         return self.config.max_clicks_per_boss if mole.boss else self.config.max_clicks_per_mole
 
     def _ready_at(self, mole: Mole, t_appear: float) -> float:
@@ -1743,13 +1849,21 @@ class Tracker:
     def boss_up(self) -> bool:
         """大怪站在它的位置上且仍需被击打：属于这个场次、没有被打倒、低于
         它的点击上限。这一帧是否显示它并不重要（targets() 会问这个）：模型漏掉
-        一帧的大怪，或在奖励后面的大怪，仍然在场。"""
+        一帧的大怪，或在奖励后面的大怪，仍然在场。龙头不算：它有自己的倍率（dragon_up）。"""
         if self.session_id is None:
             return False
         return any(
             mole is not None and mole.boss and mole.session_id is not None and mole.beaten is None
             and mole.verdict is None and len(mole.clicks) < self._tap_limit(mole)
-            for mole in (slot.mole for slot in self._slots.values()))
+            for mole in (slot.mole for slot in self._slots.values() if slot.index != DRAGON_SLOT))
+
+    def dragon_up(self) -> bool:
+        """龙头在场且仍需被击打：属于这个场次、还没判定、低于它的点击上限（和 boss_up 一样，这一帧是否
+        显示它并不重要）。它出来后先等的那几秒里也算：倍率先调好。"""
+        slot = self._slots.get(DRAGON_SLOT)
+        head = slot.mole if slot is not None else None
+        return (self.session_id is not None and head is not None and head.session_id is not None
+                and head.verdict is None and len(head.clicks) < self._tap_limit(head))
 
     def add_click(self, uid: int, click: Click) -> bool:
         """记录对在场动物下令的一次点击；它已经不在时为 False。"""
@@ -1781,8 +1895,12 @@ class Tracker:
                 state = HoleState.EMPTY
             region = self._regions.get(slot.index)
             last = slot.last
+            if region is not None:
+                holes = region.holes
+            else:  # 洞是它自己；龙头的槽位不覆盖洞
+                holes = (slot.index,) if slot.index >= 0 else ()
             out.append(SlotView(
-                slot=slot.index, holes=region.holes if region is not None else (slot.index,), state=state,
+                slot=slot.index, holes=holes, state=state,
                 class_id=shown.leading()[0] if shown else None, clicks=len(shown.clicks) if shown else 0,
                 seen=slot.seen, mole_uid=mole.uid if mole else None,
                 last_outcome=last[0] if last else None, last_effect_role=last[1] if last else None,

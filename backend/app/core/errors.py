@@ -60,6 +60,9 @@ ERROR_CODES: dict[str, ErrorSpec] = {
     "MODEL_RUNTIME_MISSING": ErrorSpec(503),
     "AUTO_LABEL_BUSY": ErrorSpec(409),
     "AUTO_LABEL_EMPTY": ErrorSpec(422),
+    # -- 标注质检（用模型把已标注的帧再推理一遍，和标注对比）
+    "LABEL_CHECK_BUSY": ErrorSpec(409),
+    "LABEL_CHECK_EMPTY": ErrorSpec(422),
     # -- 数据集 (data.yaml, train.txt, val.txt)
     "DATASET_EMPTY": ErrorSpec(422),
     "DATASET_FILE_EXISTS": ErrorSpec(409),
@@ -255,6 +258,18 @@ def auto_label_busy(detail: str) -> AppError:
 def auto_label_empty(detail: str) -> AppError:
     """无事可做：没有剩余的帧可标注，或没有要查找的类别。"""
     return AppError("AUTO_LABEL_EMPTY", detail)
+
+
+# -- 标注质检 --------------------------------------------------------------
+
+def label_check_busy(detail: str) -> AppError:
+    """标注质检正在进行：它自己不能再开始一次，别的要用显卡的任务也等它完。"""
+    return AppError("LABEL_CHECK_BUSY", detail)
+
+
+def label_check_empty(detail: str) -> AppError:
+    """无事可做：没有已标注的帧可比，或模型的类别和这里的对不上。"""
+    return AppError("LABEL_CHECK_EMPTY", detail)
 
 
 # -- 数据集 ---------------------------------------------------------------------

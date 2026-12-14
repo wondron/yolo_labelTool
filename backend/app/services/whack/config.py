@@ -33,6 +33,11 @@ BOSSES = ("白熊", "龙龟", "狮子", "牛魔王", "火焰鸟", "腾蛇")
 # 「龙」是「强敌来袭」的横幅，打不到。它一出现，场上每只动物头上挂一个倒计时，最多 dragon_stay_ms
 # 之后离场（本来剩得更少的照旧）。跟踪器凭这个名字认出它，不管它的作用是什么
 DRAGON = "龙"
+# 「龙头」是横幅之后进场的那条龙身上要打的地方：横幅出现 → 场上的动物最多再待 dragon_stay_ms → 动物退场、龙进场
+# → 认出龙头。它不站在洞里，也不占大怪位置：跟踪器凭这个名字给它单独一个槽位（tracker.DRAGON_SLOT），出来后
+# 和别的大怪一样按 class_wait_ms 先等再点（默认 3 秒），按 stake_dragon 的倍率打、最多点 max_clicks_per_dragon 下。
+# 它没有「龙头打掉」「龙头奖励」：我们打掉它，屏幕上直接弹出「奖励结算」，凭这个算我们打掉的，牌子上的数照常读
+DRAGON_HEAD = "龙头"
 
 # 「奖励结算」是奖励页的最后一段：打倒 → 「X奖励」（或「钥匙奖励」的宝库）→ 压暗的棋盘上显示赢了多少的
 # 「奖励结算」→ 棋盘回来。它和奖励一样挡住棋盘、不接受点击。跟踪器凭这个名字认出它
@@ -64,6 +69,7 @@ DEFAULT_ROLES: dict[str, ClassRole] = {
     "小怪打掉": ClassRole.KILL_SELF,
     "小怪被抢": ClassRole.KILL_OTHER,
     DRAGON: ClassRole.SKIP,  # 「强敌来袭」的横幅：打不到，见 dragon_stay_ms
+    DRAGON_HEAD: ClassRole.BOSS,  # 横幅之后进场的龙：要点，在它自己的槽位里（不占大怪位置）
     **{boss: ClassRole.BOSS for boss in BOSSES},
     **{boss + BOSS_SUFFIXES[ClassRole.BOSS_HIT]: ClassRole.BOSS_HIT for boss in BOSSES},
     **{boss + BOSS_SUFFIXES[ClassRole.BOSS_REWARD]: ClassRole.BOSS_REWARD for boss in BOSSES},
@@ -79,14 +85,18 @@ DEFAULT_LIFETIMES_MS: dict[str, int] = {
     "老鼠": 10600, "鼹鼠": 10600, "小狗": 15600, "野猪": 15600, "猫头鹰": 18600, "狼人": 18600,
     "白头鹰": 20600, "牛战士": 25600,
     "白熊": 51300, "龙龟": 51000, "狮子": 51400, "牛魔王": 51300, "火焰鸟": 51600, "腾蛇": 52500,
+    # 龙在场 50 秒（2026-12-13 用户给的数，没有用记录核对过：12-13 标注的两段录制里，有一条龙从出来到被打掉
+    # 至少 52 秒）。比真的短也不要紧：还在场的龙头照常接着点，只是没等到结算就不见时更容易记成超时
+    DRAGON_HEAD: 50000,
 }
 MAX_LIFETIME_MS = 600_000
 
 # 大怪出来后先等多久才点它，按名字（毫秒；0 或未列出：一出来就点）。2026-12-12 用第 13–32 场的记录看（打掉按
 # 真正打中的那一下算）：狮子出场后约 1.25 秒、牛魔王约 1.75 秒、腾蛇约 1.75–2 秒以前几乎打不中，点了照样扣钱；
 # 白熊、龙龟、火焰鸟一出来就和规则一致，等它们不赚也不亏。按记录模拟，这样设大怪按钱算的返还约多 0.5%，
-# 超过 2.5 秒没有更多好处（都没有实测过）
-DEFAULT_BOSS_WAITS_MS: dict[str, int] = {"白熊": 0, "龙龟": 0, "狮子": 1500, "牛魔王": 2000, "火焰鸟": 0, "腾蛇": 2000}
+# 超过 2.5 秒没有更多好处（都没有实测过）。龙头：认出它 3 秒以后才点（2026-12-13 用户定的）
+DEFAULT_BOSS_WAITS_MS: dict[str, int] = {"白熊": 0, "龙龟": 0, "狮子": 1500, "牛魔王": 2000, "火焰鸟": 0, "腾蛇": 2000,
+                                         DRAGON_HEAD: 3000}
 MAX_BOSS_WAIT_MS = 30_000
 
 # 每个数字的 (最低, 最高)；API 和 JSON 文件都对照同一张表检查
@@ -98,6 +108,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "press_ms": (10, 500),
     "max_clicks_per_mole": (1, 1000),
     "max_clicks_per_boss": (1, 2000),
+    "max_clicks_per_dragon": (1, 2000),
     "stop_profit": (0, 1_000_000),
     "stop_minutes": (0, 1440),
     "stop_gain_wan": (0, 10_000_000),
@@ -149,6 +160,8 @@ class WhackConfig:
     # 300 碰不到它，只拦住被认成大怪、一直不倒的别的东西
     max_clicks_per_mole: int = 80
     max_clicks_per_boss: int = 300
+    # 龙头（横幅之后进场的龙）单独一个上限：它在场约 50 秒，同一处每 0.3 秒一下也只有约 150 下，300 碰不到它
+    max_clicks_per_dragon: int = 300
     # 自动停止：本次点击里，我们打掉的大怪的倍数加起来，减去点在大怪上的下数（都按倍率算：一下花一个倍率，
     # 倍数 N 赢回 N 个倍率），达到这个数就停止点击，和按「停止」一样。0：不自动停。只算大怪；不同倍率下的
     # 大怪直接相加，不按金额折算；结算没读到倍数的不算赢
@@ -217,6 +230,10 @@ class WhackConfig:
     stake_auto: bool = False
     stake_low: int = STAKES[0]
     stake_boss: int = STAKES[1]
+    # 龙头在场时用的倍率（2026-12-13 用户定的：龙头出来就用 100 打，以后可以改），不看桌上有没有别人；它和上面
+    # 两个谁高谁低都行。比 stake_low 高时同样要余额够 stake_bankroll 倍，不够就退到够得着的一档。游戏里的倍率
+    # 比它高时什么都不点，调下来再点
+    stake_dragon: int = STAKES[0]
     # 1700 约是半个凯利（2026-12-11 用 14 场、12 万下的余额读数估，其中 1 万下是 1 万档的）：
     # 大怪每花 1 块约回 1.19，凯利是每下押余额的 0.12%，取一半；返还只有估计区间的下限 1.05 时
     # 余额不赚不亏，押满凯利（约 850）就会缩。170 万起押 1,000，1700 万起押 1 万（stake_boss 允许的话）
@@ -260,7 +277,7 @@ def lowconf_problem(config: WhackConfig) -> str | None:
 
 def stake_problem(config: WhackConfig) -> str | None:
     """自动倍率 的各个倍率为何不能搭配；可以的时候为 None。"""
-    if config.stake_low not in STAKES or config.stake_boss not in STAKES:
+    if config.stake_low not in STAKES or config.stake_boss not in STAKES or config.stake_dragon not in STAKES:
         return "自动倍率：倍率只能是 " + "、".join(f"{stake:,}" for stake in STAKES)
     if config.stake_boss < config.stake_low:
         return "自动倍率：打大怪的倍率不能低于平时的倍率"
@@ -352,7 +369,7 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
                 changes[item.name] = value
             else:
                 logger.warning("ignoring %s=%r in the whack config", item.name, value)
-        elif item.name in ("stake_low", "stake_boss"):
+        elif item.name in ("stake_low", "stake_boss", "stake_dragon"):
             if not isinstance(value, bool) and value in STAKES:
                 changes[item.name] = int(value)
             else:

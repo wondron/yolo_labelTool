@@ -29,15 +29,19 @@ class CleanupCase(unittest.TestCase):
         self.cleanup = Cleanup(self.store)
 
     def session(self, t_start: float, moles: list[tuple[float, int]], *, keyframes: bool = True,
-                store: WhackStore | None = None, bonuses: tuple[float, ...] = ()) -> int:
+                store: WhackStore | None = None, bonuses: tuple[float, ...] = (),
+                balances: tuple[float, ...] = ()) -> int:
         """一个场次，及其地鼠首次出现的时间（场次开始后的秒数，打掉它所用的点击），以及钥匙（随机奖励）
-        来的时间（场次开始后的秒数；倍率 100，宝库开出 5,000）。"""
+        来的时间（场次开始后的秒数；倍率 100，宝库开出 5,000），以及读到余额的时间（场次开始后的秒数；
+        余额曲线的点，第 n 笔是 9,000 − 100 n）。"""
         store = store or self.store
         session = store.begin_session(INFO, t_start)
         for at, taps in moles:
             store.record(settled(session, "老鼠", taps, at=t_start + at), keyframes=keyframes)
         for at in bonuses:
             store.bonus_reward(store.record_bonus(session, "钥匙奖励", t_start + at, 100), 5000, 50.0)
+        for number, at in enumerate(balances):
+            store.balance(session, t_start + at, 9000 - 100 * number)
         store.end_session(session, t_start + LENGTH)
         self.assertTrue(store.flush())
         self.assertIsNone(store.error)
@@ -72,7 +76,14 @@ class CleanupCase(unittest.TestCase):
                 "purges": connection.execute(
                     "SELECT session_id, t_from, t_to, trash FROM purges ORDER BY session_id, t_from").fetchall(),
                 "bonus_events": connection.execute("SELECT * FROM bonus_events ORDER BY id").fetchall(),
+                "balance_samples": connection.execute(
+                    "SELECT * FROM balance_samples ORDER BY session_id, t").fetchall(),
             }
+
+    def balance_times(self, session: int, store: WhackStore | None = None) -> list[float]:
+        """这个场次的余额曲线还有哪些点：场次开始后的秒数。"""
+        curve = (store or self.store).balance_curve(session)
+        return [] if curve is None else [point["t"] for point in curve["points"]]
 
     def bonus_ids(self, store: WhackStore | None = None) -> list[int]:
         with closing(sqlite3.connect((store or self.store).path)) as connection:
@@ -125,9 +136,10 @@ class PurgeCase(CleanupCase):
         self.assertFalse(self.directory.exists())  # 查看没有产生任何东西
 
     def test_a_session_goes_to_the_trash_and_comes_back(self) -> None:
-        first = self.session(100.0, [(10, 3), (20, 2), (300, 4)], bonuses=(15.0, 500.0))
-        second = self.session(1000.0, [(5, 1), (50, 2)], bonuses=(40.0,))
+        first = self.session(100.0, [(10, 3), (20, 2), (300, 4)], bonuses=(15.0, 500.0), balances=(1.0, 250.0, 590.0))
+        second = self.session(1000.0, [(5, 1), (50, 2)], bonuses=(40.0,), balances=(2.0, 60.0))
         before, pictures, began = self.tables(), self.pictures(), self.started(first)
+        self.assertEqual(len(before["balance_samples"]), 5)
         self.assertEqual(len(pictures), 15)  # 每种三张：它出现时、它最后被看到时、它的特效
         self.assertEqual(self.bonus_ids(), [1, 2, 3])
 
@@ -141,6 +153,10 @@ class PurgeCase(CleanupCase):
         self.assertEqual(self.store.stats()["total_moles"], 2)
         self.assertEqual(self.store.events(session_id=first), [])
         self.assertEqual(self.bonus_ids(), [3])  # 钥匙随它的场次一起移出
+        # 余额曲线也是：那一场的点都移出了，另一场的还在
+        self.assertEqual([row[0] for row in self.tables()["balance_samples"]], [second, second])
+        self.assertIsNone(self.store.balance_curve(first))
+        self.assertEqual(self.balance_times(second), [2.0, 60.0])
         self.assertEqual({path.split("/")[0] for path in self.pictures()}, {str(second)})
         folder = self.directory / "trash" / entry["name"]
         self.assertEqual(len(self.pictures(folder / "keyframes")), 9)
@@ -157,7 +173,8 @@ class PurgeCase(CleanupCase):
         self.assertEqual(self.store.keyframe(first, "1_appear.jpg").name, "1_appear.jpg")
 
     def test_a_stretch_of_time_leaves_the_session_with_less(self) -> None:
-        session = self.session(100.0, [(10, 3), (130, 2), (200, 5), (400, 1)], bonuses=(125.0, 350.0))
+        session = self.session(100.0, [(10, 3), (130, 2), (200, 5), (400, 1)], bonuses=(125.0, 350.0),
+                               balances=(5.0, 119.5, 120.0, 250.0, 299.5, 300.0, 590.0))
         before, pictures = self.tables(), self.pictures()
         picked = self.stretch(session, 120, 300)
 
@@ -176,6 +193,8 @@ class PurgeCase(CleanupCase):
         self.assertEqual((row["moles"], row["clicks"], row["lasted_s"], row["purged_s"]), (2, 4, 600.0, 180.0))
         self.assertEqual([event["id"] for event in self.store.events()], [4, 1])
         self.assertEqual(self.bonus_ids(), [2])  # 这一段里来的钥匙也移出了，之后的那把还在
+        # 这一段里读到的余额也移出了（从 120 秒起，到 300 秒之前），前后的还在
+        self.assertEqual(self.balance_times(session), [5.0, 119.5, 300.0, 590.0])
         self.assertEqual(self.tables()["purges"], [(session, 220.0, 400.0, entry["name"])])
         self.assertEqual(self.pictures(), [f"{session}/{mole}_{kind}.jpg" for mole in (1, 4)
                                            for kind in ("appear", "effect", "last")])
@@ -407,6 +426,39 @@ class IdsCase(CleanupCase):
         self.assertEqual(top, (first, 2, 0))
         self.assertEqual(self.tables(), before)
 
+    def test_an_entry_from_before_the_balance_curve(self) -> None:
+        """有余额曲线之前移出的条目没有 balance_samples：照样能恢复，之后存下的余额不受影响。"""
+        first = self.session(100.0, [(10, 3), (20, 2)])
+        before = self.tables()
+        entry = self.cleanup.purge(selection("all"))
+        with closing(sqlite3.connect(self.directory / "trash" / entry["name"] / "whack.db")) as old, old:
+            old.execute("DROP TABLE balance_samples")
+        self.assertEqual(self.cleanup.entries()[0]["moles"], 2)
+        self.cleanup.restore(entry["name"])
+        self.assertEqual(self.tables(), before)
+        self.assertEqual(self.balance_times(first), [])
+
+    def test_a_database_from_before_the_balance_curve(self) -> None:
+        """旧版本写出的数据库没有 balance_samples：重启后照样能移出、恢复。"""
+        first = self.session(100.0, [(10, 3), (20, 2)])
+        self.store.close()
+        with closing(sqlite3.connect(self.directory / "whack.db")) as old, old:
+            old.execute("DROP TABLE balance_samples")
+        store, cleanup = self.restarted()
+        entry = cleanup.purge(selection("all"))
+        self.assertEqual(store.sessions(), [])
+        cleanup.restore(entry["name"])
+        self.assertEqual([row["id"] for row in store.sessions()], [first])
+
+    def test_the_balance_of_a_part_waits_for_its_session(self) -> None:
+        """先移出一段，再把剩下的整场移出并彻底删除：那一段里的余额没有场次可回。"""
+        session = self.session(100.0, [(10, 3), (130, 2)], balances=(5.0, 140.0))
+        part = self.cleanup.purge(self.stretch(session, 120, 300))
+        whole = self.cleanup.purge(selection("all"))
+        self.cleanup.discard(whole["name"])
+        self.assertFails("WHACK_DATA_CONFLICT", self.cleanup.restore, part["name"])
+        self.assertEqual(self.tables()["balance_samples"], [])
+
     def test_what_does_not_fit_stays_in_the_trash(self) -> None:
         """来自别处的条目，其 id 在这里对应其他记录。"""
         first = self.session(100.0, [(10, 3)])
@@ -430,7 +482,7 @@ class IdsCase(CleanupCase):
 
     def test_bringing_back_twice_does_not_double(self) -> None:
         """行已恢复之后、条目被移除之前，后端停止了。"""
-        self.session(100.0, [(10, 3), (130, 2)])
+        self.session(100.0, [(10, 3), (130, 2)], balances=(1.0, 200.0))
         before, pictures = self.tables(), self.pictures()
         entry = self.cleanup.purge(selection("all"))
         folder = self.directory / "trash" / entry["name"]

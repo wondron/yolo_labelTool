@@ -8,7 +8,10 @@ from app.core.config.constant import CONFIDENCE_MAX, CONFIDENCE_MIN
 from app.core.enums import AutoLabelStatus
 from app.schemas.frames import BoxItem
 
-ModelPath = Annotated[str, Field(min_length=1, max_length=1000, description="本机上 ONNX 模型文件的完整路径")]
+ModelPath = Annotated[str, Field(
+    min_length=1, max_length=1000,
+    description="本机上 ONNX 模型文件的完整路径；也可以是训练导出接口给出的相对仓库的写法（runs/train/…、backend/config/model/…）",
+)]
 ClassMap = Annotated[
     dict[str, Annotated[int, Field(ge=0)]],
     Field(description="模型里的类别名 → 标成哪个类别（编号）；不在里面的模型类别不标"),

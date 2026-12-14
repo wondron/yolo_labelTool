@@ -22,10 +22,19 @@ export function fileName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).at(-1) ?? path
 }
 
-/** Whether two paths name the same file; Windows paths ignore case and the kind of slash. */
+/**
+ * Whether two paths name the same file; Windows paths ignore case and the kind of slash.
+ * 「生成数据集」页给出的模型路径是相对仓库的写法（runs/train/weights/best.onnx），别处是完整路径：
+ * 完整路径以它结尾（断在目录的边界上）就当成同一个文件。
+ */
 export function samePath(a: string, b: string): boolean {
   const normal = (path: string) => path.trim().replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase()
-  return normal(a) === normal(b)
+  const whole = (path: string) => /^([a-z]:)?\//.test(path)
+  const [first, second] = [normal(a), normal(b)]
+  if (first === second) return true
+  if (whole(first) === whole(second)) return false
+  const [long, short] = whole(first) ? [first, second] : [second, first]
+  return short !== '' && long.endsWith(`/${short}`)
 }
 
 export function formatBytes(bytes: number): string {

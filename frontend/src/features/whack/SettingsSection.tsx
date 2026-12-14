@@ -10,8 +10,8 @@ import { SettingsClasses } from './SettingsClasses'
 import {
   NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, STAKE_FIELD_IDS, buildPatch, firstInvalid, lowconfBandProblem, markTabs,
   paramFieldId, paramStep, settleLife, settleText, settleWait, shownNumber, stakeProblem, totalMark, typedNumber,
-  withDefault, withKeyframes, withLife, withLowconf, withRole, withStakeAuto, withStakeBoss, withStakeLow,
-  withStakeMethod, withText, withWait, withoutUnreadable,
+  withDefault, withKeyframes, withLife, withLowconf, withRole, withStakeAuto, withStakeBoss, withStakeDragon,
+  withStakeLow, withStakeMethod, withText, withWait, withoutUnreadable,
   type ParamField, type ParamSection, type SettingsEdits, type SettingsTab, type TypedNumber,
 } from './settings'
 
@@ -199,8 +199,8 @@ const ON_OFF: readonly { value: 'on' | 'off'; label: string }[] = [
 const STAKE_OPTIONS = WHACK_STAKES.map(stake => ({ value: stake, label: stakeText(stake) }))
 const METHOD_OPTIONS = STAKE_METHODS.map(method => ({ value: method, label: STAKE_METHOD_LABELS[method] }))
 
-/** 自动倍率 on or off, and the two stakes it plays at. */
-function StakeRuleRows({ state, edits, problem, onAuto, onLow, onBoss }: {
+/** 自动倍率 on or off, and the stakes it plays at（平时、独自打大怪时、龙头在场时）. */
+function StakeRuleRows({ state, edits, problem, onAuto, onLow, onBoss, onDragon }: {
   state: WhackConfigState
   edits: SettingsEdits
   /** Why the two stakes do not go together; null when they do. */
@@ -208,6 +208,7 @@ function StakeRuleRows({ state, edits, problem, onAuto, onLow, onBoss }: {
   onAuto: (on: boolean) => void
   onLow: (stake: number) => void
   onBoss: (stake: number) => void
+  onDragon: (stake: number) => void
 }) {
   const { config, defaults } = state
   return (
@@ -222,6 +223,10 @@ function StakeRuleRows({ state, edits, problem, onAuto, onLow, onBoss }: {
         invalid={problem !== null} value={edits.stakeBoss ?? config.stakeBoss} onPick={onBoss}
         help={`桌上只有自己、又有大怪在场时调到这一档，这期间只点大怪。不能低于平时的倍率。默认 ${stakeText(defaults.stakeBoss)}`} />
       {problem !== null && <p className="mg-field-error wk-param-band" role="alert">{problem}</p>}
+      <ChoiceRow id={STAKE_FIELD_IDS.dragon} label="龙头在场时" options={STAKE_OPTIONS} edited={edits.stakeDragon !== null}
+        value={edits.stakeDragon ?? config.stakeDragon} onPick={onDragon}
+        help={'「龙」的横幅之后进场的龙头用这一档打，不看桌上有没有别人；和上面两个谁高谁低都行。比平时的倍率高时同样要余额够'
+          + `「余额至少是倍率的」那么多倍，不够就用够得着的一档。默认 ${stakeText(defaults.stakeDragon)}`} />
     </>
   )
 }
@@ -436,7 +441,8 @@ export function SettingsSection({ model }: {
                 <StakeRuleRows state={current} edits={edits} problem={stakes}
                   onAuto={on => setEdits(now => withStakeAuto(now, on, current))}
                   onLow={stake => setEdits(now => withStakeLow(now, stake, current))}
-                  onBoss={stake => setEdits(now => withStakeBoss(now, stake, current))} />
+                  onBoss={stake => setEdits(now => withStakeBoss(now, stake, current))}
+                  onDragon={stake => setEdits(now => withStakeDragon(now, stake, current))} />
               )}
               {section.stake === 'method' && (
                 <StakeMethodRow state={current} picked={edits.stakeMethod}

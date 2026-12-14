@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from 'react'
-import { ChartColumn, Gift } from 'lucide-react'
+import { ChartColumn, ChartLine, Gift } from 'lucide-react'
 import {
-  HOLE_STATE_LABELS, RESULT_LABELS, bonusNote, bonusSource, evidenceNote, forecastTitle, forecastText, payoutCell,
+  DRAGON_SLOT, HOLE_STATE_LABELS, RESULT_LABELS, bonusNote, bonusSource, evidenceNote, forecastTitle, forecastText, payoutCell,
   payoutSource, payoutText, reasonLabel, slotLabel, tapsText,
   type WhackBonus, type WhackForecast,
   type WhackHoleState, type WhackRecent, type WhackRegion, type WhackSlot, type WhackStatus,
@@ -334,10 +334,12 @@ function RecentSection({ recent, bonuses, regions }: {
  * Each hole's state machine laid out as the game shows the holes, the boss places, and what was decided last.
  * Whoever stands in a hole shows its taps so far against what its type takes (from the records).
  */
-export function SlotsSection({ whack, forecasts, onStats }: {
+export function SlotsSection({ whack, forecasts, onStats, onBalance }: {
   whack: WhackStatus | null
   forecasts: Forecasts
   onStats: () => void
+  /** 去「打地鼠统计」页看余额曲线 */
+  onBalance: () => void
 }) {
   const slots = whack?.slots ?? []
   const regions = whack?.layout?.regions ?? []
@@ -349,7 +351,13 @@ export function SlotsSection({ whack, forecasts, onStats }: {
     <section className="mg-panel">
       <div className="mg-panel-heading">
         <div><h2>各洞状态</h2></div>
-        <button type="button" className="mg-text-button" onClick={onStats}><ChartColumn size={14} />看统计</button>
+        <div className="wk-heading-links">
+          <button type="button" className="mg-text-button" onClick={onBalance}
+            title="这一次（没在点击时是最近一次）的金币余额随时间怎么变">
+            <ChartLine size={14} />余额曲线
+          </button>
+          <button type="button" className="mg-text-button" onClick={onStats}><ChartColumn size={14} />看统计</button>
+        </div>
       </div>
       <div className="wk-panel-body">
         {whack?.rewardShowing && (
@@ -394,6 +402,13 @@ export function SlotsSection({ whack, forecasts, onStats }: {
                   + '之后等到「X奖励」算打掉，没等到或它的位置上出现别的动物算被抢（中间来了别的奖励页的，从奖励页结束算起）。'
                   + '判为打倒后又站稳了的撤销、接着点，这一只记为不确定。'}
               </p>
+              {places.some(place => place.slot === DRAGON_SLOT) && (
+                <p className="wk-hint">
+                  {'龙头不站在洞上：它在「龙」的横幅之后进场，认出后先等几秒再点（「参数 → 类别」里龙头那一行），'
+                    + '用「参数 → 倍率」里「龙头在场时」的倍率打。它没有「打掉」「奖励」特效：我们打掉它，'
+                    + '屏幕上直接弹出「奖励结算」，凭这个算打掉，牌子上赢得的金币 ÷ 倍率是它的倍数。'}
+                </p>
+              )}
             </details>
           </>
         )}

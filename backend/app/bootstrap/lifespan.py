@@ -30,6 +30,7 @@ def create_lifespan(settings: Settings):
             await run_in_threadpool(runtime.worker.stop)
             await run_in_threadpool(runtime.auto_label_worker.stop)
             await run_in_threadpool(runtime.auto_label.close)  # 为单帧保留的模型
+            await run_in_threadpool(runtime.label_check_worker.stop)
             await run_in_threadpool(runtime.video_detect.stop)
             # 抬起手指，记录尚未结束的内容，释放设备，写入剩余部分
             await run_in_threadpool(runtime.whack.close)

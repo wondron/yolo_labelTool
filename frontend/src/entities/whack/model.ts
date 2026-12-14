@@ -42,6 +42,8 @@ export interface WhackRegion {
 
 /** The slot of every boss when the holes have no boss places. */
 export const BOSS_SLOT = -1
+/** 龙头的槽位：「龙」的横幅之后进场的那条龙，它不站在哪个大怪位置上，也不盖住洞。和后端的 DRAGON_SLOT 一致。 */
+export const DRAGON_SLOT = -100
 
 /** The boss places of the 10 default holes (3-4-3): 1·4·5, 2·5·6 and 3·6·7 as the page numbers them. */
 export const DEFAULT_REGIONS: readonly WhackRegion[] = [
@@ -237,10 +239,11 @@ export function regionHoles(holes: readonly number[]): string {
 
 /**
  * 「3 号洞」 for a hole; a boss place by the holes it covers (「大怪 1·4·5」), looked up in `regions` and then in
- * the default places; 「大怪」 for the one boss slot of holes without places.
+ * the default places; 「大怪」 for the one boss slot of holes without places；龙头的槽位写「龙头」。
  */
 export function slotLabel(slot: number, regions: readonly WhackRegion[] = DEFAULT_REGIONS): string {
   if (slot >= 0) return `${slot + 1} 号洞`
+  if (slot === DRAGON_SLOT) return '龙头'
   const holes = regions.find(region => region.slot === slot)?.holes
     ?? DEFAULT_REGIONS.find(region => region.slot === slot)?.holes
   return holes && holes.length > 0 ? `大怪 ${regionHoles(holes)}` : '大怪'
@@ -369,9 +372,9 @@ export function balanceStopText(stop: WhackAutoStop): string {
 }
 
 export interface WhackSlot {
-  /** A hole from 0; a boss place -2, -3 …; -1 every boss when there are no places. */
+  /** A hole from 0; a boss place -2, -3 …; -1 every boss when there are no places；DRAGON_SLOT：龙头。 */
   slot: number
-  /** A hole: itself; a boss place: the holes it covers. */
+  /** A hole: itself; a boss place: the holes it covers；龙头的槽位：空。 */
   holes: readonly number[]
   state: WhackHoleState
   className: string | null
@@ -868,6 +871,8 @@ export interface WhackConfig {
   maxClicksPerMole: number
   /** A boss takes many more taps than a small mole: a limit of its own. */
   maxClicksPerBoss: number
+  /** 龙头（「龙」的横幅之后进场的那条龙）单独一个上限。 */
+  maxClicksPerDragon: number
   /** 自动停止：本次点击里大怪的「倍数 − 击打数」达到这个数就停止点击；0：不自动停。 */
   stopProfit: number
   /** 自动停止：点击满这么多分钟；0：不按时间停。 */
@@ -922,6 +927,8 @@ export interface WhackConfig {
   stakeLow: number
   /** One of the game's stakes, not below stakeLow. */
   stakeBoss: number
+  /** 游戏的倍率之一：龙头在场时用它，不看桌上有没有别人；和 stakeLow 谁高谁低都行。 */
+  stakeDragon: number
   /** The balance has to be this many times a stake for it to be played at. */
   stakeBankroll: number
   stakeMethod: WhackStakeMethod
@@ -936,7 +943,7 @@ export interface WhackConfig {
 export type WhackNumberKey = Exclude<
   keyof WhackConfig,
   'keyframes' | 'lowconf' | 'classRoles' | 'classLifeMs' | 'classWaitMs' | 'stakeAuto' | 'stakeLow' | 'stakeBoss'
-  | 'stakeMethod'
+  | 'stakeDragon' | 'stakeMethod'
 >
 
 export interface WhackClass {
@@ -963,6 +970,7 @@ export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>
   pressMs: 'press_ms',
   maxClicksPerMole: 'max_clicks_per_mole',
   maxClicksPerBoss: 'max_clicks_per_boss',
+  maxClicksPerDragon: 'max_clicks_per_dragon',
   stopProfit: 'stop_profit',
   stopMinutes: 'stop_minutes',
   stopGainWan: 'stop_gain_wan',
@@ -1069,10 +1077,12 @@ export function toWhackConfig(value: unknown): WhackConfig | null {
   const classWaitMs = toMsByClass(body?.class_wait_ms)
   const stakeLow = asGameStake(body?.stake_low)
   const stakeBoss = asGameStake(body?.stake_boss)
+  const stakeDragon = asGameStake(body?.stake_dragon)
   const stakeMethod = asOneOf(body?.stake_method, STAKE_METHODS)
   if (
     !body || !keyframes || !classRoles || !classLifeMs || !classWaitMs || typeof body.lowconf !== 'boolean'
-    || typeof body.stake_auto !== 'boolean' || stakeLow === null || stakeBoss === null || !stakeMethod
+    || typeof body.stake_auto !== 'boolean' || stakeLow === null || stakeBoss === null || stakeDragon === null
+    || !stakeMethod
   ) {
     return null
   }
@@ -1084,7 +1094,7 @@ export function toWhackConfig(value: unknown): WhackConfig | null {
   }
   return {
     ...(numbers as Record<WhackNumberKey, number>), keyframes, lowconf: body.lowconf, classRoles, classLifeMs,
-    classWaitMs, stakeAuto: body.stake_auto, stakeLow, stakeBoss, stakeMethod,
+    classWaitMs, stakeAuto: body.stake_auto, stakeLow, stakeBoss, stakeDragon, stakeMethod,
   }
 }
 
@@ -1133,6 +1143,7 @@ export function toConfigPatch(patch: Partial<WhackConfig>): WhackConfigPatchWire
   if (patch.stakeAuto !== undefined) body.stake_auto = patch.stakeAuto
   if (patch.stakeLow !== undefined) body.stake_low = patch.stakeLow as WhackStakeValueWire
   if (patch.stakeBoss !== undefined) body.stake_boss = patch.stakeBoss as WhackStakeValueWire
+  if (patch.stakeDragon !== undefined) body.stake_dragon = patch.stakeDragon as WhackStakeValueWire
   if (patch.stakeMethod !== undefined) body.stake_method = patch.stakeMethod
   if (patch.classRoles !== undefined) body.class_roles = { ...patch.classRoles }
   if (patch.classLifeMs !== undefined) body.class_life_ms = { ...patch.classLifeMs }

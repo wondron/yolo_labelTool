@@ -56,7 +56,16 @@ export const PARAM_SECTIONS: Readonly<Record<ParamTab, readonly ParamSection[]>>
         { key: 'maxClicksPerBoss', label: '每只大怪最多点', unit: '下',
           hint: '大怪每一下都赚，打中的机会和已经点了几下无关，别设得比它在场时能点的少'
             + '（在场约 52 秒，同一洞间隔 250 ms 时约 210 下）；点满后的记法和小怪一样' },
+        { key: 'maxClicksPerDragon', label: '每只龙头最多点', unit: '下',
+          hint: '龙头是「龙」的横幅之后进场的那条龙身上要打的地方，单独一个上限'
+            + '（在场约 50 秒，先等 3 秒，同一处间隔 250 ms 时约 190 下）；点满后的记法和大怪一样' },
       ],
+      note: '龙头只在「龙」的横幅（强敌来袭）之后出来：横幅出现后场上的动物最多再待几秒就退场，然后龙进场。'
+        + '认出龙头后先等一会儿再点（默认 3 秒，在「类别」页龙头那一行改），用「倍率」页里「龙头在场时」的倍率打，'
+        + '每一下照常记。它没有「打掉」「奖励」特效：我们打掉它，屏幕上直接弹出「奖励结算」，'
+        + '牌子上赢得的金币 ÷ 倍率就是它的倍数；没等到结算就不见了的，到了出场时长算超时，'
+        + '没到的记为不确定（奖励页挡着时不见的算被抢）。'
+        + '没看到横幅时（比如连上设备时龙已经在场），场上没有别的动物才认它。',
     },
     {
       title: '自动停止', fields: [
@@ -100,6 +109,8 @@ export const PARAM_SECTIONS: Readonly<Record<ParamTab, readonly ParamSection[]>>
         + '或者还不确定有没有别人时，用「平时的倍率」；只有自己、又有大怪在场时调到「独自打大怪时」的倍率，'
         + '大怪走了或者有人进来就调回去。倍率比平时的高时只点大怪（小怪每一下都是亏的，倍率越高亏得越多）；'
         + '比该用的还高、或者读不出现在的倍率时先不点，调好、读出来再点。'
+        + '龙头在场时（从认出它起，先等的那几秒也算）用「龙头在场时」的倍率，不看桌上有没有别人；'
+        + '游戏里的倍率比它高时什么都不点，调下来再点；龙头走了按上面的规则调回去。'
         + '停止点击、或者点击中把它关掉时，先把倍率调回「平时的倍率」；急停和断开来不及调，页面会提示当时的倍率。'
         + '关着的时候不动游戏里的倍率，每一下都按游戏里现在的倍率算。',
     },
@@ -266,10 +277,12 @@ export interface SettingsEdits {
   keyframes: WhackKeyframeMode | null
   /** 低置信度截图 on or off; null while untouched. */
   lowconf: boolean | null
-  /** 自动倍率 on or off, its two stakes and how the stake is changed; null while untouched. */
+  /** 自动倍率 on or off, its stakes and how the stake is changed; null while untouched. */
   stakeAuto: boolean | null
   stakeLow: number | null
   stakeBoss: number | null
+  /** 龙头在场时的倍率。 */
+  stakeDragon: number | null
   stakeMethod: WhackStakeMethod | null
   /** By class name. */
   roles: Readonly<Record<string, WhackClassRole>>
@@ -280,13 +293,14 @@ export interface SettingsEdits {
 }
 
 export const NO_EDITS: SettingsEdits = {
-  texts: {}, keyframes: null, lowconf: null, stakeAuto: null, stakeLow: null, stakeBoss: null, stakeMethod: null,
-  roles: {}, lives: {}, waits: {},
+  texts: {}, keyframes: null, lowconf: null, stakeAuto: null, stakeLow: null, stakeBoss: null, stakeDragon: null,
+  stakeMethod: null, roles: {}, lives: {}, waits: {},
 }
 
 /** The ids of the settings of 自动倍率 that are picked, not typed. */
 export const STAKE_FIELD_IDS = {
-  auto: 'wk-param-stake-auto', low: 'wk-param-stake-low', boss: 'wk-param-stake-boss', method: 'wk-param-stake-method',
+  auto: 'wk-param-stake-auto', low: 'wk-param-stake-low', boss: 'wk-param-stake-boss',
+  dragon: 'wk-param-stake-dragon', method: 'wk-param-stake-method',
 } as const
 
 function without<T>(record: Readonly<Record<string, T>>, key: string): Record<string, T> {
@@ -369,6 +383,11 @@ export function withStakeLow(edits: SettingsEdits, stake: number, state: WhackCo
 
 export function withStakeBoss(edits: SettingsEdits, stake: number, state: WhackConfigState): SettingsEdits {
   return { ...edits, stakeBoss: stake === state.config.stakeBoss ? null : stake }
+}
+
+/** 选了龙头在场时的倍率；和保存的一样就不算改动。它和另外两个倍率谁高谁低都行。 */
+export function withStakeDragon(edits: SettingsEdits, stake: number, state: WhackConfigState): SettingsEdits {
+  return { ...edits, stakeDragon: stake === state.config.stakeDragon ? null : stake }
 }
 
 export function withStakeMethod(edits: SettingsEdits, method: WhackStakeMethod, state: WhackConfigState): SettingsEdits {
@@ -469,6 +488,7 @@ export function markTabs(edits: SettingsEdits, state: WhackConfigState): Record<
   if (edits.stakeAuto !== null && edits.stakeAuto !== state.config.stakeAuto) marks.stake.changed += 1
   if (edits.stakeLow !== null && edits.stakeLow !== state.config.stakeLow) marks.stake.changed += 1
   if (edits.stakeBoss !== null && edits.stakeBoss !== state.config.stakeBoss) marks.stake.changed += 1
+  if (edits.stakeDragon !== null && edits.stakeDragon !== state.config.stakeDragon) marks.stake.changed += 1
   if (edits.stakeMethod !== null && edits.stakeMethod !== state.config.stakeMethod) marks.stake.changed += 1
   if (stakeProblem(edits, state) !== null) marks.stake.invalid += 1
   marks.classes.changed += Object.keys(changedRoles(edits, state)).length
@@ -536,6 +556,7 @@ export function buildPatch(edits: SettingsEdits, state: WhackConfigState): Parti
   if (edits.stakeAuto !== null && edits.stakeAuto !== state.config.stakeAuto) patch.stakeAuto = edits.stakeAuto
   if (edits.stakeLow !== null && edits.stakeLow !== state.config.stakeLow) patch.stakeLow = edits.stakeLow
   if (edits.stakeBoss !== null && edits.stakeBoss !== state.config.stakeBoss) patch.stakeBoss = edits.stakeBoss
+  if (edits.stakeDragon !== null && edits.stakeDragon !== state.config.stakeDragon) patch.stakeDragon = edits.stakeDragon
   if (edits.stakeMethod !== null && edits.stakeMethod !== state.config.stakeMethod) patch.stakeMethod = edits.stakeMethod
   const roles = changedRoles(edits, state)
   if (Object.keys(roles).length > 0) patch.classRoles = { ...state.config.classRoles, ...roles }

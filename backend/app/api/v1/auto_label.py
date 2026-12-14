@@ -6,7 +6,7 @@ from dataclasses import asdict
 
 from fastapi import APIRouter
 
-from app.api.deps import FrameIndex, StateDep, VideoKey, WorkspaceDep
+from app.api.deps import FrameIndex, StateDep, VideoKey, WorkspaceDep, refuse_while_checking_labels
 from app.bootstrap.state import ApplicationState
 from app.repositories.workspace import Workspace
 from app.schemas.auto_label import (
@@ -75,11 +75,13 @@ def read_model(state: StateDep, body: ReadModelRequest) -> ReadModelResponse:
     summary="Label the frames of some videos with a model",
     description=(
         "在后台标注所选视频里未标注和待确认的帧，立即返回；人标过或跳过的帧不动。标出的框要等人确认，确认前不进数据集。"
-        "同一时间只能有一次，否则返回 AUTO_LABEL_BUSY（409）；没有需要标注的帧返回 AUTO_LABEL_EMPTY（422）。"
+        "同一时间只能有一次，否则返回 AUTO_LABEL_BUSY（409）；标注质检在进行时返回 LABEL_CHECK_BUSY（409）；"
+        "没有需要标注的帧返回 AUTO_LABEL_EMPTY（422）。"
     ),
     responses=error_statuses(404, 409, 503),
 )
 def start_auto_label(state: StateDep, workspace: WorkspaceDep, body: StartAutoLabelRequest) -> AutoLabelResponse:
+    refuse_while_checking_labels(state)
     job = state.auto_label.prepare(
         workspace, model=body.model_path, confidence=body.confidence, keys=body.video_keys, class_map=body.class_map
     )

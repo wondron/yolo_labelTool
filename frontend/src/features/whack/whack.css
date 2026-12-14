@@ -153,6 +153,9 @@
 .wk-radius input { width: 140px; accent-color: var(--primary); }
 .wk-radius strong { min-width: 44px; color: #223046; font-variant-numeric: tabular-nums; }
 
+/* 「各洞状态」标题右边的两个去处 */
+.wk-heading-links { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+
 /* Holes: the board as the game lays them out, a boss drawn over the holes it covers */
 .wk-reward {
   display: flex; align-items: center; gap: 8px; margin-bottom: 12px; padding: 8px 10px; border-radius: 8px;

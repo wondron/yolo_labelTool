@@ -29,6 +29,7 @@ from app.services.whack.hud import (
     BOSSES,
     DEFAULT_HUD,
     DIGITS_FILE,
+    DRAGON,
     NOTHING,
     OTHERS,
     POOR,
@@ -506,6 +507,39 @@ class RuleCase(unittest.TestCase):
         self.assertEqual(tappable(1000, 10_000, 100), BOSSES)  # 正在上升
         self.assertEqual(tappable(100, 1000, 1000), ALL)  # 比低倍率便宜
 
+    def test_the_dragon_head_has_its_own_stake(self) -> None:
+        """龙头在场：用它的倍率，先于别的规则，不看桌上有没有别人、有没有别的大怪。"""
+        rules = {"low": 1000, "boss": 10_000, "bankroll": 500}
+        state, t = self.ready(shows(stake=1000, balance=50_000_000))
+        self.assertEqual(wanted(state, t, boss_up=True, **rules), (10_000, BOSS))
+        self.assertEqual(wanted(state, t, boss_up=True, dragon=100, **rules), (100, DRAGON))  # 比低倍率还低也行
+        self.assertEqual(wanted(state, t, boss_up=False, dragon=1000, **rules), (1000, DRAGON))
+        self.assertEqual(wanted(state, t, boss_up=False, dragon=50_000, **rules), (50_000, DRAGON))
+        state, t = self.ready(shows(stake=1000, balance=50_000_000, seats=(None, 100)))
+        self.assertEqual(wanted(state, t, boss_up=True, dragon=100, **rules), (100, DRAGON))  # 桌上有别人
+        self.assertEqual(wanted(state, t, boss_up=True, dragon=50_000, **rules), (50_000, DRAGON))
+        state, t = self.ready(shows(stake=1000), seconds=1.0)  # 座位还不知道
+        self.assertEqual(wanted(state, t, boss_up=False, dragon=100, **rules), (100, DRAGON))
+        # 比低倍率高的龙头倍率和大怪的一样要余额够（倍率的 bankroll 倍），不够就退到够得着的一档，直到低倍率
+        state, t = self.ready(shows(stake=1000, balance=6_000_000))
+        self.assertEqual(wanted(state, t, boss_up=False, dragon=50_000, **rules), (10_000, DRAGON))
+        state, t = self.ready(shows(stake=1000, balance=300_000))
+        self.assertEqual(wanted(state, t, boss_up=False, dragon=50_000, **rules), (1000, DRAGON))
+        state, t = self.ready(shows(stake=1000, balance=None))
+        self.assertEqual(wanted(state, t, boss_up=False, dragon=50_000, **rules), (1000, DRAGON))
+        self.assertEqual(wanted(state, t, boss_up=False, dragon=100, **rules), (100, DRAGON))  # 往低调不看余额
+
+    def test_the_dragon_head_is_not_tapped_above_its_stake(self) -> None:
+        """龙头在场（only）：游戏里的倍率比它的高就什么都不点，哪怕不高于低倍率；不高于它的照常。"""
+        self.assertEqual(tappable(1000, 100, 1000), ALL)  # 平时：不高于低倍率就都点
+        self.assertEqual(tappable(1000, 100, 1000, only=True), NOTHING)  # 龙头要 100：先等调下来
+        self.assertEqual(tappable(100, 100, 1000, only=True), ALL)
+        self.assertEqual(tappable(100, 100, 100, only=True), ALL)
+        self.assertEqual(tappable(1000, 10_000, 100, only=True), BOSSES)  # 正在往上调：龙头的槽位也是小于 0 的
+        self.assertEqual(tappable(10_000, 10_000, 100, only=True), BOSSES)
+        self.assertEqual(tappable(50_000, 10_000, 100, only=True), NOTHING)
+        self.assertEqual(tappable(None, 100, 100, only=True), NOTHING)
+
 
 class ConfigCase(unittest.TestCase):
     def test_defaults(self) -> None:
@@ -520,8 +554,22 @@ class ConfigCase(unittest.TestCase):
         self.assertIsNotNone(stake_problem(WhackConfig(stake_low=150)))
         self.assertIsNone(stake_problem(WhackConfig(stake_low=1000, stake_boss=1000)))
 
+    def test_the_dragon_stake_is_any_stake_of_the_game(self) -> None:
+        """打龙头的倍率默认 100；它和另外两个谁高谁低都行，只要是游戏里有的一档。"""
+        self.assertEqual((WhackConfig().stake_dragon, WhackConfig().max_clicks_per_dragon), (100, 300))
+        self.assertIsNone(stake_problem(WhackConfig(stake_low=1000, stake_boss=10_000, stake_dragon=100)))
+        self.assertIsNone(stake_problem(WhackConfig(stake_low=100, stake_boss=1000, stake_dragon=200_000)))
+        self.assertIsNotNone(stake_problem(WhackConfig(stake_dragon=150)))
+        read = config_from_json({"stake_dragon": 10_000, "max_clicks_per_dragon": 120})
+        self.assertEqual((read.stake_dragon, read.max_clicks_per_dragon), (10_000, 120))
+        for bad in (150, True, "100", None):
+            with self.subTest(stake=bad):
+                self.assertEqual(config_from_json({"stake_dragon": bad}).stake_dragon, 100)
+        self.assertEqual(config_from_json({"max_clicks_per_dragon": 0}).max_clicks_per_dragon, 300)
+
     def test_read_back(self) -> None:
-        saved = WhackConfig(stake_auto=True, stake_low=1000, stake_boss=50_000, stake_bankroll=200, stake_method="panel")
+        saved = WhackConfig(stake_auto=True, stake_low=1000, stake_boss=50_000, stake_dragon=10_000, stake_bankroll=200,
+                            stake_method="panel", max_clicks_per_dragon=40)
         self.assertEqual(config_from_json(json.loads(json.dumps(saved.to_json()))), saved)
 
     def test_what_a_file_may_not_say(self) -> None:

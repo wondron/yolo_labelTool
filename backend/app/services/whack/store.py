@@ -1,4 +1,5 @@
 """whack.db：场次、每只地鼠及其结果（mole_events），以及落在它身上的每次点击（clicks）。
+场次进行中读到的余额隔一会儿存一笔（balance_samples）：每一场的余额曲线从它来。
 
 我们打掉的（打掉）和被抢的（被抢）都是结果 killed，由 effect_role 区分（kill_self /
 kill_other）；escaped 是超时（超时）。下面的读取按这四种结果来表述。
@@ -69,6 +70,10 @@ MAX_PIECES = 1000
 # 场次的最后一个片段若短于宽度的这个比例，就并入前一个片段：几秒钟
 # 会让一两只地鼠算出一个每分钟速率
 TAIL_SHARE = 1 / 3
+# 余额曲线最多给页面这么多个点：更密的按时间分段，每段留下头、尾、最低和最高（涨跌的尖不会被抹掉）
+CURVE_POINTS = 800
+CURVE_SAMPLES = "samples"  # 曲线来自 balance_samples
+CURVE_CLICKS = "clicks"  # 有这张表之前的场次：来自每一下点击前读到的余额（clicks.balance）
 
 TABLES = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -167,6 +172,12 @@ CREATE TABLE IF NOT EXISTS bonus_events (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS bonus_events_by_session ON bonus_events (session_id, t_appear);
+CREATE TABLE IF NOT EXISTS balance_samples (
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    t REAL NOT NULL,                     -- 读到它的那一帧（场次的时钟）
+    balance INTEGER NOT NULL CHECK (balance >= 0),  -- 余额：那一帧确认的金币数
+    PRIMARY KEY (session_id, t)
+) WITHOUT ROWID;
 """
 SCHEMA = "PRAGMA journal_mode = WAL;" + TABLES
 # 在最早的数据库写出之后才出现的列：缺少某列的表会补上它
@@ -254,6 +265,15 @@ class _BonusReward:
     bonus_id: int
     amount: int
     payout: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Balance:
+    """场次进行中某一帧确认的余额。"""
+
+    session_id: int
+    t: float
+    balance: int
 
 
 _STOP = object()
@@ -413,6 +433,28 @@ def kept(duration: float, cuts: Iterable[tuple[float, float]]) -> list[tuple[flo
 def overlap(spans: Iterable[tuple[float, float]], low: float, high: float) -> float:
     """[low, high) 中位于这些时间段内的秒数。"""
     return sum(max(0.0, min(high, end) - max(low, start)) for start, end in spans)
+
+
+def thin(points: Sequence[tuple[float, int]], limit: int) -> list[tuple[float, int]]:
+    """按时间排好的 (时间, 值) 最多留下约 limit 个：把时间均分成 limit // 4 段，每段留下它的头、尾、最低
+    和最高。不超过 limit 个时原样返回。"""
+    if len(points) <= limit or limit < 4:
+        return list(points)
+    first, last = points[0][0], points[-1][0]
+    width = (last - first) / (limit // 4) or 1.0
+    out: list[tuple[float, int]] = []
+    start = 0
+    while start < len(points):
+        piece = min(int((points[start][0] - first) / width), limit // 4 - 1)
+        end = start
+        while end < len(points) and min(int((points[end][0] - first) / width), limit // 4 - 1) == piece:
+            end += 1
+        chunk = range(start, end)
+        keep = {start, end - 1, min(chunk, key=lambda index: points[index][1]),
+                max(chunk, key=lambda index: points[index][1])}
+        out.extend(points[index] for index in sorted(keep))
+        start = end
+    return out
 
 
 def duration_of(row: sqlite3.Row) -> float:
@@ -622,6 +664,12 @@ class WhackStore:
             self._open_locked()
         self._queue.put(_BonusReward(bonus_id, amount, payout))
 
+    def balance(self, session_id: int, t: float, balance: int) -> None:
+        """场次进行中在 t（场次的时钟）确认的余额：余额曲线的一个点。"""
+        with self._lock:
+            self._open_locked()
+        self._queue.put(_Balance(session_id, t, balance))
+
     def flush(self, timeout: float = 10.0) -> bool:
         """等待到目前为止交出的一切都已写入。"""
         if self._thread is None:
@@ -701,6 +749,11 @@ class WhackStore:
             elif isinstance(item, _BonusReward):
                 connection.execute("UPDATE bonus_events SET reward = ?, payout = ? WHERE id = ?",
                                    (item.amount, item.payout, item.bonus_id))
+            elif isinstance(item, _Balance):
+                if item.session_id not in self._gone:  # 场次被整个移出了：它的余额没有可归属的场次
+                    connection.execute(
+                        "INSERT OR REPLACE INTO balance_samples (session_id, t, balance) VALUES (?, ?, ?)",
+                        (item.session_id, item.t, item.balance))
             elif isinstance(item, _Mole):
                 if item.settled.session_id in self._gone:
                     logger.info("a late record of session %d is dropped: the session was taken out",
@@ -1066,6 +1119,47 @@ class WhackStore:
             }
             for row in rows
         ]
+
+    def balance_curve(self, session_id: int, *, max_points: int = CURVE_POINTS) -> dict[str, Any] | None:
+        """一个场次的余额曲线：points 是 (从场次开始起的秒数, 余额)，按时间排；余额没变的点不重复给，超过
+        max_points 个时按时间分段、每段留下头、尾、最低和最高。source：来自场次进行中存下的余额
+        （samples），或者（有这张表之前的场次）每一下点击前读到的余额（clicks，其中的 0 当没读到：见
+        hud.py 的 _BALANCE_SHRINK_S）。start / end / low / high：第一笔、最后一笔、最低和最高；一笔都没有时
+        为 None。没有这个场次时返回 None。"""
+        connection = self._reader()
+        if connection is None:
+            return None
+        try:
+            row = connection.execute(
+                "SELECT s.id, s.started_at, s.ended_at, s.t_start, s.t_end,"
+                " (SELECT MAX(m.t_decided) FROM mole_events m WHERE m.session_id = s.id) AS last"
+                " FROM sessions s WHERE s.id = ?", (session_id,)).fetchone()
+            if row is None:
+                return None
+            source = CURVE_SAMPLES
+            rows = connection.execute(
+                "SELECT t, balance FROM balance_samples WHERE session_id = ? ORDER BY t", (session_id,)).fetchall()
+            if not rows:
+                source = CURVE_CLICKS
+                rows = connection.execute(
+                    "SELECT t_sent, balance FROM clicks WHERE session_id = ? AND balance > 0 ORDER BY t_sent, id",
+                    (session_id,)).fetchall()
+        finally:
+            connection.close()
+        points: list[tuple[float, int]] = []
+        for t, balance in rows:
+            if not points or points[-1][1] != balance:
+                points.append((max(0.0, t - row["t_start"]), balance))
+        values = [balance for _, balance in points]
+        # 曲线画到最后一笔为止还是画到场次结束：页面要知道场次有多长
+        duration = max([duration_of(row), *(t for t, _ in points[-1:])])
+        return {
+            "session_id": row["id"], "started_at": row["started_at"], "ended_at": row["ended_at"],
+            "duration_s": round(duration, 1), "source": source, "samples": len(points),
+            "start": values[0] if values else None, "end": values[-1] if values else None,
+            "low": min(values, default=None), "high": max(values, default=None),
+            "points": [{"t": round(t, 2), "balance": balance} for t, balance in thin(points, max_points)],
+        }
 
     def events(self, *, session_id: int | None = None, class_name: str | None = None, kind: str | None = None,
                result: str | None = None, before_id: int | None = None, limit: int = 100,

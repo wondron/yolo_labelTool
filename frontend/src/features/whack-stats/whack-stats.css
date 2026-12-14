@@ -342,6 +342,27 @@
 .ws-trend-table th[scope='row'] { background: transparent; border-bottom: 1px solid #edf0f5; color: #334155; font-weight: 500; }
 .ws-trend-table td small { display: block; color: var(--muted); font-size: 11px; white-space: nowrap; }
 
+/* --- 余额曲线 --- */
+.ws-balance-actions { display: inline-flex; align-items: center; gap: 10px; }
+/* 「记录」选的是全部时说明这里画的是哪一次 */
+.ws-balance-scope {
+  margin: 12px 18px 0; padding: 8px 12px; border: 1px solid #e3e9f3; border-radius: 9px; background: #f8fafc;
+  color: #475569; font-size: 12.5px; line-height: 1.6;
+}
+.ws-balance-body { display: flex; flex-direction: column; gap: 14px; padding: 14px 18px 4px; transition: opacity .15s; }
+/* 本金：一条虚线，线和字都退在数据线后面 */
+.ws-chart-ref { stroke: #8a94a3; stroke-width: 1.5; stroke-dasharray: 5 4; }
+.ws-chart-ref-label { fill: #5f6d80; font-size: 12px; }
+/* 轴的说明：这根轴的数是什么单位 */
+.ws-chart-caption { fill: #6b7280; font-size: 11px; }
+.ws-balance-tip { min-width: 170px; }
+.ws-balance-tip-row {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 2px 0; color: #475569;
+  font-size: 12.5px; white-space: nowrap;
+}
+.ws-balance-tip-row strong { color: #161a1d; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.ws-balance-tip-row small { margin-left: 6px; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+
 @keyframes ws-spin { to { transform: rotate(360deg); } }
 .ws-spin { animation: ws-spin .9s linear infinite; }
 

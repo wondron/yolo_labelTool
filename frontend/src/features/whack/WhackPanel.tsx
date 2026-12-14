@@ -37,8 +37,10 @@ export type ShowBanner = (banner: Banner | null) => void
  * well: the device and the parameters.
  * 画面上和画面下面有动作的快捷按钮（点一下就执行）；动作和触发条件本身在「打地鼠动作」页设置。
  */
-export function WhackPanel({ onStats, onAnnotate, onActions }: {
+export function WhackPanel({ onStats, onBalance, onAnnotate, onActions }: {
   onStats: () => void
+  /** 去「打地鼠统计」页看余额曲线 */
+  onBalance: () => void
   /** Opens a video in the annotation workbench. */
   onAnnotate: (videoKey: string) => void
   /** 去「打地鼠动作」页 */
@@ -170,7 +172,7 @@ export function WhackPanel({ onStats, onAnnotate, onActions }: {
           </div>
           <LiveSection whack={whack} stream={stream} flows={actions.book?.flows ?? null} onEditing={setEditingHoles}
             onActions={onActions} onStatus={setWhack} onBanner={setBanner} />
-          <SlotsSection whack={whack} forecasts={forecasts} onStats={onStats} />
+          <SlotsSection whack={whack} forecasts={forecasts} onStats={onStats} onBalance={onBalance} />
           <TriggersSection whack={whack} {...actions} onActions={onActions} />
         </div>
         <aside className="wk-side" aria-label="设备和参数">

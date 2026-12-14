@@ -1,0 +1,158 @@
+/* 标注质检页。通用的面板、按钮、表格在 components/management.css。 */
+.lc-page { display: flex; flex-direction: column; }
+.lc-split { grid-template-columns: minmax(0, 1fr) 300px; }
+.lc-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.lc-subtitle { margin-top: 3px; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+.lc-subtitle code { color: #223046; font-size: 12px; }
+.lc-spacer { flex: 1; }
+
+/* 最近一次检查：进度，然后是比出了什么 */
+.lc-job { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 14px; padding: 12px 18px; }
+.lc-job > div { flex: 1; min-width: 220px; }
+.lc-job strong { display: flex; align-items: center; gap: 7px; color: #223046; font-size: 14px; }
+.lc-job p { margin-top: 3px; color: var(--muted); font-size: 13px; line-height: 1.7; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.lc-job .mg-progress { margin-top: 8px; }
+
+/* 汇总：一排数，中间用细线隔开；窄了换成两排、三排 */
+.lc-figures { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px 0; margin: 0; padding: 14px 4px 14px; }
+.lc-figure { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 0 14px; border-left: 1px solid #edf0f5; }
+.lc-figure:first-child { border-left-color: transparent; }
+.lc-figure dt { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.lc-figure dd { display: flex; flex-direction: column; gap: 3px; margin: 0; min-width: 0; }
+.lc-figure-value { display: inline-flex; align-items: baseline; gap: 4px; color: #475569; font-size: 13px; white-space: nowrap; }
+.lc-figure-value strong { color: var(--text); font-size: 24px; font-weight: 650; line-height: 1.15; }
+.lc-figure small { color: var(--muted); font-size: 12px; line-height: 1.5; }
+/* 一种差异的颜色：和图上框的颜色一样 */
+.lc-swatch { display: inline-block; flex-shrink: 0; width: 10px; height: 10px; border-radius: 3px; box-shadow: inset 0 0 0 1px rgba(22, 26, 29, .08); }
+
+/* 按类别：能点的数是按钮 */
+.lc-classes { max-height: 360px; overflow: auto; border-top: 1px solid var(--border); }
+.lc-classes .mg-table { font-size: 13px; }
+.lc-classes .mg-table th, .lc-classes .mg-table td { padding: 7px 18px; white-space: nowrap; overflow-wrap: normal; }
+.lc-classes thead th { position: sticky; top: 0; z-index: 1; }
+.lc-classes th[scope='row'] { background: transparent; border-bottom: 1px solid #edf0f5; color: #223046; font-weight: 600; }
+.lc-classes tbody tr:last-child th { border-bottom: 0; }
+.lc-zero { color: #b6bec9; }
+.lc-count {
+  min-width: 30px; padding: 1px 7px; border: 1px solid #d7e2ff; border-radius: 6px; background: #f2f6ff; color: var(--primary);
+  font: inherit; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right;
+}
+.lc-count:hover { background: #e3ecff; border-color: #bccfff; }
+.lc-count-on { background: var(--primary); border-color: var(--primary); color: #fff; }
+.lc-count-on:hover { background: #244987; border-color: #244987; }
+.lc-notes { margin: 0; padding: 10px 18px 12px; border-top: 1px solid var(--border); }
+.lc-notes p + p { margin-top: 2px; }
+
+/* 有差异的帧：筛选、图的网格、翻页 */
+.lc-filters {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 10px 18px; border-bottom: 1px solid var(--border);
+  background: #fbfcfd;
+}
+.lc-control { display: inline-flex; align-items: center; gap: 8px; }
+.lc-control-label { color: #5f6d80; font-size: 13px; white-space: nowrap; }
+.lc-seg { width: auto; }
+.lc-seg button { padding: 4px 10px; min-height: 28px; font-size: 13px; }
+.lc-select { display: inline-flex; align-items: center; gap: 8px; color: #5f6d80; font-size: 13px; }
+.lc-select select {
+  height: 32px; max-width: min(260px, 60vw); padding: 0 8px; border: 1px solid #d7e0ee; border-radius: 8px; background: #fff;
+  color: #223046; font-size: 13px; font-weight: 600; text-overflow: ellipsis;
+}
+/* 图例：实线是标注的框，虚线是模型的框 */
+.lc-key { display: inline-block; width: 18px; height: 0; margin: 0 5px 0 2px; border-top: 2px solid #475569; vertical-align: middle; }
+.lc-key-found { border-top-style: dashed; }
+.lc-empty { padding: 34px 18px; color: var(--muted); font-size: 13px; text-align: center; }
+.lc-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 14px; margin: 0; padding: 16px 18px;
+  list-style: none; transition: opacity .15s;
+}
+.lc-refreshing { opacity: .7; }
+.lc-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: #fff; }
+.lc-card-picture { display: grid; place-items: center; width: 100%; min-height: 150px; padding: 0; background: #0f172a; cursor: zoom-in; }
+.lc-card-picture:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.lc-card-changed .lc-card-picture { opacity: .55; }
+.lc-card-body { display: flex; flex: 1; flex-direction: column; gap: 8px; padding: 10px 12px 10px; }
+.lc-card-head, .lc-zoom-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.lc-card-name { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.lc-card-name strong { overflow: hidden; color: #223046; font-size: 13.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.lc-card-name code { overflow: hidden; color: var(--muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.lc-score {
+  flex-shrink: 0; padding: 1px 7px; border: 1px solid #e2e8f0; border-radius: 99px; background: #f8fafc; color: #475569;
+  font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.lc-changed {
+  display: flex; align-items: flex-start; gap: 6px; padding: 6px 8px; border-radius: 7px; background: #fffcf7; color: #8a5f2c;
+  font-size: 12px; line-height: 1.6;
+}
+.lc-changed svg { flex-shrink: 0; margin-top: 3px; }
+.lc-card-actions { display: flex; justify-content: flex-end; margin-top: auto; padding-top: 2px; }
+.lc-pager {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 4px 18px 16px; color: var(--muted);
+  font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.lc-pager span { margin-right: 6px; }
+
+/* 一帧的图：框和编号盖在上面。宽高比来自图片本身，所以盖上去的和图对得齐 */
+.lc-shot {
+  position: relative; display: block; width: min(100%, calc(var(--lc-max-height) * var(--lc-ratio))); aspect-ratio: var(--lc-ratio);
+  line-height: 0;
+}
+.lc-shot img { display: block; width: 100%; height: 100%; }
+.lc-shot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+/* 线宽不跟着图缩放；底下一圈深色，图片什么颜色都看得见 */
+.lc-box, .lc-box-halo { fill: none; vector-effect: non-scaling-stroke; }
+.lc-box-halo { stroke: rgba(8, 12, 20, .6); stroke-width: 4; }
+.lc-box { stroke-width: 2; }
+.lc-box-found { stroke-dasharray: 6 4; }
+.lc-tag {
+  position: absolute; min-width: 16px; height: 16px; padding: 0 4px; transform: translate(-2px, -100%); border-radius: 4px 4px 4px 0;
+  box-shadow: 0 0 0 1px rgba(8, 12, 20, .55); font-size: 11px; font-style: normal; font-weight: 700; line-height: 16px;
+  text-align: center; font-variant-numeric: tabular-nums; pointer-events: none;
+}
+.lc-tag-inside { transform: translate(2px, 2px); border-radius: 4px; }
+
+/* 一帧里每一处差异：编号、种类、一句话 */
+.lc-diffs { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.lc-diffs li { display: grid; grid-template-columns: 18px minmax(0, 1fr); align-items: start; gap: 8px; color: #475569; font-size: 12.5px; line-height: 1.6; }
+.lc-num {
+  display: inline-block; min-width: 18px; height: 18px; margin-top: 1px; padding: 0 4px; border-radius: 4px; font-size: 11px;
+  font-style: normal; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums;
+}
+.lc-diffs b { margin-right: 6px; color: #223046; font-weight: 700; }
+
+/* 放大看 */
+.dialog:has(.lc-zoom) { width: min(1100px, calc(100vw - 30px)); }
+.lc-zoom { display: flex; flex-direction: column; gap: 10px; }
+.lc-zoom-picture { display: grid; place-items: center; border-radius: 8px; background: #0f172a; overflow: hidden; }
+.lc-zoom-head strong { color: #223046; font-size: 14px; overflow-wrap: anywhere; }
+.lc-zoom .lc-diffs li { font-size: 13.5px; }
+.lc-zoom-actions { align-items: center; justify-content: flex-start; margin-top: 8px; }
+
+/* 设置 */
+.lc-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 9px; color: var(--muted); font-size: 12px; }
+.lc-pick {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-height: 26px; padding: 2px 9px;
+  border: 1px solid #d7e2ff; border-radius: 99px; background: #f2f6ff; color: var(--primary); font-size: 12px; font-weight: 600;
+}
+.lc-pick:hover:not(:disabled) { background: #e9efff; border-color: #c2d2ff; }
+.lc-pick code { min-width: 0; overflow: hidden; color: #475569; font-size: 11.5px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.lc-videos-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; }
+.lc-videos-head h3 { color: #5f6d80; font-size: 14px; font-weight: 400; }
+.lc-videos-head .mg-check-all { font-size: 13px; }
+.lc-videos { max-height: 260px; margin: 6px -18px 14px; border-top: 1px solid #edf0f5; border-bottom: 1px solid #edf0f5; }
+.lc-videos label { padding: 7px 18px; font-size: 13px; }
+.lc-none { margin: 6px 0 14px; color: var(--muted); font-size: 13px; }
+.lc-note { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: #fffcf7; color: #8a5f2c; font-size: 12px; line-height: 1.7; }
+.lc-no-model { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
+
+@media (max-width: 1500px) {
+  .lc-figures { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .lc-figure:nth-child(3n + 1) { border-left-color: transparent; }
+}
+@media (max-width: 900px) {
+  .lc-split { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .lc-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lc-figure:nth-child(n) { border-left-color: #edf0f5; }
+  .lc-figure:nth-child(odd) { border-left-color: transparent; }
+}

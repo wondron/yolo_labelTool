@@ -1,4 +1,5 @@
 import { apiUrl, checked, requestJson } from '../../shared/api'
+import { toWhackBalance, type WhackBalanceCurve } from './balance'
 import {
   toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, type WhackData, type WhackDataChange,
   type WhackDataPreview, type WhackDataSelection,
@@ -132,6 +133,12 @@ export async function getWhackSessions(signal?: AbortSignal, limit = 200): Promi
   const action = '读取点击记录'
   const query = new URLSearchParams({ limit: String(limit) })
   return checked(toWhackSessions(await requestJson(`/api/whack/sessions?${query}`, { signal, action })), action)
+}
+
+/** 一次点击的余额曲线：余额随时间怎么变；还在进行的那一次给到现在为止。 */
+export async function getWhackBalance(sessionId: number, signal?: AbortSignal): Promise<WhackBalanceCurve> {
+  const action = '读取余额曲线'
+  return checked(toWhackBalance(await requestJson(`/api/whack/sessions/${sessionId}/balance`, { signal, action })), action)
 }
 
 export interface WhackEventsQuery {

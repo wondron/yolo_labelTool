@@ -1,5 +1,6 @@
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getAutoLabel, isLabelling, type AutoLabel } from '../../entities/auto-label'
+import { getLabelCheck, isCheckingLabels, type LabelCheck } from '../../entities/label-check'
 import { getTrainExport, isTrainExportActive, type TrainExportState } from '../../entities/train-export'
 import { getVideoDetect, isVideoDetectActive, type VideoDetectState } from '../../entities/video-detect'
 import { getWhackStatus, isWhackActive, toWhackStatus, whackSocketUrl, type WhackStatus } from '../../entities/whack'
@@ -21,6 +22,8 @@ export interface Workbench {
   classes: readonly LabelClass[]
   /** Last choices and the run in progress, kept up to date. Null until it was read. */
   autoLabel: AutoLabel | null
+  /** 标注质检：先填上的设置和最近一次检查，检查进行中会一直更新。读到之前（或读不到时）为 null。 */
+  labelCheck: LabelCheck | null
   /** Train/export defaults, latest job, and accumulated logs. Null until first read. */
   trainExport: TrainExportState | null
   /** Video detect demo status (process-global; not tied to the save directory). Null until first read. */
@@ -42,6 +45,9 @@ export interface Workbench {
   setClasses: (classes: readonly LabelClass[]) => void
   /** What starting or stopping a run answered with. */
   setAutoLabel: (autoLabel: AutoLabel) => void
+  refreshLabelCheck: () => Promise<void>
+  /** 开始、停止检查或页面自己读到的内容。 */
+  setLabelCheck: (labelCheck: LabelCheck) => void
   refreshTrainExport: () => Promise<void>
   setTrainExport: (trainExport: TrainExportState | null | ((current: TrainExportState | null) => TrainExportState | null)) => void
   refreshVideoDetect: () => Promise<void>
@@ -77,6 +83,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [videos, setVideos] = useState<readonly Video[]>([])
   const [classes, setClasses] = useState<readonly LabelClass[]>([])
   const [autoLabel, setAutoLabel] = useState<AutoLabel | null>(null)
+  const [labelCheck, setLabelCheck] = useState<LabelCheck | null>(null)
   const [trainExport, setTrainExport] = useState<TrainExportState | null>(null)
   const trainExportRef = useRef<TrainExportState | null>(null)
   useEffect(() => { trainExportRef.current = trainExport }, [trainExport])
@@ -122,6 +129,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   }, [fail])
   const refreshVideos = useCallback(() => refresh(() => listVideos(), setVideos), [refresh])
   const refreshAutoLabel = useCallback(() => refresh(() => getAutoLabel(), setAutoLabel), [refresh])
+  const refreshLabelCheck = useCallback(() => refresh(() => getLabelCheck(), setLabelCheck), [refresh])
   const refreshTrainExport = useCallback(() => refresh(async () => {
     const previous = trainExportRef.current
     const since = previous?.job ? previous.job.logLineCount : 0
@@ -171,6 +179,10 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     getTrainExport(0, null, controller.signal)
       .then(setTrainExport)
       .catch(error => { if (!isAbort(error)) fail(error) })
+    // 标注质检也单独读：读不到不妨碍别的页面，它自己的页面会再读一次并说明原因
+    getLabelCheck(controller.signal)
+      .then(setLabelCheck)
+      .catch(error => { if (!isAbort(error) && isUnreachable(error)) setConnection('offline') })
     return () => controller.abort()
   }, [readyPath, fail])
 
@@ -178,8 +190,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const labelling = isLabelling(autoLabel?.job)
   const training = isTrainExportActive(trainExport?.job)
   const detecting = isVideoDetectActive(videoDetect?.job)
+  const checking = isCheckingLabels(labelCheck?.job)
   useEffect(() => {
-    if (!(extracting || labelling || training || detecting) || connection !== 'online') return
+    if (!(extracting || labelling || training || detecting || checking) || connection !== 'online') return
     let timer = 0
     let stopped = false
     const poll = async () => {
@@ -187,13 +200,14 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
       if (labelling) await refreshAutoLabel()
       if (training) await refreshTrainExport()
       if (detecting) await refreshVideoDetect()
+      if (checking) await refreshLabelCheck()
       // Training changes no frame: reading every video each second would only cost disk reads
       if (extracting || labelling) await refreshVideos()
       if (!stopped) timer = window.setTimeout(poll, POLL_MS)
     }
     timer = window.setTimeout(poll, POLL_MS)
     return () => { stopped = true; window.clearTimeout(timer) }
-  }, [extracting, labelling, training, detecting, connection, refreshVideos, refreshAutoLabel, refreshTrainExport, refreshVideoDetect])
+  }, [extracting, labelling, training, detecting, checking, connection, refreshVideos, refreshAutoLabel, refreshTrainExport, refreshVideoDetect, refreshLabelCheck])
 
   // While a device is connected the backend pushes its status a few times a second. Without the socket
   // (a proxy that does not pass WebSockets on, the backend restarting) it is read once a second instead.
@@ -247,6 +261,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     setVideos([])
     setClasses([])
     setAutoLabel(null)
+    setLabelCheck(null)
     setTrainExport(null)
     setLoaded(false)
     setProblem(null)
@@ -254,9 +269,9 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo<Workbench>(() => ({
-    connection, workspace, videos, classes, autoLabel, trainExport, videoDetect, whack, loaded, problem,
+    connection, workspace, videos, classes, autoLabel, labelCheck, trainExport, videoDetect, whack, loaded, problem,
     reconnect, refreshVideos, setVideo, countFrame, refreshAutoLabel, refreshTrainExport, setClasses, setAutoLabel, setTrainExport,
-    refreshVideoDetect, setVideoDetect, refreshWhack, setWhack, adoptWorkspace,
-  }), [connection, workspace, videos, classes, autoLabel, trainExport, videoDetect, whack, loaded, problem, reconnect, refreshVideos, setVideo, countFrame, refreshAutoLabel, refreshTrainExport, refreshVideoDetect, refreshWhack, adoptWorkspace])
+    refreshLabelCheck, setLabelCheck, refreshVideoDetect, setVideoDetect, refreshWhack, setWhack, adoptWorkspace,
+  }), [connection, workspace, videos, classes, autoLabel, labelCheck, trainExport, videoDetect, whack, loaded, problem, reconnect, refreshVideos, setVideo, countFrame, refreshAutoLabel, refreshLabelCheck, refreshTrainExport, refreshVideoDetect, refreshWhack, adoptWorkspace])
   return <WorkbenchContext value={value}>{children}</WorkbenchContext>
 }

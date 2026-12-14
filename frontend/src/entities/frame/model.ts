@@ -93,7 +93,8 @@ export function toFrames(value: unknown): Frame[] | null {
   return frames
 }
 
-function toBox(value: unknown): Box | null {
+/** 一个框；不是后端给的那种内容时为 null。 */
+export function toBox(value: unknown): Box | null {
   const body = untrusted<BoxWire>(value)
   const classId = asCount(body?.class_id)
   const x1 = asFiniteNumber(body?.x1)

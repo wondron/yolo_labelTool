@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CheckCircle2, LoaderCircle, X, XCircle } from 'lucide-react'
 import { isLabelling, type AutoLabelJob } from '../../entities/auto-label'
+import { isCheckingLabels, type LabelCheckJob } from '../../entities/label-check'
 import { isTrainExportActive, secondsLeft, trainProgress, type TrainExportJob } from '../../entities/train-export'
 import { detectProgress, isPackaging, isVideoDetectActive, type VideoDetectJob } from '../../entities/video-detect'
 import { isWhackTapping, type WhackStatus } from '../../entities/whack'
@@ -70,6 +71,10 @@ function autoValue(job: AutoLabelJob): string {
   return job.status === 'loading' ? '加载模型' : `${Math.floor((job.done / Math.max(job.total, 1)) * 100)}%`
 }
 
+function checkValue(job: LabelCheckJob): string {
+  return job.status === 'loading' ? '加载模型' : `${Math.floor((job.done / Math.max(job.total, 1)) * 100)}%`
+}
+
 function detectValue(job: VideoDetectJob): string {
   if (job.status === 'starting') return '启动中'
   if (job.status === 'cancelling') return '停止中'
@@ -86,19 +91,24 @@ function whackBroke(status: WhackStatus): boolean {
 /**
  * Long jobs on every page: training, export, auto labelling, detect-demo and whack-a-mole show their progress in
  * the top bar, and say so when they end while another page is shown. Their own page shows them in full instead.
+ * 标注质检也一样。
  */
-export function BackgroundJobs({ page, onDataset, onAutoLabel, onDetect, onWhack, onReview }: {
-  page: 'dataset' | 'auto' | 'detect' | 'whack' | 'other'
+export function BackgroundJobs({ page, onDataset, onAutoLabel, onCheck, onDetect, onWhack, onReview }: {
+  page: 'dataset' | 'auto' | 'check' | 'detect' | 'whack' | 'other'
   onDataset: () => void
   onAutoLabel: () => void
+  /** 去「标注质检」页 */
+  onCheck: () => void
   onDetect: () => void
   onWhack: () => void
   /** Open the frames of this video that wait to be confirmed. */
   onReview: (videoKey: string) => void
 }) {
-  const { trainExport, autoLabel, videoDetect, whack, videos } = useWorkbench()
+  const { trainExport, autoLabel, labelCheck, videoDetect, whack, videos } = useWorkbench()
   const train = trainExport?.job ?? null
   const auto = autoLabel?.job ?? null
+  const check = labelCheck?.job ?? null
+  const checking = isCheckingLabels(check)
   const detect = videoDetect?.job ?? null
   const training = isTrainExportActive(train)
   const labelling = isLabelling(auto)
@@ -107,6 +117,7 @@ export function BackgroundJobs({ page, onDataset, onAutoLabel, onDetect, onWhack
   const session = whack?.session ?? null
   const [trainNotice, dismissTrain] = useEndNotice(train, training, page === 'dataset', job => job.status !== 'cancelled')
   const [autoNotice, dismissAuto] = useEndNotice(auto, labelling, page === 'auto', job => job.status !== 'cancelled')
+  const [checkNotice, dismissCheck] = useEndNotice(check, checking, page === 'check', job => job.status !== 'cancelled')
   const [detectNotice, dismissDetect] = useEndNotice(detect, detecting, page === 'detect', job => job.status !== 'cancelled')
   const [whackNotice, dismissWhack] = useEndNotice(whack, tapping, page === 'whack', whackBroke)
 
@@ -120,12 +131,14 @@ export function BackgroundJobs({ page, onDataset, onAutoLabel, onDetect, onWhack
     notice ? `${what}${notice.status === 'finished' ? '完成' : '出错'}` : null
   const tabTitle = trainText ? `${trainText.text} ${trainText.value}`
     : auto && labelling ? `自动标注 ${autoValue(auto)}`
-      : detect && detecting ? `检测展示 ${detectValue(detect)}`
-        : session && tapping ? `打地鼠 已点 ${session.taps}`
-          : ended(trainNotice, trainNotice?.kind === 'export' ? '导出' : '训练')
-            ?? ended(autoNotice, '自动标注')
-            ?? ended(detectNotice, '检测展示')
-            ?? (whackNotice ? '打地鼠中断' : null)
+      : check && checking ? `标注质检 ${checkValue(check)}`
+        : detect && detecting ? `检测展示 ${detectValue(detect)}`
+          : session && tapping ? `打地鼠 已点 ${session.taps}`
+            : ended(trainNotice, trainNotice?.kind === 'export' ? '导出' : '训练')
+              ?? ended(autoNotice, '自动标注')
+              ?? ended(checkNotice, '标注质检')
+              ?? ended(detectNotice, '检测展示')
+              ?? (whackNotice ? '打地鼠中断' : null)
   useEffect(() => {
     document.title = tabTitle ? `${tabTitle} · ${APP_TITLE}` : APP_TITLE
   }, [tabTitle])
@@ -155,6 +168,16 @@ export function BackgroundJobs({ page, onDataset, onAutoLabel, onDetect, onWhack
     const done = autoNotice.status === 'finished'
     pills.push(<Notice key="auto" ok={done} text={done ? '自动标注完成' : '自动标注出错'} action={toReview ? '去检查' : '查看'}
       onOpen={() => { dismissAuto(); if (toReview) onReview(toReview.key); else onAutoLabel() }} onDismiss={dismissAuto} />)
+  }
+  if (check && checking && page !== 'check') {
+    pills.push(<Pill key="check" label={`正在做标注质检，已比 ${check.done} / ${check.total} 帧，查看`} onClick={onCheck}
+      progress={check.status === 'running' ? check.done / Math.max(check.total, 1) : null}>
+      <span className="job-pill-text">标注质检</span><span className="job-pill-value">{checkValue(check)}</span>
+    </Pill>)
+  } else if (checkNotice) {
+    const done = checkNotice.status === 'finished'
+    pills.push(<Notice key="check" ok={done} text={done ? `标注质检完成：${checkNotice.differing} 帧对不上` : '标注质检出错'} action="查看"
+      onOpen={() => { dismissCheck(); onCheck() }} onDismiss={dismissCheck} />)
   }
   if (detect && detecting && page !== 'detect') {
     const frames = detect.currentFrame !== null && detect.totalFrames !== null

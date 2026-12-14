@@ -27,6 +27,7 @@ from app.services.whack.tracker import (
     BOSS_SLOT,
     BOSS_UNRESOLVED,
     CONTESTED_EFFECT,
+    DRAGON_SLOT,
     FRAME_GAP,
     HIDDEN,
     LEFT as LEFT_BOARD,
@@ -52,6 +53,9 @@ from tests.whack_support import (
     BOSS_BOXES,
     DOG,
     DRAGON,
+    DRAGON_HEAD,
+    DRAGON_HEAD_BOX,
+    DRAGON_NAMES,
     KEY,
     KNOCKED,
     LION,
@@ -152,6 +156,11 @@ def dragon(confidence: float = 0.8):
 def settlement():
     """「奖励结算」：奖励页的最后一段，压暗的棋盘中间的一块牌子。"""
     return detection(SETTLEMENT, (0.27, 0.20, 0.73, 0.72), 0.9)
+
+
+def head(confidence: float = 0.9):
+    """「龙头」：横幅之后进场的龙身上要打的地方，在画面中间偏上。"""
+    return detection(DRAGON_HEAD, DRAGON_HEAD_BOX, confidence)
 
 
 def plaque(confidence: float = 0.8):
@@ -2505,6 +2514,360 @@ class PlaqueCase(_Lifetimes):
         feed.seconds(0.7)
         feed.seconds(0.5, plaque())
         self.assertIsNone(self.tracker.plaque_paying)
+
+
+class DragonHeadCase(_Lifetimes):
+    """还认识「龙头」的模型。「龙」的横幅之后动物退场、龙进场，它身上要打的地方是「龙头」：有自己的槽位
+    （DRAGON_SLOT），出来 3 秒后才点；没有自己的「打掉」「奖励」，我们打掉它，屏幕上直接弹出「奖励结算」。"""
+
+    names = DRAGON_NAMES
+
+    def arrive(self, seconds: float = 4.0) -> int:
+        """横幅过去 9 秒后龙头出来，被看到 seconds 秒：它的 uid。"""
+        feed = self.feed
+        feed.seconds(0.5, dragon())
+        feed.seconds(9.0)
+        feed.seconds(seconds, head())
+        [target] = self.tracker.targets()
+        return target.uid
+
+    def kills(self) -> list[tuple]:
+        return [(mole.slot, mole.class_name, mole.outcome, mole.reason, mole.effect_role, mole.effect_class)
+                for mole in self.feed.settled]
+
+    # -- 出来 ------------------------------------------------------------------------------
+
+    def test_the_head_has_its_own_slot_and_waits_three_seconds(self) -> None:
+        feed = self.feed
+        self.assertEqual((self.tracker.dragon_up(), feed.state(DRAGON_SLOT)), (False, HoleState.EMPTY))
+        feed.seconds(0.5, dragon())
+        feed.seconds(9.0)
+        feed.frame(head())
+        first = feed.t
+        feed.frames(9, head())
+        [target] = self.tracker.targets()
+        self.assertEqual((target.slot, target.t_appear, target.t_ready), (DRAGON_SLOT, first, first + 3.0))
+        self.assertEqual((self.tracker.dragon_up(), self.tracker.boss_up()), (True, False))  # 它有自己的倍率
+        views = self.tracker.view(feed.t)
+        [view] = [view for view in views if view.slot == DRAGON_SLOT]
+        self.assertEqual((view.holes, view.state, self.names[view.class_id]), ((), HoleState.CONFIRMED, "龙头"))
+        self.assertEqual(views[-1].slot, DRAGON_SLOT)  # 排在洞和大怪位置后面
+        # 它不占哪个洞、哪个大怪位置
+        self.assertEqual([view.state for view in views if view.slot != DRAGON_SLOT], [HoleState.EMPTY] * 13)
+
+    def test_a_model_without_the_head_has_no_slot_for_it(self) -> None:
+        tracker = Tracker(self.config, DEFAULT_HOLES, PLAQUE_NAMES)
+        tracker.begin_session(1)
+        self.assertEqual(([view.slot for view in tracker.view(0.0) if view.slot == DRAGON_SLOT], len(tracker.view(0.0))),
+                         ([], 13))
+        self.assertFalse(tracker.dragon_up())
+
+    def test_a_head_that_is_not_to_be_tapped_is_not_tracked(self) -> None:
+        """「龙头」的作用设成了不参与：不跟踪，也不点。"""
+        self.tracker.configure(dataclasses.replace(
+            self.config, class_roles={**self.config.class_roles, "龙头": ClassRole.IGNORE}))
+        feed = self.feed
+        feed.seconds(0.5, dragon())
+        feed.seconds(2.0, head())
+        self.assertEqual((feed.state(DRAGON_SLOT), self.tracker.targets(), self.tracker.dragon_up()),
+                         (HoleState.EMPTY, [], False))
+
+    def test_without_the_banner_a_head_counts_only_on_an_empty_board(self) -> None:
+        """没看到横幅：场上还有动物时认出的「龙头」是误读，不跟踪；场上没有别的动物（连上设备时龙已经在场）
+        才算。"""
+        feed = self.feed
+        feed.seconds(1.0, mouse(0))
+        feed.seconds(1.0, mouse(0), head())
+        self.assertEqual((feed.state(DRAGON_SLOT), self.tracker.dragon_up()), (HoleState.EMPTY, False))
+        self.assertEqual([target.slot for target in self.tracker.targets()], [0])
+        feed.seconds(0.5)  # 老鼠走了
+        feed.seconds(1.0, head())
+        self.assertEqual((feed.state(DRAGON_SLOT), self.tracker.dragon_up()), (HoleState.CONFIRMED, True))
+        feed.seconds(1.0, head(), mouse(5))  # 已经在跟着的那只：旁边再出来动物也还是它
+        self.assertEqual(sorted(target.slot for target in self.tracker.targets()), [DRAGON_SLOT, 5])
+
+    def test_after_the_banner_a_head_counts_with_animals_still_out(self) -> None:
+        feed = self.feed
+        feed.seconds(0.5, mouse(0), dragon())
+        feed.seconds(1.0, mouse(0), head())
+        self.assertEqual(feed.state(DRAGON_SLOT), HoleState.CONFIRMED)
+
+    def test_a_banner_long_ago_does_not_make_a_head_count(self) -> None:
+        feed = self.feed
+        feed.seconds(0.5, mouse(0), dragon())
+        feed.seconds(121.0, mouse(0))
+        feed.seconds(1.0, mouse(0), head())
+        self.assertEqual(feed.state(DRAGON_SLOT), HoleState.EMPTY)
+
+    def test_the_countdown_of_the_banner_is_not_the_heads(self) -> None:
+        """横幅的倒计时（这里 20 s）是给龙腾地方的：倒计时里出来的龙头不跟着到点离场。"""
+        self.tracker.configure(dataclasses.replace(self.config, dragon_stay_ms=20000))
+        feed = self.feed
+        self.arrive()
+        feed.tap(DRAGON_SLOT)
+        feed.seconds(16.0, head())  # 横幅之后约 30 s 不见了：倒计时早过了，它自己的出场时长（50 s）还没到
+        feed.seconds(4.0)
+        self.assertEqual(self.kills(), [(DRAGON_SLOT, "龙头", MoleOutcome.UNCERTAIN, VANISHED_EARLY, None, None)])
+
+    # -- 打掉 ------------------------------------------------------------------------------
+
+    def test_the_settlement_after_a_tapped_head_is_our_kill(self) -> None:
+        feed = self.feed
+        uid = self.arrive()
+        taps = []
+        for _ in range(5):
+            taps.append(feed.tap(DRAGON_SLOT))
+            feed.frames(10, head())
+        self.assertEqual(feed.state(DRAGON_SLOT), HoleState.HITTING)
+        feed.frames(2)  # 最后一下之后它不见了，紧接着是结算
+        self.assertIsNone(self.tracker.paying)
+        feed.frame(settlement())
+        self.assertEqual(self.tracker.paying, uid)  # 这一页是它的：结算牌子上的数记到它头上
+        self.assertEqual(self.kills(), [(DRAGON_SLOT, "龙头", MoleOutcome.KILLED, None, ClassRole.KILL_SELF, "奖励结算")])
+        [mole] = feed.settled
+        self.assertEqual((mole.uid, mole.clicks, mole.session_id), (uid, tuple(taps), 1))
+        feed.seconds(2.0, settlement())
+        self.assertEqual((self.tracker.paying, self.tracker.targets(), self.tracker.dragon_up()), (uid, [], False))
+        self.assertIsNotNone(self.tracker.settlement)
+        feed.seconds(0.5)
+        self.assertEqual((self.tracker.paying, self.tracker.reward_showing, len(feed.settled)), (None, False, 1))
+
+    def test_a_misread_key_does_not_take_the_page_from_the_head(self) -> None:
+        """龙头的结算页上有一帧被读出了钥匙：结算还在，这一页就还是龙头的。"""
+        feed = self.feed
+        uid = self.arrive()
+        feed.tap(DRAGON_SLOT)
+        feed.frames(3, head())
+        feed.frames(5, settlement())
+        feed.frame(settlement(), key())
+        self.assertEqual(self.tracker.paying, uid)
+        feed.frames(5, settlement())
+        self.assertEqual((self.tracker.paying, self.tracker.bonus_paying), (uid, None))
+
+    def test_a_settlement_shortly_after_the_head_went_is_still_its_kill(self) -> None:
+        """龙头不见了（倒下的样子模型认不出），2 s 后才认出结算：还是它的。等结果至少等 3 s，哪怕别的大怪
+        等奖励的时间（reward_wait_ms）设得更短。"""
+        self.tracker.configure(dataclasses.replace(self.config, reward_wait_ms=1000))
+        feed = self.feed
+        uid = self.arrive()
+        feed.tap(DRAGON_SLOT)
+        feed.frames(3, head())
+        feed.seconds(2.0)
+        self.assertEqual(feed.settled, [])
+        feed.frame(settlement())
+        self.assertEqual((self.tracker.paying, self.kills()),
+                         (uid, [(DRAGON_SLOT, "龙头", MoleOutcome.KILLED, None, ClassRole.KILL_SELF, "奖励结算")]))
+
+    def test_a_settlement_long_after_the_head_went_is_nobodys(self) -> None:
+        feed = self.feed
+        self.arrive()
+        feed.tap(DRAGON_SLOT)
+        feed.frames(3, head())
+        feed.seconds(2.9)
+        self.assertEqual(feed.settled, [])  # 结算可能还会来
+        feed.seconds(0.3)
+        self.assertEqual(self.kills(), [(DRAGON_SLOT, "龙头", MoleOutcome.UNCERTAIN, VANISHED_EARLY, None, None)])
+        feed.seconds(1.0, settlement())
+        self.assertEqual((self.tracker.paying, len(feed.settled)), (None, 1))
+
+    def test_a_settlement_is_not_the_kill_of_a_head_we_never_tapped(self) -> None:
+        """没点过的龙头：打掉它的不是我们，那是单独出来的结算。它还在的话接着是它。"""
+        feed = self.feed
+        uid = self.arrive()
+        feed.seconds(2.0, settlement())
+        self.assertIsNone(self.tracker.paying)
+        feed.seconds(0.5, head())
+        self.assertEqual(([target.uid for target in self.tracker.targets()], feed.settled), ([uid], []))
+
+    def test_a_head_gone_without_a_settlement_is_judged_by_its_stay(self) -> None:
+        """没等到结算就不见了：出场时长（默认 50 s）没到的不计入，到了的算超时。"""
+        for stay, outcome in ((20.0, (MoleOutcome.UNCERTAIN, VANISHED_EARLY)), (49.5, (MoleOutcome.ESCAPED, None))):
+            with self.subTest(stay=stay):
+                self.setUp()
+                feed = self.feed
+                self.arrive()
+                feed.tap(DRAGON_SLOT)
+                feed.seconds(stay - 4.0, head())
+                feed.seconds(3.5)
+                self.assertEqual(self.kills(), [(DRAGON_SLOT, "龙头", *outcome, None, None)])
+
+    def test_the_settlement_of_a_treasure_is_not_the_heads(self) -> None:
+        """打龙头的一下带来了钥匙：钥匙飞过、宝库开奖、结算，这个结算是宝库的。之后龙头还在，接着点、接着数。"""
+        feed = self.feed
+        uid = self.arrive()
+        feed.tap(DRAGON_SLOT)
+        feed.frames(5, head())
+        feed.seconds(1.0, key(), head())  # 钥匙飞过时龙还看得到
+        feed.seconds(2.0, key())  # 宝库开奖的那一页
+        feed.seconds(2.0, settlement())
+        self.assertIsNone(self.tracker.paying)
+        self.assertIsNotNone(self.tracker.bonus_paying)
+        feed.seconds(0.5, head())
+        [target] = self.tracker.targets()
+        self.assertEqual((target.uid, target.clicks, feed.settled), (uid, 1, []))
+
+    def test_a_key_seen_only_briefly_still_makes_it_the_treasures_settlement(self) -> None:
+        """钥匙只被认出了一小会儿，紧接着就是结算：这一页里认出过钥匙，结算就是宝库的，不是龙头的。"""
+        feed = self.feed
+        uid = self.arrive()
+        feed.tap(DRAGON_SLOT)
+        feed.frames(5, head())
+        feed.seconds(0.3, key())
+        feed.seconds(2.0, settlement())
+        self.assertIsNone(self.tracker.paying)
+        feed.seconds(0.5, head())
+        self.assertEqual(([target.uid for target in self.tracker.targets()], feed.settled), ([uid], []))
+
+    def test_the_evidence_of_other_bosses_is_not_the_heads(self) -> None:
+        """龙头身上被读出的「狮子打掉」、接着的「狮子奖励」和它后面的结算都不是龙头的：它不算正在倒下，那一页
+        也不是从结算开始的。"""
+        feed = self.feed
+        uid = self.arrive()
+        feed.tap(DRAGON_SLOT)
+        feed.frames(5, head())
+        feed.seconds(0.5, head(), detection(LION_HIT, DRAGON_HEAD_BOX, 0.8))
+        self.assertFalse(self.tracker.reward_due)
+        self.assertEqual([target.uid for target in self.tracker.targets()], [uid])
+        feed.seconds(1.0, reward())
+        feed.seconds(2.0, settlement())
+        self.assertIsNone(self.tracker.paying)
+        feed.seconds(0.5, head())
+        self.assertEqual(([target.uid for target in self.tracker.targets()], feed.settled), ([uid], []))
+
+    def test_after_a_long_cover_it_is_still_the_same_head(self) -> None:
+        """奖励页挡了一阵，再看到时它的出场时长（默认 50 s）已经过了：还是它（一次只有一条龙），接着点、接着数。"""
+        feed = self.feed
+        uid = self.arrive()
+        first = feed.tap(DRAGON_SLOT)
+        feed.seconds(43.0, head())
+        feed.seconds(1.0, key(), head())
+        feed.seconds(4.0, key())
+        feed.seconds(3.0, settlement())
+        feed.frame(head())  # 第一次看到它之后 55 s 多
+        self.assertEqual((self.tracker.pending, feed.state(DRAGON_SLOT), self.tracker.dragon_up()),
+                         (0, HoleState.HITTING, True))  # 一帧都没离开它的槽位
+        feed.seconds(0.5, head())
+        [target] = self.tracker.targets()
+        self.assertEqual((target.uid, target.clicks), (uid, 1))
+        second = feed.tap(DRAGON_SLOT)
+        feed.frames(3, head())
+        feed.frame(settlement())
+        [mole] = feed.settled
+        self.assertEqual((mole.uid, mole.outcome, mole.effect_role, mole.clicks),
+                         (uid, MoleOutcome.KILLED, ClassRole.KILL_SELF, (first, second)))
+
+    def test_a_head_back_after_its_stay_is_over_is_still_the_same(self) -> None:
+        """出场时长（默认 50 s）过了以后漏检了一秒：回来的还是它，不是新的一只（龙在场可能比设的久）。"""
+        feed = self.feed
+        uid = self.arrive()
+        first = feed.tap(DRAGON_SLOT)
+        feed.seconds(48.0, head())
+        feed.seconds(1.0)
+        self.assertEqual((feed.state(DRAGON_SLOT), feed.settled), (HoleState.ENDED, []))
+        feed.frames(3, head())
+        [target] = self.tracker.targets()
+        self.assertEqual((target.uid, target.clicks, self.tracker.pending), (uid, 1, 0))
+        second = feed.tap(DRAGON_SLOT)
+        feed.frames(3, head())
+        feed.frame(settlement())
+        [mole] = feed.settled
+        self.assertEqual((mole.uid, mole.outcome, mole.clicks), (uid, MoleOutcome.KILLED, (first, second)))
+
+    def test_the_head_behind_its_own_settlement_is_not_another_one(self) -> None:
+        """结算牌子后面龙还在：我们打掉的那只的结算页还在时（和刚过去的 2 s 里）认出的龙头不是新的一只。
+        下一次横幅之后出来的才是。"""
+        feed = self.feed
+        self.arrive()
+        feed.tap(DRAGON_SLOT)
+        feed.frames(3, head())
+        feed.seconds(2.0, settlement(), head())
+        feed.seconds(1.5, head())
+        self.assertEqual((len(feed.settled), feed.state(DRAGON_SLOT), self.tracker.dragon_up()),
+                         (1, HoleState.EMPTY, False))
+        feed.seconds(1.0)
+        feed.seconds(0.5, dragon())
+        feed.seconds(9.0)
+        feed.seconds(0.5, head())
+        self.assertEqual((len(feed.settled), feed.state(DRAGON_SLOT), self.tracker.dragon_up()),
+                         (1, HoleState.CONFIRMED, True))
+
+    def test_the_head_has_its_own_tap_limit(self) -> None:
+        """龙头最多点 max_clicks_per_dragon 下（大怪的上限不管它）；点满之后才等到结算的不计入，但仍是我们打掉的。"""
+        self.tracker.configure(dataclasses.replace(self.config, max_clicks_per_dragon=3, max_clicks_per_boss=1))
+        feed = self.feed
+        self.arrive()
+        for _ in range(3):
+            feed.tap(DRAGON_SLOT)
+            feed.frames(3, head())
+        self.assertEqual((self.tracker.targets(), self.tracker.dragon_up()), ([], False))
+        feed.frame(settlement())
+        self.assertEqual(self.kills(),
+                         [(DRAGON_SLOT, "龙头", MoleOutcome.UNCERTAIN, MAX_CLICKS, ClassRole.KILL_SELF, "奖励结算")])
+
+    # -- 场次 ------------------------------------------------------------------------------
+
+    def test_a_stop_between_the_last_tap_and_the_settlement_keeps_the_kill(self) -> None:
+        """停止点击时我们点过的龙头先等结果：紧跟着出来的结算仍然是它的，记回这一场。"""
+        feed = self.feed
+        self.arrive()
+        tap = feed.tap(DRAGON_SLOT)
+        feed.frames(3, head())
+        self.assertEqual(self.tracker.end_session(feed.t), [])
+        feed.frames(2)
+        feed.seconds(1.0, settlement())
+        [mole] = feed.settled
+        self.assertEqual((mole.session_id, mole.outcome, mole.effect_role, mole.clicks),
+                         (1, MoleOutcome.KILLED, ClassRole.KILL_SELF, (tap,)))
+
+    def test_a_head_still_there_after_the_stop_is_stopped(self) -> None:
+        feed = self.feed
+        self.arrive()
+        feed.tap(DRAGON_SLOT)
+        feed.frames(3, head())
+        self.assertEqual(self.tracker.end_session(feed.t), [])
+        feed.frames(3, head())
+        self.assertEqual([(mole.session_id, mole.outcome, mole.reason) for mole in feed.settled],
+                         [(1, MoleOutcome.UNCERTAIN, STOPPED)])
+        self.assertEqual(self.tracker.targets(), [])
+        # 没点过的龙头和别的动物一样，停止时当场记
+        self.setUp()
+        self.arrive(1.0)
+        self.assertEqual([(mole.outcome, mole.reason) for mole in self.tracker.end_session(self.feed.t)],
+                         [(MoleOutcome.UNCERTAIN, STOPPED)])
+
+    def test_a_head_already_there_when_tapping_starts(self) -> None:
+        """开始点击时龙头已经在场（没看到横幅，场上没有别的动物）：照常点；打掉了是我们的，但不计入。"""
+        tracker = Tracker(self.config, DEFAULT_HOLES, self.names)
+        feed = Feed(tracker)
+        feed.seconds(2.0, head())
+        tracker.begin_session(7)
+        feed.frames(3, head())
+        feed.tap(DRAGON_SLOT)
+        feed.frames(3, head())
+        feed.frame(settlement())
+        self.assertEqual([(mole.session_id, mole.outcome, mole.reason, mole.effect_role) for mole in feed.settled],
+                         [(7, MoleOutcome.UNCERTAIN, STARTED_MIDWAY, ClassRole.KILL_SELF)])
+
+    def test_leaving_the_board_forgets_the_head(self) -> None:
+        feed = self.feed
+        self.arrive()
+        feed.tap(DRAGON_SLOT)
+        feed.frames(3, head())
+        feed.settled += self.tracker.leave(feed.t)
+        self.assertEqual(self.kills(), [(DRAGON_SLOT, "龙头", MoleOutcome.UNCERTAIN, LEFT_BOARD, None, None)])
+        feed.seconds(1.0, settlement())
+        self.assertEqual((self.tracker.paying, len(feed.settled)), (None, 1))
+
+    def test_leaving_the_board_forgets_the_head_just_killed(self) -> None:
+        """刚打掉一只就换了房间：下一个房间里的龙头照常跟踪，不当成刚打掉那只退场的样子。"""
+        feed = self.feed
+        self.arrive()
+        feed.tap(DRAGON_SLOT)
+        feed.frames(3, head())
+        feed.seconds(1.0, settlement())
+        self.tracker.leave(feed.t)
+        feed.seconds(0.5, head())
+        self.assertEqual(feed.state(DRAGON_SLOT), HoleState.CONFIRMED)
 
 
 class FlowCase(unittest.TestCase):

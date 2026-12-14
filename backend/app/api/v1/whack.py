@@ -15,7 +15,7 @@ from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import StateDep, WorkspaceDep
+from app.api.deps import StateDep, WorkspaceDep, refuse_while_checking_labels
 from app.api.v1.videos import video_item
 from app.bootstrap.state import ApplicationState
 from app.clients.video_reader import make_thumbnail
@@ -30,6 +30,7 @@ from app.schemas.whack import (
     ResultFilter,
     TrendAxis,
     WhackCalibrateRequest,
+    WhackBalanceResponse,
     WhackClassItem,
     WhackClipResponse,
     WhackConfigItem,
@@ -109,9 +110,11 @@ def get_status(state: StateDep) -> WhackStatusResponse:
 
 
 @router.post("/api/whack/connect", response_model=WhackStatusResponse, summary="Connect a device",
-             description="启动 scrcpy（画面 + 触控）并加载模型，连上后开始检测但不点击；通常要几秒。",
+             description="启动 scrcpy（画面 + 触控）并加载模型，连上后开始检测但不点击；通常要几秒。"
+                         "自动标注、训练导出、检测展示或标注质检在用显卡时返回 409。",
              responses=error_statuses(403, 404, 409, 502, 503))
 def post_connect(state: StateDep, body: WhackConnectRequest) -> WhackStatusResponse:
+    refuse_while_checking_labels(state)
     state.whack.connect(serial=body.serial, model_path=body.model_path)
     return _status(state)
 
@@ -397,13 +400,25 @@ def get_sessions(state: StateDep, limit: int = Query(100, ge=1, le=1000)) -> Wha
     return WhackSessionsResponse.model_validate({"sessions": state.whack.store.sessions(limit)})
 
 
+@router.get("/api/whack/sessions/{session_id}/balance", response_model=WhackBalanceResponse,
+            summary="How the balance moved during a session",
+            description="这一次的余额曲线：点击进行中读到的余额，变了就存一笔（每秒最多一笔），还在进行的那一次也能看。"
+                        "有余额曲线之前的记录用每一下点击前读到的余额（source=clicks）。没有这一次返回 NOT_FOUND（404）。",
+            responses=error_statuses(404))
+def get_session_balance(state: StateDep, session_id: int) -> WhackBalanceResponse:
+    curve = state.whack.store.balance_curve(session_id)
+    if curve is None:
+        raise errors.AppError("NOT_FOUND", "没有这一次的记录")
+    return WhackBalanceResponse.model_validate(curve)
+
+
 @router.get("/api/whack/events", response_model=WhackEventsResponse, summary="List the moles, newest first",
             responses=error_statuses(422))
 def get_events(
     state: StateDep,
     session_id: int | None = Query(None, ge=1),
     class_name: str | None = Query(None, max_length=100),
-    kind: KindWire | None = Query(None, description="small：小怪；boss：大怪。按记录时在哪：在洞里的算小怪，在大怪位置上的算大怪，和统计一样"),
+    kind: KindWire | None = Query(None, description="small：小怪；boss：大怪。按记录时在哪：在洞里的算小怪，在大怪位置上的算大怪（龙头也算），和统计一样"),
     outcome: ResultFilter | None = Query(None, description="killed：打掉（自己）；stolen：被抢；escaped：超时；uncertain：不确定"),
     before_id: int | None = Query(None, ge=1, description="翻页：只要 id 小于它的"),
     limit: int = Query(100, ge=1, le=500),

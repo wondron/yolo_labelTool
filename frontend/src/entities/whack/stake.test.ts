@@ -148,6 +148,17 @@ describe('what the page says about the stake', () => {
       .toBe('只有自己，有大怪在场，但读不出余额：倍率用 100。都点。')
   })
 
+  it('说龙头在场时用的是打龙头的倍率', () => {
+    // 桌上有别人也一样：龙头按它自己的倍率打
+    expect(summary({ why: 'dragon', wanted: 100, current: 100, taps: 'all', others: 2, seats: [1000, 50000] }))
+      .toEqual({ tone: 'ok', text: '龙头在场：倍率用 100。都点。' })
+    expect(summary({ why: 'dragon', wanted: 1000, current: 1000, taps: 'bosses' }).text)
+      .toBe('龙头在场：倍率用 1,000。只点大怪。')
+    // 游戏里的倍率比它高：调下来之前什么都不点
+    expect(summary({ why: 'dragon', wanted: 100, current: 200000, taps: 'nothing' }))
+      .toEqual({ tone: 'warn', text: '龙头在场：倍率用 100。游戏里现在是 200,000，调下来之前先不点。' })
+  })
+
   it('says why nothing is tapped', () => {
     expect(summary({ why: 'quiet', wanted: 100, current: 1000, taps: 'nothing' }))
       .toEqual({ tone: 'warn', text: '只有自己，没有大怪：倍率用 100。游戏里现在是 1,000，调下来之前先不点。' })

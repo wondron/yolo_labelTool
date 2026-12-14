@@ -659,11 +659,18 @@ UNSURE = "unsure"  # 桌上有谁还不知道：最低档
 QUIET = "quiet"  # 独自一人，没有大怪可打：最低档
 BOSS = "boss"  # 独自一人，有大怪可打：大怪倍率
 POOR = "poor"  # 独自一人，有大怪可打，但余额不允许更高（或无法读取）
-REASONS = (OFF, MISFIT, IDLE, OTHERS, UNSURE, QUIET, BOSS, POOR)
+DRAGON = "dragon"  # 龙头在场：打龙头的倍率，不看桌上有没有别人
+REASONS = (OFF, MISFIT, IDLE, OTHERS, UNSURE, QUIET, BOSS, POOR, DRAGON)
 
 
-def wanted(state: HudState, t: float, *, low: int, boss: int, bankroll: int, boss_up: bool) -> tuple[int, str]:
-    """现在应使用的倍率，以及原因。"""
+def wanted(state: HudState, t: float, *, low: int, boss: int, bankroll: int, boss_up: bool,
+           dragon: int | None = None) -> tuple[int, str]:
+    """现在应使用的倍率，以及原因。dragon：龙头在场时打它的倍率（不在场为 None）。它先于别的规则，不看桌上
+    有没有别人；比低倍率高时和大怪的倍率一样要余额够，不够就退到够得着的一档。"""
+    if dragon is not None:
+        if dragon <= low:
+            return dragon, DRAGON
+        return affordable(dragon, low, state.balance_at(t), bankroll, have=state.stake), DRAGON
     alone = state.alone(t)
     if alone is None:
         return low, UNSURE
@@ -681,11 +688,12 @@ BOSSES = "bosses"
 NOTHING = "nothing"
 
 
-def tappable(have: int | None, want: int, low: int) -> str:
+def tappable(have: int | None, want: int, low: int, *, only: bool = False) -> str:
     """游戏显示倍率 `have` 且 `want` 是应使用的倍率时，可以点击什么：不高于低倍率时
     任何东西都可以，高于低倍率时只点大怪（小怪花费多于收益），
-    高于想要的倍率时或倍率未知时什么都不点。"""
-    if have is None:
+    高于想要的倍率时或倍率未知时什么都不点。only（龙头在场）：比想要的倍率高就什么都不点，哪怕不高于
+    低倍率：龙头只按不超过它的倍率打，先等倍率调下来。"""
+    if have is None or (only and have > want):
         return NOTHING
     if have <= low:
         return ALL
