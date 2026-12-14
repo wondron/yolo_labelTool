@@ -8,13 +8,22 @@
     class     位置对得上、类别不同：可能标错了类别
     shifted   同一类、有重叠但对不齐（IoU 低于阈值）：框的位置或大小差得多
 
-这里什么都不写：标注文件不动，结果只在内存里（app.workers.label_check），由人到标注工作台去改。
+检查本身什么都不写：标注文件不动，结果只在内存里（app.workers.label_check）。比出来的每一处差异，人看过以后
+可以在结果页上直接处理（LabelCheckUseCase.act），不用每一帧都到标注工作台去：
+
+    apply   按模型的改标注：漏标的把模型的框加上，多标的把标注的框删掉，类别不同的改成模型说的类别，
+            没对齐的换成模型的框
+    keep    标注没错，不改
+    undo    撤销上面两种
+
+模型在每一帧找到的框留在结果里：标注改过以后（在结果页上改的，或在标注工作台改的），这一帧还差什么可以马上
+重新比出来，不用再跑模型。
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -22,10 +31,10 @@ from pathlib import Path
 from app.clients.detector import OnnxDetector
 from app.core import errors
 from app.core.config.settings import AutoLabelSettings
-from app.core.enums import FrameStatus, LabelCheckStatus, LabelDifference
+from app.core.enums import FrameStatus, LabelCheckStatus, LabelDifference, LabelFixAction, LabelFixState
 from app.repositories.auto_label import AutoLabelRepository
 from app.repositories.classes import ClassesRepository
-from app.repositories.labels import Box, LabelsRepository
+from app.repositories.labels import Annotation, Box, LabelsRepository
 from app.repositories.videos import VideosRepository, frame_name
 from app.repositories.workspace import Workspace
 from app.services.auto_label import find_model, frame_classes
@@ -39,6 +48,11 @@ IOU_MAX = 0.9
 # 同一类的两个框重叠不到阈值但至少这么多：还是同一个目标，只是没对齐（shifted）；再少就当成两个目标
 # （一个漏标、一个多标）
 _TOUCHING = 0.2
+# 两个框每个坐标都差不到这么多就是同一个框（4K 画面上不到半个像素）：标注文件存的是中心和宽高、六位小数，
+# 读回来的角点和写进去的差在末位
+_SAME_BOX = 1e-4
+# 写进标注文件的框至少这么宽、这么高：再小，六位小数写出来就是 0，那一行读不回来
+_MIN_SIDE = 1e-5
 
 
 def _now() -> str:
@@ -105,15 +119,102 @@ def compare(labels: Sequence[Box], found: Sequence[Box], *, iou: float) -> list[
     return differences
 
 
-@dataclass(frozen=True, slots=True)
+def same_box(a: Box, b: Box) -> bool:
+    """同一类、同一个位置（置信度不看）。"""
+    return a.class_id == b.class_id and all(
+        abs(ours - theirs) < _SAME_BOX for ours, theirs in zip((a.x1, a.y1, a.x2, a.y2), (b.x1, b.y1, b.x2, b.y2)))
+
+
+def same_difference(a: Difference, b: Difference) -> bool:
+    """同一处：同一种，标注的框、模型的框都是同一个。"""
+    def same(ours: Box | None, theirs: Box | None) -> bool:
+        return ours is theirs if ours is None or theirs is None else same_box(ours, theirs)
+
+    return a.kind is b.kind and same(a.label, b.label) and same(a.found, b.found)
+
+
+def _as_label(box: Box, class_id: int | None = None) -> Box:
+    """box 写进标注文件的样子：没有置信度，坐标在图内；class_id 给了就换成这个类别。"""
+    def inside(value: float) -> float:
+        return min(max(value, 0.0), 1.0)
+
+    return Box(box.class_id if class_id is None else class_id, inside(box.x1), inside(box.y1), inside(box.x2),
+               inside(box.y2))
+
+
+def _place(boxes: Sequence[Box], wanted: Box) -> int | None:
+    return next((position for position, box in enumerate(boxes) if same_box(box, wanted)), None)
+
+
+def apply_difference(boxes: Sequence[Box], difference: Difference) -> list[Box] | None:
+    """按模型的改这一处之后的标注框：漏标的加上模型的框，多标的删掉标注的框，类别不同的改成模型说的类别
+    （位置不动），没对齐的换成模型的框（类别不动）。标注里已经找不到这一处说的那个框（之后在别处改过）时为
+    None。"""
+    kind, label, found = difference.kind, difference.label, difference.found
+    if kind is LabelDifference.MISSING:
+        added = _as_label(found)
+        return list(boxes) if _place(boxes, added) is not None else [*boxes, added]
+    at = _place(boxes, label)
+    if at is None:
+        return None
+    if kind is LabelDifference.EXTRA:
+        return [*boxes[:at], *boxes[at + 1:]]
+    changed = _as_label(label, found.class_id) if kind is LabelDifference.CLASS else _as_label(found, label.class_id)
+    return [*boxes[:at], changed, *boxes[at + 1:]]
+
+
+def revert_difference(boxes: Sequence[Box], difference: Difference, at: int | None = None) -> list[Box] | None:
+    """把按模型改过的这一处改回去之后的标注框；找不到当时改成的那个框（之后又在别处改过）时为 None。
+    at：删掉的那个标注框原来排在第几个，放回那里（不知道就放在最后）：改了又撤销，标注文件一个字不差。"""
+    kind, label, found = difference.kind, difference.label, difference.found
+    if kind is LabelDifference.MISSING:
+        at = _place(boxes, _as_label(found))
+        return None if at is None else [*boxes[:at], *boxes[at + 1:]]
+    if kind is LabelDifference.EXTRA:
+        if _place(boxes, label) is not None:
+            return list(boxes)
+        at = len(boxes) if at is None else min(at, len(boxes))
+        return [*boxes[:at], label, *boxes[at:]]
+    made = _as_label(label, found.class_id) if kind is LabelDifference.CLASS else _as_label(found, label.class_id)
+    at = _place(boxes, made)
+    return None if at is None else [*boxes[:at], label, *boxes[at + 1:]]
+
+
+@dataclass(slots=True, eq=False)
+class Entry:
+    """一帧里的一处差异，和人对它做了什么。"""
+
+    id: int  # 在这一帧里不变：页面用它指这一处
+    difference: Difference
+    state: LabelFixState = LabelFixState.OPEN
+    removed_at: int | None = None  # 按模型删掉的那个标注框（多标）原来排在第几个：撤销时放回原处
+
+
+@dataclass(slots=True, eq=False)
 class FrameResult:
-    """一帧和模型对不上的地方。"""
+    """一帧和模型对不上的地方。检查的线程把它加进 LabelCheckJob.results；之后只在 workspace.lock 下改
+    （entries 整个换成新的列表，读的一方拿到的要么是旧的、要么是新的）。"""
 
     key: str
     index: int
-    version: str  # 比的时候标注的版本：之后变了，就是有人改过这一帧了
-    score: float  # 各处差异的 weight 之和：越大越值得先看
-    differences: tuple[Difference, ...]
+    checked_version: str  # 检查时标注的版本
+    version: str  # 最近一次比的时候标注的版本：和现在的不一样，就是在别处改过了，要重新比
+    score: float  # 检查时各处差异的 weight 之和：越大越值得先看。之后不变：处理到一半，列表的顺序不会跳
+    found: tuple[Box, ...]  # 模型在这一帧找到的所有框（类别已经是这里的 id）：标注改了以后拿它重新比
+    original: tuple[Difference, ...]  # 检查时比出来的差异：汇总和按种类、类别的筛选看它
+    entries: list[Entry]  # 现在的：还差着的，和处理过的
+    next_id: int
+    gone: bool = False  # 不再是已标注的帧（删掉了、跳过了，或标注读不出来）：这里没有什么可处理的
+
+    @property
+    def open(self) -> bool:
+        """还有没处理的差异。"""
+        return not self.gone and any(entry.state is LabelFixState.OPEN for entry in self.entries)
+
+    @property
+    def changed(self) -> bool:
+        """检查之后这一帧的标注变过（在结果页上按模型改的，或在别处改的）。"""
+        return self.gone or self.version != self.checked_version
 
 
 @dataclass(slots=True)
@@ -142,6 +243,7 @@ class LabelCheckJob:
     unreadable: int = 0  # 其中图片或标注文件读不出来、没有比的
     boxes: int = 0  # 比过的标注框
     skipped_class_ids: tuple[int, ...] = ()  # 这里有、模型里没有对应的类别：它们的框没有比
+    known: frozenset[int] = frozenset()  # 模型里有对应的类别：只比它们的框
     skipped_boxes: int = 0
     # 有差异的帧，按比到的先后。比对的线程往里加，读的一方先复制一份（list()）再用
     results: list[FrameResult] = field(default_factory=list)
@@ -160,12 +262,16 @@ class LabelCheckJob:
         return list(dict.fromkeys(key for key, _ in self.frames))
 
     def counts(self) -> dict[LabelDifference, int]:
-        """各种差异各多少处。"""
+        """检查时比出来的各种差异各多少处。"""
         counts = dict.fromkeys(LabelDifference, 0)
         for result in list(self.results):
-            for difference in result.differences:
+            for difference in result.original:
                 counts[difference.kind] += 1
         return counts
+
+    def open_frames(self) -> int:
+        """还有没处理的差异的帧数。"""
+        return sum(1 for result in list(self.results) if result.open)
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,7 +354,7 @@ class LabelCheckUseCase:
                 "模型的类别和这里的类别对不上（没有同名的）：请换成用这里的标注训练出来的模型，"
                 "或先在「自动标注」页选好类别对应"
             )
-        known = frozenset(classes.values())
+        known = job.known = frozenset(classes.values())
         job.skipped_class_ids = tuple(class_id for class_id in range(len(names)) if class_id not in known)
         job.device, job.status = detector.device, LabelCheckStatus.RUNNING
         for key, index in job.frames:
@@ -283,33 +389,134 @@ class LabelCheckUseCase:
         tally(job.classes, labels, differences)
         if differences:
             score = round(sum(difference.weight for difference in differences), 4)
-            job.results.append(FrameResult(key, index, annotation.version, score, tuple(differences)))
+            entries = [Entry(number, difference) for number, difference in enumerate(differences)]
+            job.results.append(FrameResult(key, index, annotation.version, annotation.version, score, tuple(found),
+                                           tuple(differences), entries, len(entries)))
 
     # -- 结果 ------------------------------------------------------------------------------
 
     def frames(self, job: LabelCheckJob, *, kind: LabelDifference | None = None, class_id: int | None = None,
-               video_key: str | None = None, offset: int = 0,
-               limit: int = 50) -> tuple[int, list[tuple[FrameResult, bool]]]:
-        """有差异的帧，差得多的在前：(符合筛选的帧数, 这一页的每一帧，以及它的标注在比过之后是否改过)。
+               video_key: str | None = None, open_only: bool = False, offset: int = 0,
+               limit: int = 50) -> tuple[int, list[FrameResult]]:
+        """检查时有差异的帧，差得多的在前：(符合筛选的帧数, 这一页的帧)。这一页的帧，标注在别处改过的先重新比。
 
-        kind、class_id：只要有这种差异、差异涉及这个类别（标注的框或模型的框是它）的帧；两个都给时要同一处
-        差异都符合。video_key：只要这个视频的。"""
+        kind、class_id：只要检查时有这种差异、差异涉及这个类别（标注的框或模型的框是它）的帧；两个都给时要同
+        一处差异都符合。video_key：只要这个视频的。open_only：只要还有没处理的差异的帧（给了 kind、class_id
+        时，要没处理的那一处符合）；其余的筛选看检查时的差异，处理过的帧不会从列表里跳走。"""
+        def fits(difference: Difference) -> bool:
+            return (kind is None or difference.kind is kind) and (class_id is None or difference.involves(class_id))
+
         def wanted(result: FrameResult) -> bool:
             if video_key is not None and result.key != video_key:
                 return False
-            return any((kind is None or difference.kind is kind)
-                       and (class_id is None or difference.involves(class_id))
-                       for difference in result.differences)
+            if open_only:
+                return not result.gone and any(entry.state is LabelFixState.OPEN and fits(entry.difference)
+                                               for entry in result.entries)
+            return any(fits(difference) for difference in result.original)
 
         picked = sorted((result for result in list(job.results) if wanted(result)),
                         key=lambda result: (-result.score, result.key, result.index))
         page = picked[offset:offset + limit]
-        return len(picked), [(result, self._changed(job.workspace, result)) for result in page]
+        with job.workspace.lock:
+            for result in page:
+                self._sync(job, result)
+        return len(picked), page
 
-    def _changed(self, workspace: Workspace, result: FrameResult) -> bool:
-        """这一帧的标注在比过之后变了（改过、跳过了，或整帧删了）。"""
-        try:
-            annotation = self._labels.read(workspace, result.key, frame_name(result.key, result.index))
-        except errors.AppError:
-            return True
-        return annotation.version != result.version
+    # -- 在结果页上处理差异 ------------------------------------------------------------------
+
+    def act(self, job: LabelCheckJob, key: str, index: int, action: LabelFixAction,
+            ids: Collection[int] | None = None) -> FrameResult:
+        """对一帧的几处差异（ids；None：这一帧里能做这个动作的每一处）做 action，返回这一帧现在的样子。
+
+        apply 和撤销 apply 会改这一帧的标注文件（整帧一次写完），之后拿模型当时找到的框重新比。这一帧不在最近
+        一次检查的结果里：FRAME_NOT_FOUND；它已经不是已标注的帧、ids 里有现在做不了这个动作的（已经处理过，或
+        标注在别处改了、那一处不在了）、要动的那个标注框找不到了：FRAME_CONFLICT，什么都不改。"""
+        workspace, name = job.workspace, frame_name(key, index)
+        with workspace.lock:  # 读标注、改标注、改结果都在这把锁下：页面保存标注、删帧也用它
+            result = next((item for item in list(job.results) if item.key == key and item.index == index), None)
+            if result is None:
+                raise errors.frame_not_found("最近一次检查的结果里没有这一帧：可能已经重新检查过，请刷新页面")
+            annotation = self._sync(job, result)
+            if annotation is None:
+                raise errors.frame_conflict("这一帧已经不是已标注的帧了（删掉了、跳过了，或标注文件读不出来），这里改不了")
+            states = ((LabelFixState.APPLIED, LabelFixState.KEPT) if action is LabelFixAction.UNDO
+                      else (LabelFixState.OPEN,))
+            entries = [entry for entry in result.entries
+                       if entry.state in states and (ids is None or entry.id in ids)]
+            if ids is not None and len(entries) != len(set(ids)):
+                raise errors.frame_conflict("这一帧的差异刚变过（标注在别处改了，或这一处已经处理过），请再看一下")
+            # 要动标注文件的：按模型改，和把改过的改回去
+            touching = [] if action is LabelFixAction.KEEP else [
+                entry for entry in entries if entry.state is not LabelFixState.KEPT]
+            applying = action is LabelFixAction.APPLY
+            boxes = list(annotation.boxes)
+            removed: dict[int, int | None] = {}  # 这一次删掉的标注框原来排在第几个，按差异的编号
+            # 撤销倒着来：一次改的几处按改的相反顺序放回去，删掉的框才回得到原来的位置
+            for entry in (touching if applying else reversed(touching)):
+                if applying:
+                    if entry.difference.kind is LabelDifference.EXTRA:
+                        removed[entry.id] = _place(boxes, entry.difference.label)
+                    changed = apply_difference(boxes, entry.difference)
+                else:
+                    changed = revert_difference(boxes, entry.difference, entry.removed_at)
+                if changed is None:
+                    raise errors.frame_conflict("这一帧的标注在别处改过，这一处说的那个框找不到了：到标注工作台看一下这一帧")
+                boxes = changed
+            if boxes != annotation.boxes:
+                class_count = len(self._classes.list(workspace))
+                if any(box.class_id >= class_count for box in boxes):
+                    raise errors.validation_error("有标注框用到的类别现在已经没有了：请刷新类别，重新检查一遍")
+                if any(box.x2 - box.x1 < _MIN_SIDE or box.y2 - box.y1 < _MIN_SIDE for box in boxes):
+                    raise errors.validation_error("模型的这个框太小，写不进标注文件：到标注工作台去改这一帧")
+                annotation = self._labels.write(workspace, key, name, version=annotation.version,
+                                                status=FrameStatus.DONE, boxes=boxes)
+            for entry in entries:
+                if action is LabelFixAction.APPLY:
+                    entry.state, entry.removed_at = LabelFixState.APPLIED, removed.get(entry.id)
+                elif action is LabelFixAction.KEEP:
+                    entry.state = LabelFixState.KEPT
+                else:  # 撤销：说过不改的、改回去了的，都重新算没处理
+                    entry.state = LabelFixState.OPEN
+            if touching:
+                self._compare_again(job, result, annotation)
+                logger.info("%s: %s %d of its differences, %d left open", name, action.value, len(touching),
+                            sum(1 for entry in result.entries if entry.state is LabelFixState.OPEN))
+            return result
+
+    def _sync(self, job: LabelCheckJob, result: FrameResult) -> Annotation | None:
+        """需持有 workspace.lock。这一帧的标注在别处改过的话（版本变了），拿模型当时找到的框和现在的标注重新
+        比。返回现在的标注；它不再是已标注的帧（删掉了、跳过了、还没标，或标注文件读不出来）时为 None，并记在
+        result.gone 上。"""
+        workspace, annotation = job.workspace, None
+        if self._videos.has_frame(workspace, result.key, result.index):
+            try:
+                annotation = self._labels.read(workspace, result.key, frame_name(result.key, result.index))
+            except errors.AppError:  # 标注文件被手工改坏了
+                annotation = None
+        if annotation is None or annotation.status is not FrameStatus.DONE:
+            result.gone = True
+            return None
+        if result.gone or annotation.version != result.version:
+            self._compare_again(job, result, annotation)
+        return annotation
+
+    @staticmethod
+    def _compare_again(job: LabelCheckJob, result: FrameResult, annotation: Annotation) -> None:
+        """需持有 workspace.lock。拿模型当时在这一帧找到的框和现在的标注重新比，把 result.entries 换成现在的：
+        还差着的那几处留着原来的编号和「不改」的记号；不差了的（改好了）不再列，按模型改过的留着（可以撤销），
+        它要是又差回来了（在别处改了回去）就重新算没处理；新冒出来的排在后面。"""
+        labels = [box for box in annotation.boxes if box.class_id in job.known]
+        fresh = compare(labels, result.found, iou=job.iou)
+        entries: list[Entry] = []
+        for entry in result.entries:
+            match = next((difference for difference in fresh if same_difference(difference, entry.difference)), None)
+            if match is not None:
+                fresh = [difference for difference in fresh if difference is not match]
+                state = LabelFixState.OPEN if entry.state is LabelFixState.APPLIED else entry.state
+                entries.append(Entry(entry.id, match, state))
+            elif entry.state is LabelFixState.APPLIED:
+                entries.append(entry)
+        for difference in fresh:
+            entries.append(Entry(result.next_id, difference))
+            result.next_id += 1
+        result.entries, result.version, result.gone = entries, annotation.version, False

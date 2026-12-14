@@ -5,8 +5,9 @@
 kill_other）；escaped 是超时（超时）。下面的读取按这四种结果来表述。
 
 一个写入线程独占写入连接：循环通过队列交出记录，从不
-等待磁盘。关键帧（JPEG，在数据库旁边）由同一个线程写入。记成不确定、保留了关键帧的动物，它的原始画面
-（不带框，还有第一帧没看到它的那一张）在提交之后也由这个线程交给 uncertain_sink，放进保存位置去标注（app.services.keep_uncertain_frames）。
+等待磁盘。关键帧（JPEG，在数据库旁边）由同一个线程写入。循环说要拿去标注的动物（记成不确定、原因在设置里选了的），
+它的原始画面（不带框：第一帧没看到它的那一张、确认出现时的那一张，带特效的再加特效那一张）在提交之后也由这个线程
+交给 uncertain_sink，放进保存位置（app.services.keep_uncertain_frames）。
 读取方（统计接口）打开自己的连接；WAL 使它们可以在写入的同时读取。
 
 每个 t_* 都是记录它的后端进程的 time.perf_counter() 秒：在一个场次内可比较
@@ -238,6 +239,7 @@ class _Mole:
     created_at: str
     stake: int | None = None  # 我们打掉的大怪：打倒它时的倍率
     payout: float | None = None  # 没有结算页的大怪：按默认倍数记的倍数
+    to_label: bool = False  # 它的原始画面交给 uncertain_sink，放进保存位置去标注
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,7 +256,7 @@ class UncertainShots:
     """一只记成不确定的动物的原始画面（不带框），交给 uncertain_sink。"""
 
     session: SessionClock
-    # (场次时钟上的时间, BGR 画面)：第一帧没看到它时（有的话）、确认出现时、最后看到时、特效
+    # (场次时钟上的时间, BGR 画面)：第一帧没看到它时（有的话）、确认出现时、特效（有的话）
     shots: tuple[tuple[float, np.ndarray], ...]
 
 
@@ -266,6 +268,7 @@ class UncertainKeyframe:
     mole_id: int
     t: float  # t_confirm
     path: Path
+    reason: str | None = None  # 为什么记成不确定（mole_events.reason）
 
 
 @dataclass(frozen=True, slots=True)
@@ -585,7 +588,7 @@ class WhackStore:
         self._gone: frozenset[int] = frozenset()
         # 在数据库之外（回收站）保存的最大场次 id、地鼠 id 和随机奖励 id：新的也要越过它们
         self.id_floor: Callable[[], tuple[int, int, int]] | None = None
-        # 记成不确定、保留了关键帧的动物的原始画面交给它（由应用接线）；None：不交
+        # 要拿去标注的动物（record 的 to_label）的原始画面交给它（由应用接线）；None：不交
         self.uncertain_sink: Callable[[UncertainShots], object] | None = None
         self._handed: list[UncertainShots] = []  # 只有写入线程用：这一批提交之后交出去
         self._sink_logged: str | None = None  # 上次记录的交付失败：重复的只记一次
@@ -669,14 +672,15 @@ class WhackStore:
     def end_session(self, session_id: int, t_end: float) -> None:
         self._queue.put(_End(session_id, t_end, _now()))
 
-    def record(self, settled: Settled, *, keyframes: bool, stake: int | None = None,
+    def record(self, settled: Settled, *, keyframes: bool, to_label: bool = False, stake: int | None = None,
                payout: float | None = None) -> int:
-        """stake、payout：我们打掉的大怪，打倒它时的倍率，以及（没有结算页的那些）按默认倍数记的倍数。"""
+        """stake、payout：我们打掉的大怪，打倒它时的倍率，以及（没有结算页的那些）按默认倍数记的倍数。
+        to_label：写入之后把它的原始画面交给 uncertain_sink（记成不确定、要拿去标注的）。"""
         with self._lock:
             self._open_locked()
             self._next_mole += 1
             mole_id = self._next_mole
-        self._queue.put(_Mole(mole_id, settled, keyframes, _now(), stake, payout))
+        self._queue.put(_Mole(mole_id, settled, keyframes, _now(), stake, payout, to_label))
         return mole_id
 
     def reward(self, mole_id: int, amount: int, stake: int | None, payout: float | None) -> None:
@@ -804,14 +808,14 @@ class WhackStore:
             self._failed(f"写入打地鼠记录失败：{exc}")
 
     def _collect_uncertain(self, connection: sqlite3.Connection, item: _Mole) -> None:
-        """记成不确定、保留了关键帧的动物：它的原始画面留到这一批提交之后交给 uncertain_sink。第一帧没看到它
-        的那一张排在最前面：和别的落在同一个 0.1 秒里时只放得下一张，留模型没认出的那张。"""
+        """要拿去标注的动物：它的原始画面留到这一批提交之后交给 uncertain_sink。第一帧没看到它的那一张排在
+        最前面：和别的落在同一个 0.1 秒里时只放得下一张，留模型没认出的那张。最后看到时的那一张不交：它是
+        第一帧没看到它的前一帧，几乎一样。"""
         settled = item.settled
-        if self.uncertain_sink is None or not item.keyframes or settled.outcome is not MoleOutcome.UNCERTAIN:
+        if self.uncertain_sink is None or not item.to_label:
             return
         shots = tuple((t, image) for t, image in ((settled.t_vanish, settled.image_vanish),
                                                   (settled.t_confirm, settled.image_appear),
-                                                  (settled.t_last_seen, settled.image_last),
                                                   (settled.t_effect, settled.image_effect))
                       if t is not None and image is not None)
         row = connection.execute("SELECT started_at, t_start FROM sessions WHERE id = ?",
@@ -1280,14 +1284,14 @@ class WhackStore:
             return []
         try:
             rows = connection.execute(
-                "SELECT m.id, m.session_id, m.t_confirm, m.keyframe_appear, s.started_at, s.t_start"
+                "SELECT m.id, m.session_id, m.t_confirm, m.keyframe_appear, m.reason, s.started_at, s.t_start"
                 " FROM mole_events m JOIN sessions s ON s.id = m.session_id"
                 " WHERE m.outcome = 'uncertain' AND m.keyframe_appear IS NOT NULL"
                 " ORDER BY m.session_id, m.t_confirm, m.id").fetchall()
         finally:
             connection.close()
         return [UncertainKeyframe(SessionClock(row["session_id"], row["started_at"], row["t_start"]), row["id"],
-                                  row["t_confirm"], self.directory / row["keyframe_appear"])
+                                  row["t_confirm"], self.directory / row["keyframe_appear"], row["reason"])
                 for row in rows]
 
     def known(self, mole_ids: Iterable[int]) -> set[int]:

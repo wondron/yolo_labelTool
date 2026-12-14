@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackConfigWire, WhackStakeWire, WhackStatusWire } from '../../shared/api'
 import {
-  DRAGON_SLOT, balanceStopText, bonusNote, bonusSource, bossNet, moneyText, sessionGain, signedWhole,
+  DRAGON_SLOT, REASON_LABELS, UNCERTAIN_REASONS, balanceStopText, bonusNote, bonusSource, bossNet, moneyText,
+  sessionGain, signedWhole, uncertainReasonsOf,
   clampTunable, evidenceNote, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, payoutCell,
   parseWait, payoutSource, payoutText, reasonLabel, resultOf, waitText,
   slotLabel, statusTitle,
@@ -87,6 +88,8 @@ const CONFIG: WhackConfigWire = {
   reward_wait_ms: 3000, plain_payout: 85, life_tolerance_ms: 1000, dragon_stay_ms: 5000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
   scene_change_ms: 400, keyframes: 'all', preview_fps: 12, clip_seconds: 10, clip_fps: 10,
   lowconf: true, lowconf_min: 0.15, lowconf_max: 0.5, lowconf_gap_s: 2, lowconf_max_frames: 500,
+  uncertain_frames: true, uncertain_max_frames: 100,
+  uncertain_reasons: ['vanished_early', 'type_unclear', 'stood_up', 'boss_unresolved'],
   stake_auto: false, stake_low: 100, stake_boss: 1000, stake_dragon: 10000, stake_bankroll: 500,
   stake_method: 'arrows',
   class_roles: { 小怪打掉: 'kill_self', 小怪被抢: 'kill_other', 龙: 'skip', 狮子打掉: 'boss_hit', 狮子奖励: 'boss_reward',
@@ -333,6 +336,32 @@ describe('whack config', () => {
     })).toBeNull()
   })
 
+  it('读「不确定的画面」的开关、上限和选了的原因', () => {
+    expect([state.config.uncertainFrames, state.config.uncertainMaxFrames, state.config.uncertainReasons])
+      .toEqual([true, 100, ['vanished_early', 'type_unclear', 'stood_up', 'boss_unresolved']])
+    const body = (patch: object) => ({ ok: true, config: { ...CONFIG, ...patch }, defaults: CONFIG, limits: {}, classes: [] })
+    // 一种都不选也是一种设置
+    expect(toWhackConfigState(body({ uncertain_frames: false, uncertain_reasons: [] }))!.config.uncertainReasons).toEqual([])
+    // 按固定的顺序、不重复；不认识的不要
+    expect(toWhackConfigState(body({ uncertain_reasons: ['left', '没有这种', 'vanished_early', 'left', 7] }))!
+      .config.uncertainReasons).toEqual(['vanished_early', 'left'])
+    expect(toWhackConfigState(body({ uncertain_frames: 'yes' }))).toBeNull()
+    expect(toWhackConfigState(body({ uncertain_frames: undefined }))).toBeNull()
+    expect(toWhackConfigState(body({ uncertain_reasons: 'left' }))).toBeNull()
+    expect(toWhackConfigState(body({ uncertain_reasons: undefined }))).toBeNull()
+    expect(toWhackConfigState(body({ uncertain_max_frames: undefined }))).toBeNull()
+  })
+
+  it('可以选的原因每一种都有中文说明，旧记录才有的不在里面', () => {
+    expect(UNCERTAIN_REASONS).toHaveLength(15)
+    expect(new Set(UNCERTAIN_REASONS).size).toBe(15)
+    expect(UNCERTAIN_REASONS.filter(reason => !REASON_LABELS[reason])).toEqual([])
+    expect(UNCERTAIN_REASONS).not.toContain('reward_block')
+    // 可能和模型漏认、认错有关的四种在最前面
+    expect(UNCERTAIN_REASONS.slice(0, 4)).toEqual(['vanished_early', 'type_unclear', 'stood_up', 'boss_unresolved'])
+    expect(uncertainReasonsOf(['stopped', 'reward_block', 'hidden', 'stopped'])).toEqual(['hidden', 'stopped'])
+  })
+
   it('sends only what changed, in wire names', () => {
     expect(toConfigPatch({ tapIntervalMs: 120, rewardWaitMs: 2500, classRoles: { 龙: 'mole' } })).toEqual({
       tap_interval_ms: 120, reward_wait_ms: 2500, class_roles: { 龙: 'mole' },
@@ -351,6 +380,10 @@ describe('whack config', () => {
     expect(toConfigPatch({ stakeDragon: 1000, maxClicksPerDragon: 150 }))
       .toEqual({ stake_dragon: 1000, max_clicks_per_dragon: 150 })
     expect(toConfigPatch({ classWaitMs: { 狮子: 1750, 腾蛇: 2000 } })).toEqual({ class_wait_ms: { 狮子: 1750, 腾蛇: 2000 } })
+    // 不确定的画面：原因整张发，按固定的顺序
+    expect(toConfigPatch({ uncertainFrames: false, uncertainMaxFrames: 20, uncertainReasons: ['left', 'vanished_early'] }))
+      .toEqual({ uncertain_frames: false, uncertain_max_frames: 20, uncertain_reasons: ['vanished_early', 'left'] })
+    expect(toConfigPatch({ uncertainReasons: [] })).toEqual({ uncertain_reasons: [] })
     expect(state.config.clipSeconds).toBe(10)
   })
 

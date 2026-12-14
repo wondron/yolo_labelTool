@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
+from app.core import errors
 from app.core.enums import FrameStatus, VideoStatus
 from app.repositories.labels import LabelsRepository
 from app.repositories.videos import VideoRecord, VideosRepository, frame_name
@@ -103,7 +104,10 @@ class BrowseVideosUseCase:
         更密时不会把它们带回来，即使这里中途停下也一样。然后逐帧处理，先删标注
         再删图像，每一帧都在保存标注所用的锁下进行：一次保存要么找到
         该帧并随它一起被删除，要么找不到它（FRAME_NOT_FOUND）；自动标注运行在写入建议之前
-        会在同一把锁下检查图像。"""
+        会在同一把锁下检查图像。
+
+        没有视频文件的（保留数据的片段、低置信度截图、不确定的画面），记录里的大小就是它的帧的大小：删完按
+        剩下的帧重新算。上传的视频记的是视频文件的大小，不变。"""
         self._videos.get(workspace, key)  # 在持有任何东西之前先 VIDEO_NOT_FOUND
         wanted = set(indexes)
         with self._worker.idle(workspace, key):
@@ -118,4 +122,18 @@ class BrowseVideosUseCase:
                 with workspace.lock:  # 逐帧处理：其他窗口可以在间隙中保存
                     self._labels.delete(workspace, key, frame_name(key, index))
                     self._videos.delete_frame(workspace, key, index)
+            if record.source is not None:
+                self._resize(workspace, key)
         return len(gone)
+
+    def _resize(self, workspace: Workspace, key: str) -> None:
+        """没有视频文件的视频：记录里的大小改成它现有的帧图像一共多大。在写它的帧的那把锁下重新读记录
+        （点击时可能正往里放，页面上可能刚把整个视频删了）。"""
+        with workspace.lock:
+            try:
+                record = self._videos.get(workspace, key)
+            except errors.AppError:
+                return  # 删图的时候整个视频被删掉了
+            size = self._videos.frames_bytes(workspace, key)
+            if size != record.size_bytes:
+                self._videos.save(workspace, replace(record, size_bytes=size))

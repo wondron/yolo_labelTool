@@ -1,6 +1,7 @@
-import type {
-  WhackConfig, WhackDataBusy, WhackDataPart, WhackDataPreview, WhackDataSession, WhackKeyframes, WhackTrashEntry,
-  WhackUncertainImport,
+import {
+  reasonLabel,
+  type WhackConfig, type WhackDataBusy, type WhackDataPart, type WhackDataPreview, type WhackDataSession,
+  type WhackKeyframes, type WhackTrashEntry, type WhackUncertainImport,
 } from '../../entities/whack'
 import { formatBytes } from '../../shared/lib'
 import { count, durationText, type OutcomeCounts } from '../whack-stats'
@@ -215,12 +216,30 @@ export function lowconfRuleText(config: LowconfRule): string {
     + `两张至少隔 ${config.lowconfGapS} 秒，每次点击最多 ${count(config.lowconfMaxFrames)} 张，同一位置同一类 10 秒内只存一张。`
 }
 
+type UncertainRule = Pick<WhackConfig, 'uncertainFrames' | 'uncertainMaxFrames' | 'uncertainReasons'>
+
+/** 「不确定的画面」点击时放不放、放哪几张、最多几张，用一句话说。 */
+export function uncertainRuleText(config: UncertainRule): string {
+  if (!config.uncertainFrames) return '现在是关闭的：点击时不放。'
+  if (config.uncertainReasons.length === 0) return '点击时自动放开着，但一种原因都没勾，所以不会放。'
+  return '点击时自动放：记成不确定、原因勾了的动物，第一帧没看到它时（模型漏认或认成别的那一帧，最值得标）'
+    + '和确认出现时的原始画面（不带框），带特效的再加特效那一张；'
+    + `每次点击最多 ${count(config.uncertainMaxFrames)} 张。`
+}
+
+/** 「不确定的画面」只放哪些原因的：点击时和「把记录里的放进来」都按它。 */
+export function uncertainReasonsText(reasons: readonly string[]): string {
+  if (reasons.length === 0) return '一种原因都没勾：「把记录里的放进来」也放不进来。'
+  return `只放勾了的 ${count(reasons.length)} 种原因：${reasons.map(reasonLabel).join('；')}。`
+}
+
 /** 从记录里放完之后的一句话：放了几张、进了几个视频，没放的各是为什么。 */
 export function uncertainImportText(result: WhackUncertainImport): string {
   const head = result.added > 0
     ? `放进了 ${count(result.added)} 张（${count(result.videos)} 次点击）`
     : '没有新的可放'
   const skipped = [
+    result.otherReason > 0 && `原因没勾的 ${count(result.otherReason)} 张`,
     result.existing > 0 && `同一帧已经有了的 ${count(result.existing)} 张`,
     result.beforeStart > 0 && `开始点击之前的 ${count(result.beforeStart)} 张`,
     result.missing > 0 && `关键帧文件不在了的 ${count(result.missing)} 张`,

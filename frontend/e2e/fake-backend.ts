@@ -1,7 +1,8 @@
 import type { Page, Route } from '@playwright/test'
 import type {
   AnnotationResponseWire, ApplyDefaultOnnxRequestWire, AutoLabelJobWire, BoxWire, BuildDatasetRequestWire,
-  DeleteFramesRequestWire, DetectFrameRequestWire, FrameStatusWire, LabelCheckClassWire, LabelCheckFrameWire, LabelCheckJobWire,
+  ChangeLabelCheckFrameRequestWire, DeleteFramesRequestWire, DetectFrameRequestWire, FrameStatusWire, LabelCheckClassWire,
+  LabelCheckDifferenceWire, LabelCheckFrameWire, LabelCheckJobWire,
   SaveAnnotationRequestWire, StartAutoLabelRequestWire, StartExportRequestWire, StartLabelCheckRequestWire,
   StartTrainRequestWire, TrainExportJobWire, VideoItemWire,
 } from '../src/shared/api'
@@ -27,6 +28,39 @@ interface StoredFrame {
   status: FrameStatusWire
   boxes: AnnotationResponseWire['boxes']
   version: number
+}
+
+type StoredBox = StoredFrame['boxes'][number]
+
+/** 标注质检里测试定的一帧：差异不用写编号和状态，开始检查时按顺序编号，都算还没处理。 */
+export interface CheckFinding {
+  video_key: string
+  index: number
+  score: number
+  differences: Omit<LabelCheckDifferenceWire, 'id' | 'state'>[]
+}
+
+/** 一次检查里的一帧：现在的样子，检查时的差异（列表的筛选看它），最近一次比的时候标注的版本。 */
+interface CheckResult {
+  frame: LabelCheckFrameWire
+  original: LabelCheckDifferenceWire[]
+  version: number
+}
+
+/** 同一类、同一个位置（置信度不看），和真后端一样。 */
+function sameBox(a: BoxWire, b: BoxWire): boolean {
+  return a.class_id === b.class_id && (['x1', 'y1', 'x2', 'y2'] as const).every(side => Math.abs(a[side] - b[side]) < 1e-4)
+}
+
+/** 模型的框写进标注的样子：没有置信度；classId 给了就换成这个类别。 */
+function asLabel({ class_id, x1, y1, x2, y2 }: BoxWire, classId = class_id): StoredBox {
+  return { class_id: classId, x1, y1, x2, y2 }
+}
+
+/** 按模型改了这一处之后，标注里的那个框。 */
+function madeBox({ kind, label, found }: LabelCheckDifferenceWire): StoredBox {
+  if (kind === 'missing') return asLabel(found!)
+  return kind === 'class' ? asLabel(label!, found!.class_id) : asLabel(found!, label!.class_id)
 }
 
 /**
@@ -71,12 +105,18 @@ export class FakeBackend {
   private trainLog: string[] = []
   private jobCount = 0
   /** 标注质检：模型和标注对不上的帧（测试定的）；比到那一帧时才列出来。 */
-  checkFindings: LabelCheckFrameWire[] = []
+  checkFindings: CheckFinding[] = []
+  /** 这一次检查比出来的，和每一帧处理到哪儿了。 */
+  private checkResults: CheckResult[] = []
+  /** 页面处理差异时发来的，按先后。 */
+  readonly checkChanges: (ChangeLabelCheckFrameRequestWire & { key: string; index: number })[] = []
   /** 最近一次检查；每读一次进度多比一帧，除非暂停。 */
   checkJob: LabelCheckJobWire | null = null
   checkPaused = false
   /** 比到这么多帧就停住不往前走（像暂停，但停在哪一帧是定的）。 */
   checkHoldAt: number | null = null
+  /** 每读一次进度比几帧：帧多的测试调大，不用等几十秒。 */
+  checkStride = 1
   checkRequest: StartLabelCheckRequestWire | null = null
   /** 这一次检查要比的帧，按比的先后。 */
   private checkFrames: [string, number][] = []
@@ -129,9 +169,88 @@ export class FakeBackend {
   }
 
   /** 已经比到的帧里和模型对不上的。 */
-  private checkFound(): LabelCheckFrameWire[] {
+  private checkFound(): CheckResult[] {
     const compared = new Set(this.checkFrames.slice(0, this.checkJob?.done ?? 0).map(([key, index]) => `${key}/${index}`))
-    return this.checkFindings.filter(frame => compared.has(`${frame.video_key}/${frame.index}`))
+    return this.checkResults.filter(({ frame }) => compared.has(`${frame.video_key}/${frame.index}`))
+  }
+
+  /**
+   * 这一帧现在的标注；不再是已标注的帧（删掉了、跳过了）时为 null，并记成 gone。标注在别处改过（版本变了）的话像
+   * 真后端那样重新看：没处理的、说过不改的那几处，说的那个标注框不在了（漏标的：模型的框已经标上了）就不再列；
+   * 按模型改过的留着。
+   */
+  private syncCheck(result: CheckResult): StoredFrame | null {
+    const { frame } = result
+    const stored = this.frames.get(frame.video_key)?.get(frame.index)
+    if (!stored || stored.status !== 'done') {
+      Object.assign(frame, { gone: true, changed: true })
+      return null
+    }
+    frame.gone = false
+    if (stored.version !== result.version) {
+      const has = (box: BoxWire) => stored.boxes.some(entry => sameBox(entry, box))
+      frame.differences = frame.differences.filter(difference => difference.state === 'applied'
+        || (difference.kind === 'missing' ? !has(asLabel(difference.found!)) : has(difference.label!)))
+      frame.changed = true
+      result.version = stored.version
+    }
+    return stored
+  }
+
+  /** 一帧发给页面的样子：不再是已标注的帧时没有可处理的。 */
+  private checkItem({ frame }: CheckResult): LabelCheckFrameWire {
+    return frame.gone ? { ...frame, differences: [] } : frame
+  }
+
+  /** 对不上的帧里还有差异没处理的帧数。 */
+  private checkOpen(): number {
+    return this.checkFound().filter(({ frame }) => !frame.gone && frame.differences.some(entry => entry.state === 'open')).length
+  }
+
+  /** 最近一次检查，带上现在还有几帧没处理。 */
+  private checkAnswer(): LabelCheckJobWire | null {
+    return this.checkJob && { ...this.checkJob, open: this.checkOpen() }
+  }
+
+  /**
+   * 页面处理一帧的几处差异，规则和真后端一样：apply 按模型的改这一帧的标注，keep 只记下不改，undo 撤销这两种；
+   * 指的那一处现在做不了这个动作，或要动的那个标注框找不到了：冲突，什么都不改。返回 [状态码, 错误码, 说明]，
+   * 做成了为 null。
+   */
+  private changeCheck(result: CheckResult, { action, differences: ids }: ChangeLabelCheckFrameRequestWire): [number, string, string] | null {
+    const stored = this.syncCheck(result)
+    if (!stored) return [409, 'FRAME_CONFLICT', '这一帧已经不是已标注的帧了（删掉了、跳过了，或标注文件读不出来），这里改不了']
+    const entries = result.frame.differences.filter(entry => (action === 'undo' ? entry.state !== 'open' : entry.state === 'open')
+      && (ids == null || ids.includes(entry.id)))
+    if (ids != null && entries.length !== new Set(ids).size) {
+      return [409, 'FRAME_CONFLICT', '这一帧的差异刚变过（标注在别处改了，或这一处已经处理过），请再看一下']
+    }
+    const boxes = [...stored.boxes]
+    const lost: [number, string, string] = [409, 'FRAME_CONFLICT', '这一帧的标注在别处改过，这一处说的那个框找不到了：到标注工作台看一下这一帧']
+    for (const entry of entries) {
+      if (action === 'keep' || (action === 'undo' && entry.state === 'kept')) continue
+      const { kind, label } = entry
+      if (action === 'apply') {
+        if (kind === 'missing') { boxes.push(madeBox(entry)); continue }
+        const at = boxes.findIndex(box => sameBox(box, label!))
+        if (at < 0) return lost
+        if (kind === 'extra') boxes.splice(at, 1)
+        else boxes[at] = madeBox(entry)
+      } else if (kind === 'extra') boxes.push(label!)
+      else {
+        const at = boxes.findIndex(box => sameBox(box, madeBox(entry)))
+        if (at < 0) return lost
+        if (kind === 'missing') boxes.splice(at, 1)
+        else boxes[at] = label!
+      }
+    }
+    for (const entry of entries) entry.state = action === 'apply' ? 'applied' : action === 'keep' ? 'kept' : 'open'
+    if (JSON.stringify(boxes) !== JSON.stringify(stored.boxes)) {
+      Object.assign(stored, { boxes, version: stored.version + 1 })
+      result.version = stored.version
+      result.frame.changed = true
+    }
+    return null
   }
 
   /** 检查往前走一步：加载完模型，再一帧一帧地比；汇总按已经比到的帧算，和真后端一样记在标注的类别上。 */
@@ -141,7 +260,7 @@ export class FakeBackend {
     if (job.status === 'loading') { Object.assign(job, { status: 'running', device: 'CPU' }); return }
     if (this.checkHoldAt !== null && job.done >= this.checkHoldAt) return
     if (job.done >= job.total) { Object.assign(job, { status: 'finished', finished_at: '2026-12-02T00:10:00+00:00' }); return }
-    job.done++
+    job.done = Math.min(job.total, job.done + this.checkStride)
     const classes = new Map<number, LabelCheckClassWire>()
     const of = (class_id: number) => {
       if (!classes.has(class_id)) classes.set(class_id, { class_id, labels: 0, missing: 0, extra: 0, wrong: 0, shifted: 0 })
@@ -153,7 +272,7 @@ export class FakeBackend {
       for (const box of this.frame(key, index).boxes) { of(box.class_id).labels++; boxes++ }
     }
     const found = this.checkFound()
-    for (const { kind, label, found: box } of found.flatMap(frame => frame.differences)) {
+    for (const { kind, label, found: box } of found.flatMap(result => result.original)) {
       counts[kind]++
       if (kind === 'missing') of(box!.class_id).missing++
       else if (kind === 'extra') of(label!.class_id).extra++
@@ -324,27 +443,51 @@ export class FakeBackend {
         // 只比人标注过的帧
         this.checkFrames = body.video_keys.flatMap(key => [...this.frames.get(key)!].flatMap(([index, { status }]): [string, number][] =>
           status === 'done' ? [[key, index]] : []))
+        // 每检查一次是一份新的结果：之前处理到哪儿不算了
+        this.checkResults = this.checkFindings.map(({ video_key, index, score, differences }) => {
+          const entries = differences.map((difference, id): LabelCheckDifferenceWire => ({ ...difference, id, state: 'open' }))
+          return {
+            frame: { video_key, index, score, changed: false, gone: false, differences: entries },
+            original: entries.map(entry => ({ ...entry })),
+            version: this.frames.get(video_key)?.get(index)?.version ?? 0,
+          }
+        })
         this.checkJob = {
           status: 'loading', device: null, model_path: body.model_path, confidence: body.confidence, iou: body.iou,
-          video_keys: body.video_keys, total: this.checkFrames.length, done: 0, differing: 0, unreadable: 0, boxes: 0,
+          video_keys: body.video_keys, total: this.checkFrames.length, done: 0, differing: 0, open: 0, unreadable: 0, boxes: 0,
           skipped_class_ids: [], skipped_boxes: 0, counts: { missing: 0, extra: 0, class: 0, shifted: 0 }, classes: [],
           error: null, started_at: `2026-12-02T00:0${++this.checkCount}:00+00:00`, finished_at: null,
         }
       } else if (method === 'DELETE') Object.assign(this.checkJob!, { status: 'cancelled', finished_at: '2026-12-02T00:10:00+00:00' })
       else this.advanceCheck()
-      await ok({ choices: { model_path: this.choices.model_path, confidence: this.choices.confidence, iou: 0.5 }, job: this.checkJob })
+      await ok({ choices: { model_path: this.choices.model_path, confidence: this.choices.confidence, iou: 0.5 }, job: this.checkAnswer() })
     } else if (path === '/label-check/frames') {
       const kind = url.searchParams.get('kind')
       const classId = url.searchParams.get('class_id')
       const videoKey = url.searchParams.get('video_key')
+      const openOnly = url.searchParams.get('open_only') === 'true'
       const offset = Number(url.searchParams.get('offset') ?? 0)
       const limit = Number(url.searchParams.get('limit') ?? 50)
       // 种类和类别都给时要同一处差异都符合；类别看标注的框或模型的框
-      const picked = this.checkFound().filter(frame => (videoKey === null || frame.video_key === videoKey)
-        && frame.differences.some(difference => (kind === null || difference.kind === kind)
-          && (classId === null || [difference.label, difference.found].some(box => box?.class_id === Number(classId)))))
-        .sort((a, b) => b.score - a.score)
-      await ok({ total: picked.length, offset, frames: picked.slice(offset, offset + limit) })
+      const fits = (difference: LabelCheckDifferenceWire) => (kind === null || difference.kind === kind)
+        && (classId === null || [difference.label, difference.found].some(box => box?.class_id === Number(classId)))
+      // 种类、类别看检查时的差异：处理过的帧留在原位；只看没处理的时，要没处理的那一处符合
+      const picked = this.checkFound().filter(({ frame, original }) => (videoKey === null || frame.video_key === videoKey)
+        && (openOnly ? !frame.gone && frame.differences.some(entry => entry.state === 'open' && fits(entry)) : original.some(fits)))
+        .sort((a, b) => b.frame.score - a.frame.score)
+      // 和真后端一样：先挑，再把这一页的帧重新比（在别处改过的），最后数还有几帧没处理
+      const shown = picked.slice(offset, offset + limit)
+      for (const result of shown) this.syncCheck(result)
+      await ok({ total: picked.length, offset, open: this.checkOpen(), frames: shown.map(result => this.checkItem(result)) })
+    } else if (method === 'POST' && /^\/label-check\/frames\/[^/]+\/\d+$/.test(path)) {
+      const [key, index] = path.split('/').slice(3)
+      const body = request.postDataJSON() as ChangeLabelCheckFrameRequestWire
+      this.checkChanges.push({ key, index: Number(index), ...body })
+      const result = this.checkFound().find(({ frame }) => frame.video_key === key && frame.index === Number(index))
+      if (!result) { await fail(404, 'FRAME_NOT_FOUND', '最近一次检查的结果里没有这一帧：可能已经重新检查过，请刷新页面'); return }
+      const refused = this.changeCheck(result, body)
+      if (refused) { await fail(...refused); return }
+      await ok({ frame: this.checkItem(result), job: this.checkAnswer() })
     } else if (path === '/video-detect' && method === 'GET') {
       // Also read on every page: the detect demo with nothing uploaded and nothing running
       await ok({

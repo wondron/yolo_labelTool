@@ -1,1 +1,1 @@
-export { WorkbenchProvider, useWorkbench, type Workbench, type Connection } from './WorkbenchProvider'
+export { WorkbenchProvider, useWorkbench, type Workbench, type Connection, type LabelEdit } from './WorkbenchProvider'

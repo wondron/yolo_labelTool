@@ -40,6 +40,8 @@ export function useFrameLists(videos: readonly Video[], classes: boolean) {
   /** 每个视频在这个页面上改过几次帧：读的过程中改过的话，读到的可能还是改之前的，要再读一次。 */
   const changes = useRef(new Map<string, number>())
   const reading = useRef(new Map<string, Reading>())
+  /** reread 发出去、还没读完的。 */
+  const rereading = useRef(new Set<AbortController>())
   const latest = useRef(loaded)
   useEffect(() => { latest.current = loaded })
 
@@ -98,6 +100,8 @@ export function useFrameLists(videos: readonly Video[], classes: boolean) {
   useEffect(() => () => {
     for (const { controller } of reading.current.values()) controller.abort()
     reading.current.clear() // StrictMode 下会紧接着再挂载一次：要从头读
+    for (const controller of rereading.current) controller.abort()
+    rereading.current.clear()
   }, [])
 
   /** 本页保存了一帧：直接改这里的状态，不用整个列表重读。 */
@@ -122,6 +126,34 @@ export function useFrameLists(videos: readonly Video[], classes: boolean) {
     })
   }, [])
 
+  /**
+   * 别的页面改了这个视频里的帧（标注质检页上按模型改了标注）：帧数、待确认数都没变，上面的不会重读，这里单独读
+   * 一次。读到之前列表先照旧；读不到就留着旧的。还没读过的视频不用管：用到时读到的就是新的。
+   */
+  const reread = useCallback((changedKey: string) => {
+    const entry = latest.current.get(changedKey)
+    if (!entry) return
+    const withClasses = entry.classes
+    const controller = new AbortController()
+    rereading.current.add(controller)
+    const load = async () => {
+      let frames: Frame[]
+      let before: number | undefined
+      do {
+        before = changes.current.get(changedKey)
+        frames = await listFrames(changedKey, controller.signal, withClasses)
+      } while (before !== changes.current.get(changedKey))
+      return frames
+    }
+    load().then(frames => {
+      setLoaded(current => {
+        const now = current.get(changedKey)
+        // 这期间已经连类别一起读过了的，不能换回没有类别的
+        return now && (withClasses || !now.classes) ? new Map(current).set(changedKey, { frames, classes: withClasses }) : current
+      })
+    }, () => {}).finally(() => { rereading.current.delete(controller) })
+  }, [])
+
   const lists = useMemo(() => new Map([...loaded].map(([key, entry]) => [key, entry.frames])), [loaded])
   const missing = (video: Video) => {
     const entry = loaded.get(video.key)
@@ -137,5 +169,6 @@ export function useFrameLists(videos: readonly Video[], classes: boolean) {
     retry: useCallback(() => setAttempt(value => value + 1), []),
     update,
     remove,
+    reread,
   }
 }

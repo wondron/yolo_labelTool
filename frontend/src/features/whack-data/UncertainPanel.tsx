@@ -2,15 +2,14 @@ import { useEffect, useState } from 'react'
 import { FolderInput, Images, LoaderCircle, ScanSearch, Settings2, Tags, TriangleAlert } from 'lucide-react'
 import { isUncertainVideo, type Video } from '../../entities/video'
 import {
-  KEYFRAME_MODE_LABELS, getWhackConfig, isWhackTapping, putWhackUncertainFrames, type WhackConfig,
-  type WhackUncertainImport,
+  getWhackConfig, isWhackTapping, putWhackUncertainFrames, type WhackConfig, type WhackUncertainImport,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { formatBytes } from '../../shared/lib'
 import { EmptyState, Metric } from '../../shared/ui'
 import { count } from '../whack-stats'
 import { useWorkbench } from '../workbench'
-import { uncertainImportText } from './format'
+import { uncertainImportText, uncertainReasonsText, uncertainRuleText } from './format'
 import { PictureVideoList } from './PictureVideoList'
 
 /** 点击时这一次的画面会变多：隔这么久重新读一遍列表。 */
@@ -18,11 +17,11 @@ const LIVE_REFRESH_MS = 5000
 
 /**
  * 不确定的画面：记成不确定的动物的画面，每次点击一个视频，放在保存位置里。有的不确定是模型认错了类型、漏认了几帧
- * 造成的，这些画面标好之后拿去再训练。点击时自动放（存了关键帧的那些，原始画面）；以前的记录用按钮放（只有
- * 「确认出现时」那一张没画框）。
+ * 造成的，这些画面标好之后拿去再训练。只放设置里勾了原因的：点击时自动放（原始画面；开关和每次点击的上限在参数的
+ * 「画面」页）；以前的记录用按钮放（只有「确认出现时」那一张关键帧没画框），不看开关和上限。
  */
 export function UncertainPanel({ onSettings, onAnnotate, onReview }: {
-  /** 去「关键帧截图」那个参数。 */
+  /** 去参数的「画面」页：「不确定的画面」的开关、上限和原因在那里。 */
   onSettings: () => void
   onAnnotate: (videoKey: string, index: number | null) => void
   onReview: (videoKey: string) => void
@@ -73,13 +72,8 @@ export function UncertainPanel({ onSettings, onAnnotate, onReview }: {
     }
   }
 
-  const live = config === null
-    ? configError ?? '正在读取参数…'
-    : config.keyframes === 'none'
-      ? `现在「关键帧截图」是「${KEYFRAME_MODE_LABELS.none}」：点击时不存关键帧，也就不会放进来。`
-      : `点击时自动放：「关键帧截图」现在是「${KEYFRAME_MODE_LABELS[config.keyframes]}」，存了关键帧的不确定的动物，`
-        + '第一帧没看到它时（模型漏认或认成别的那一帧，最值得标）、确认出现时、最后看到时和特效的原始画面（不带框）'
-        + '会放进当前保存位置。'
+  // 点击时自动放是关着的、或者一种原因都没勾：还没有画面时，告诉人去哪里改
+  const liveOff = config !== null && (!config.uncertainFrames || config.uncertainReasons.length === 0)
 
   return (
     <>
@@ -96,10 +90,17 @@ export function UncertainPanel({ onSettings, onAnnotate, onReview }: {
           </button>
         </div>
         <div className="wd-lowconf-rule">
-          <p>{live}</p>
+          <p>{config ? uncertainRuleText(config) : configError ?? '正在读取参数…'}</p>
+          {config && (
+            <p>
+              {uncertainReasonsText(config.uncertainReasons)}
+              {config.uncertainReasons.length > 0 ? '点击时和下面的按钮都按它；' : ''}
+              开关、每次点击的上限和原因在「改参数」的「画面 → 不确定的画面」里改。
+            </p>
+          )}
           <p>
-            以前的记录：只有「确认出现时」那一张关键帧没画框，可以放进来；另外两张画着框和点击的位置，拿去训练会教坏模型，不放；
-            第一帧没看到它的那一张以前没存，只有之后的点击才有。
+            以前的记录用下面的按钮放：同样只放勾了原因的，不看开关和每次点击的上限。只有「确认出现时」那一张关键帧没画框，可以放进来；
+            另外两张画着框和点击的位置，拿去训练会教坏模型，不放；第一帧没看到它的那一张不存在关键帧里，只有点击时自动放的才有。
             开始点击之前的画面、已经放过的、在标注里删掉的都不会再放，可以放心重复点。
           </p>
           <p>放进来的画面没有标注：先到「自动标注」勾选这些视频让模型标一遍，再到标注工作台确认或改正。</p>
@@ -136,7 +137,9 @@ export function UncertainPanel({ onSettings, onAnnotate, onReview }: {
           <div className="loading-state" role="status"><LoaderCircle size={22} className="spin" /><h3>正在读取…</h3></div>
         ) : kept.length === 0 ? (
           <EmptyState icon={Images} title="还没有不确定的画面"
-            description="点上面的「把记录里的放进来」，或者开始点击后，记成不确定的动物的画面会自动放进当前保存位置。" />
+            description={liveOff
+              ? '点上面的「把记录里的放进来」。点击时自动放现在不会放：点「改参数」，在「画面 → 不确定的画面」里打开并勾选原因。'
+              : '点上面的「把记录里的放进来」，或者开始点击后，记成不确定、原因勾了的动物的画面会自动放进当前保存位置。'} />
         ) : (
           <>
             <div className="mg-panel-heading">

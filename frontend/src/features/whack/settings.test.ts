@@ -8,7 +8,7 @@ import {
   shownNumber, shownText, stakeProblem, totalMark, typedLife, typedNumber, typedWait, waitFieldId, withDefault,
   withKeyframes, lowconfBandProblem, withLife,
   withLowconf, withRole, withStakeAuto, withStakeBoss, withStakeDragon, withStakeLow, withStakeMethod, withText,
-  withWait,
+  withWait, pickedUncertainReasons, withUncertainFrames, withUncertainReason, withUncertainReasons,
   withoutUnreadable, type ParamField, type SettingsEdits,
 } from './settings'
 
@@ -21,6 +21,8 @@ function config(patch: Partial<WhackConfig> = {}): WhackConfig {
     lowconfMin: 0.15, lowconfMax: 0.5, stakeBankroll: 500,
     keyframes: 'all', lowconf: true, stakeAuto: false, stakeLow: 100, stakeBoss: 1000, stakeDragon: 100,
     stakeMethod: 'arrows',
+    uncertainFrames: true, uncertainMaxFrames: 100,
+    uncertainReasons: ['vanished_early', 'type_unclear', 'stood_up', 'boss_unresolved'],
     classRoles: { 狮子: 'boss', 狮子打掉: 'boss_hit', 小怪打掉: 'kill_self', 龙: 'skip' },
     classLifeMs: { 老鼠: 10600, 狮子: 51400 },
     classWaitMs: { 狮子: 1500 },
@@ -40,7 +42,10 @@ const CLASSES: readonly WhackClass[] = [
 const STATE: WhackConfigState = {
   config: config({ tapIntervalMs: 100 }),
   defaults: config(),
-  limits: { tapIntervalMs: [30, 5000], confidence: [0.01, 0.99], pressMs: [10, 500], stakeBankroll: [10, 1_000_000] },
+  limits: {
+    tapIntervalMs: [30, 5000], confidence: [0.01, 0.99], pressMs: [10, 500], stakeBankroll: [10, 1_000_000],
+    uncertainMaxFrames: [1, 5000],
+  },
   classes: CLASSES,
 }
 
@@ -283,6 +288,77 @@ describe('自动倍率', () => {
     // 龙头的倍率：和保存的一样就不发
     expect(buildPatch(edits({ stakeDragon: 1000 }), STATE)).toEqual({ stakeDragon: 1000 })
     expect(buildPatch(edits({ stakeDragon: 100 }), STATE)).toEqual({})
+  })
+})
+
+describe('不确定的画面', () => {
+  it('在「画面」页有自己的一节：开关、每次点击最多放几张、只放哪些原因的', () => {
+    const sections = PARAM_SECTIONS.picture.filter(section => section.uncertain)
+    expect(sections.map(section => [section.title, section.fields.map(field => field.key)]))
+      .toEqual([['不确定的画面', ['uncertainMaxFrames']]])
+    const others = [...PARAM_SECTIONS.tap, ...PARAM_SECTIONS.stake, ...PARAM_SECTIONS.judge]
+    expect(others.some(section => section.uncertain)).toBe(false)
+  })
+
+  it('开关和保存的一样就不算改动', () => {
+    expect(withUncertainFrames(NO_EDITS, false, STATE).uncertainFrames).toBe(false)
+    expect(withUncertainFrames(edits({ uncertainFrames: false }), true, STATE)).toEqual(NO_EDITS)
+    expect(markTabs(edits({ uncertainFrames: false }), STATE).picture).toEqual({ changed: 1, invalid: 0 })
+    expect(buildPatch(edits({ uncertainFrames: false }), STATE)).toEqual({ uncertainFrames: false })
+    expect(buildPatch(edits({ uncertainFrames: true }), STATE)).toEqual({})
+  })
+
+  it('勾上、去掉一种原因：整张列表按固定的顺序，勾回保存的那几种就不算改动', () => {
+    expect(pickedUncertainReasons(NO_EDITS, STATE)).toEqual(['vanished_early', 'type_unclear', 'stood_up', 'boss_unresolved'])
+    const more = withUncertainReason(NO_EDITS, 'hidden', true, STATE)
+    expect(more.uncertainReasons).toEqual(['vanished_early', 'type_unclear', 'stood_up', 'boss_unresolved', 'hidden'])
+    const fewer = withUncertainReason(more, 'type_unclear', false, STATE)
+    expect(fewer.uncertainReasons).toEqual(['vanished_early', 'stood_up', 'boss_unresolved', 'hidden'])
+    expect(pickedUncertainReasons(fewer, STATE)).toBe(fewer.uncertainReasons)
+    // 勾了已经勾着的、去掉没勾的：什么都不变
+    expect(withUncertainReason(NO_EDITS, 'stood_up', true, STATE)).toEqual(NO_EDITS)
+    expect(withUncertainReason(NO_EDITS, 'left', false, STATE)).toEqual(NO_EDITS)
+    // 一步步勾回保存的那几种
+    expect(withUncertainReason(withUncertainReason(fewer, 'hidden', false, STATE), 'type_unclear', true, STATE)).toEqual(NO_EDITS)
+  })
+
+  it('一种都不勾也能保存；整组换成默认的那几种', () => {
+    let none = NO_EDITS
+    for (const reason of STATE.config.uncertainReasons) none = withUncertainReason(none, reason, false, STATE)
+    expect(none.uncertainReasons).toEqual([])
+    expect(markTabs(none, STATE).picture).toEqual({ changed: 1, invalid: 0 })
+    expect(firstInvalid(none, STATE)).toBeNull()
+    expect(buildPatch(none, STATE)).toEqual({ uncertainReasons: [] })
+    // 保存的不是默认的那几种时，改回默认算一项改动；本来就是默认的不算
+    const saved: typeof STATE = { ...STATE, config: { ...STATE.config, uncertainReasons: ['left'] } }
+    const back = withUncertainReasons(NO_EDITS, saved.defaults.uncertainReasons, saved)
+    expect(back.uncertainReasons).toEqual(['vanished_early', 'type_unclear', 'stood_up', 'boss_unresolved'])
+    expect(withUncertainReasons(NO_EDITS, STATE.defaults.uncertainReasons, STATE)).toEqual(NO_EDITS)
+    // 顺序不一样、有重复的：按固定的顺序、不重复
+    expect(withUncertainReasons(NO_EDITS, ['left', 'vanished_early', 'left'], STATE).uncertainReasons)
+      .toEqual(['vanished_early', 'left'])
+  })
+
+  it('改了几种原因都只算一项，和开关、上限一起发', () => {
+    const picked = edits({
+      uncertainFrames: false, uncertainReasons: ['vanished_early', 'hidden', 'left'], texts: { uncertainMaxFrames: '30' },
+    })
+    expect(markTabs(picked, STATE).picture).toEqual({ changed: 3, invalid: 0 })
+    expect(buildPatch(picked, STATE)).toEqual({
+      uncertainFrames: false, uncertainReasons: ['vanished_early', 'hidden', 'left'], uncertainMaxFrames: 30,
+    })
+    // 和保存的一样的那一张列表不发
+    expect(buildPatch(edits({ uncertainReasons: [...STATE.config.uncertainReasons] }), STATE)).toEqual({})
+    expect(markTabs(edits({ uncertainReasons: [...STATE.config.uncertainReasons] }), STATE).picture)
+      .toEqual({ changed: 0, invalid: 0 })
+  })
+
+  it('每次点击最多放几张：填得不对时在「画面」页找到它，超出范围的按范围存', () => {
+    expect(firstInvalid(edits({ texts: { uncertainMaxFrames: 'x' } }), STATE))
+      .toEqual({ tab: 'picture', fieldId: paramFieldId('uncertainMaxFrames') })
+    expect(markTabs(edits({ texts: { uncertainMaxFrames: '' } }), STATE).picture).toEqual({ changed: 0, invalid: 1 })
+    expect(buildPatch(edits({ texts: { uncertainMaxFrames: '99999' } }), STATE)).toEqual({ uncertainMaxFrames: 5000 })
+    expect(buildPatch(edits({ texts: { uncertainMaxFrames: '0' } }), STATE)).toEqual({ uncertainMaxFrames: 1 })
   })
 })
 

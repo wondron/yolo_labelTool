@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shutil
 import unicodedata
@@ -37,7 +38,7 @@ class VideoRecord:
     key: str
     name: str  # 上传文件的名字，用于显示
     sha256: str
-    size_bytes: int
+    size_bytes: int  # 上传的视频文件的大小；没有视频文件的（source 不为 None），它的帧图像一共多大
     width: int
     height: int
     fps: float  # 文件未声明时为 0
@@ -48,10 +49,11 @@ class VideoRecord:
     warning: str | None = None  # 虽然已完成，但用户应该知道的一些情况
     # 在页面上删除的帧，升序：再次导入同一个视频不会把它们带回来
     deleted_frames: tuple[int, ...] = ()
-    # 帧不是来自视频文件时的来源：SOURCE_LOWCONF、SOURCE_UNCERTAIN；其他情况为 None
+    # 帧不是来自视频文件时的来源：SOURCE_CLIP、SOURCE_LOWCONF、SOURCE_UNCERTAIN；上传的视频为 None
     source: str | None = None
 
 
+SOURCE_CLIP = "whack_clip"  # 打地鼠「保留数据」存下的片段（2026-12-13 之前存的没写这一项，那天补上了）
 SOURCE_LOWCONF = "whack_lowconf"  # 打地鼠的低置信度截图
 SOURCE_UNCERTAIN = "whack_uncertain"  # 打地鼠记成不确定的动物的画面
 
@@ -131,6 +133,19 @@ class VideosRepository:
         except FileNotFoundError:
             return []
         return sorted(int(match.group(1)) for match in map(pattern.fullmatch, names) if match)
+
+    def frames_bytes(self, workspace: Workspace, key: str) -> int:
+        """这个视频的帧图像现在一共多少字节。"""
+        pattern = re.compile(re.escape(key) + r"_(\d{6,})\.jpg")
+        total = 0
+        try:
+            with os.scandir(workspace.images_dir / key) as entries:
+                for entry in entries:
+                    if pattern.fullmatch(entry.name):
+                        total += entry.stat().st_size
+        except FileNotFoundError:
+            return 0
+        return total
 
     def add_frame(self, workspace: Workspace, key: str, index: int, jpeg: bytes) -> None:
         directory = workspace.images_dir / key

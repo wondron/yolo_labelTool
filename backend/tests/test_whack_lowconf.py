@@ -248,6 +248,25 @@ class KeepCase(AppCase):
         self.assertEqual(self.client.post(f"/api/videos/{first.video_key}/suggestions/confirm").status_code, 200)
         self.assertEqual(self.video(first.video_key)["done_count"], 2)
 
+    def test_deleting_pictures_makes_the_video_smaller(self) -> None:
+        first = self.keep(hard(session_id=7, t=105.0))
+        self.keep(hard(session_id=7, t=107.0))
+        key = first.video_key
+        sizes = {index: len(self.client.get(f"/api/videos/{key}/frames/{index}/image").content) for index in (50, 70)}
+        self.assertEqual(self.video(key)["size_bytes"], sum(sizes.values()))
+        response = self.client.post(f"/api/videos/{key}/frames/delete", json={"indexes": [50]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["video"]["size_bytes"], sizes[70])
+        self.assertEqual(self.video(key)["size_bytes"], sizes[70])
+        # 之后存进来的加在剩下的上面
+        self.assertEqual(self.keep(hard(session_id=7, t=109.0)).video_key, key)
+        added = len(self.client.get(f"/api/videos/{key}/frames/90/image").content)
+        self.assertEqual(self.video(key)["size_bytes"], sizes[70] + added)
+        # 全删掉：0
+        response = self.client.post(f"/api/videos/{key}/frames/delete", json={"indexes": [70, 90]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual((response.json()["video"]["frame_count"], response.json()["video"]["size_bytes"]), (0, 0))
+
     def test_classes_the_save_directory_does_not_have_are_left_out(self) -> None:
         kept = self.keep(hard(found=(detection(KEY, KEY_BOX, 0.3),)))
         video = self.video(kept.video_key)

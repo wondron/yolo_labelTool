@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.videos import VideoItem
-from app.services.whack.config import LIMITS, MAX_BOSS_WAIT_MS, MAX_LIFETIME_MS
+from app.services.whack.config import LIMITS, MAX_BOSS_WAIT_MS, MAX_LIFETIME_MS, UNCERTAIN_REASONS
 from app.services.whack.flows import (
     FLOW_LIMITS,
     ID_PATTERN,
@@ -31,6 +31,11 @@ HoleStateWire = Literal["empty", "confirmed", "hitting", "beaten", "ended", "coo
 KeyframeModeWire = Literal["all", "uncertain", "none"]
 StakeWire = Literal[100, 1000, 10000, 50000, 100000, 200000]  # 游戏拥有的倍率档位
 StakeMethodWire = Literal["arrows", "panel"]
+# 「不确定的画面」可以选的原因：config.UNCERTAIN_REASONS（tests.test_whack_uncertain_frames 核对两边一样）
+UncertainReasonWire = Literal[
+    "vanished_early", "type_unclear", "stood_up", "boss_unresolved", "contested_effect", "no_clicks", "hidden",
+    "scene_change", "frame_gap", "max_clicks", "tap_failed", "tap_blocked", "started_midway", "stopped", "left",
+]
 StakeWhyWire = Literal["off", "misfit", "idle", "others", "unsure", "quiet", "boss", "poor", "dragon", "back"]
 EffectFilter = Literal["all", "kill_self", "kill_other"]
 KindWire = Literal["small", "boss"]
@@ -92,6 +97,13 @@ class WhackConfigItem(BaseModel):
     lowconf_max: float = Field(description="低置信度截图：并且低于这个；要大于 lowconf_min")
     lowconf_gap_s: int = Field(description="低置信度截图：两张之间至少隔几秒")
     lowconf_max_frames: int = Field(description="低置信度截图：每次点击最多存几张")
+    uncertain_frames: bool = Field(description="不确定的画面：点击时，记成不确定、原因在 uncertain_reasons 里的动物，它的原始画面"
+                                               "（不带框：第一帧没看到它的那一张、确认出现时的那一张，带特效的再加特效那一张）"
+                                               "自动放进保存位置，每次点击一个视频，不带标注；和 keyframes 各管各的")
+    uncertain_max_frames: int = Field(description="不确定的画面：每次点击最多放几张（点击时放的；「把记录里的放进来」不算在内）")
+    uncertain_reasons: list[UncertainReasonWire] = Field(
+        description="不确定的画面：只放这些原因的（mole_events.reason）；点击时和「把记录里的放进来」都按它。"
+                    f"可以选的：{'、'.join(UNCERTAIN_REASONS)}")
     stake_auto: bool = Field(description="自动倍率：点击时自己调游戏里的倍率。桌上只有自己、又有大怪可打时用 stake_boss"
                                          "（只点大怪），其余时候用 stake_low；读不出倍率时不点；停止点击后调回 stake_low。"
                                          "关着时只管龙头：龙头在场时调到 stake_dragon，走了调回它出来之前游戏里的倍率")
@@ -156,6 +168,9 @@ class WhackConfigPatch(BaseModel):
     lowconf_max: _limited("lowconf_max", float) = None
     lowconf_gap_s: _limited("lowconf_gap_s", int) = None
     lowconf_max_frames: _limited("lowconf_max_frames", int) = None
+    uncertain_frames: bool | None = None
+    uncertain_max_frames: _limited("uncertain_max_frames", int) = None
+    uncertain_reasons: list[UncertainReasonWire] | None = None
     stake_auto: bool | None = None
     stake_low: StakeWire | None = None
     stake_boss: StakeWire | None = None
@@ -1005,3 +1020,4 @@ class WhackUncertainFramesResponse(BaseModel):
     before_start: int = Field(description="开始点击之前的画面：没有帧号，不放")
     missing: int = Field(description="关键帧文件不在了或读不出来")
     other_size: int = Field(description="画面尺寸和那次点击的视频不一样：不放")
+    other_reason: int = Field(description="记成不确定的原因不在设置的 uncertain_reasons 里：不放")

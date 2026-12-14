@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  ChartColumn, CircleHelp, Clapperboard, Database, Film, FolderCog, FolderOpen, Hammer, Menu, PackageCheck, PanelLeftClose, PanelLeftOpen, RefreshCw, ScanSearch, SquareDashedMousePointer, Tags, UploadCloud,
+  ArrowLeft, ChartColumn, CircleHelp, Clapperboard, Database, Film, FolderCog, FolderOpen, Hammer, Menu, PackageCheck, PanelLeftClose, PanelLeftOpen, RefreshCw, ScanSearch, SquareDashedMousePointer, Tags, UploadCloud,
   WandSparkles, Workflow,
 } from 'lucide-react'
 import { Dialog } from './components/Dialog'
@@ -15,7 +15,7 @@ import { AutoLabelPanel } from './features/auto-label'
 import { BackgroundJobs } from './features/background-jobs'
 import { ClassConfigPanel } from './features/class-config'
 import { DatasetPanel } from './features/dataset-build'
-import { LabelCheckPanel } from './features/label-check'
+import { LabelCheckPanel, NO_CHECK_PLACE, type LabelCheckPlace } from './features/label-check'
 import { VideoDetectPanel } from './features/video-detect'
 import { SaveLocationDialog } from './features/save-location'
 import { VideoImportPanel, useUploadQueue } from './features/video-import'
@@ -89,6 +89,8 @@ export default function App() {
   // A piece of time picked on the statistics, on its way to the records page to be taken out
   const [dataRequest, setDataRequest] = useState<WhackDataRequest | null>(null)
   const takeDataRequest = useCallback(() => setDataRequest(null), [])
+  // 标注质检页上看到哪儿了：那一页换走时不留着，回来时凭它回到原来的筛选、那一页和去改的那一帧
+  const [checkPlace, setCheckPlace] = useState<LabelCheckPlace>(NO_CHECK_PLACE)
   const queue = useUploadQueue(() => void refreshVideos())
 
   // A reload comes back to the same page and frame
@@ -175,6 +177,9 @@ export default function App() {
           <div className="topbar-title"><h1>{page.name}</h1><span>YOLO26 视频标注 / {page.description}</span></div>
         </div>
         <div className="topbar-actions">
+          {/* 从标注质检过来改一帧：改完一点就回去，还在原来那一帧 */}
+          {view === 'annotate' && checkPlace.focus && usable && <button type="button" className="mg-btn mg-small mg-secondary"
+            title="回到标注质检的列表，还在刚才那一帧" onClick={() => navigate('check')}><ArrowLeft size={14} />回到标注质检</button>}
           {connection === 'online' && <BackgroundJobs page={view === 'dataset' || view === 'auto' || view === 'check' || view === 'detect' || view === 'whack' ? view : 'other'}
             onDataset={() => navigate('dataset')} onAutoLabel={() => navigate('auto')} onCheck={() => navigate('check')} onDetect={() => navigate('detect')}
             onWhack={() => navigate('whack')} onReview={review} />}
@@ -198,8 +203,8 @@ export default function App() {
           onReview={review} onImport={() => navigate('import')} onTrain={() => navigate('dataset')} />}
         {usable && view === 'dataset' && <DatasetPanel key={workspace.path} onAnnotate={() => annotate()} onAutoLabel={() => navigate('auto')}
           onUseModel={autoLabelWith} />}
-        {usable && view === 'check' && <LabelCheckPanel key={workspace.path} onAnnotate={annotateFrame} onTrain={() => navigate('dataset')}
-          onLabel={() => annotate()} />}
+        {usable && view === 'check' && <LabelCheckPanel key={workspace.path} place={checkPlace} onPlace={setCheckPlace}
+          onAnnotate={annotateFrame} onTrain={() => navigate('dataset')} onLabel={() => annotate()} />}
         {connection === 'online' && view === 'detect' && <VideoDetectPanel />}
         {connection === 'online' && view === 'whack' && <WhackPanel onStats={() => navigate('whack-stats')}
           onBalance={() => { showStatsTab('balance'); navigate('whack-stats') }} onAnnotate={annotate}
@@ -214,7 +219,13 @@ export default function App() {
     </div>
 
     {locationOpen && workspace && <SaveLocationDialog workspace={workspace} onClose={() => setLocationOpen(false)}
-      onChosen={next => { adoptWorkspace(next); setPlace({ videoKey: null, index: null }); setFilter(NO_FILTER); setAutoModelPath(null) }} />}
+      onChosen={next => {
+        adoptWorkspace(next)
+        setPlace({ videoKey: null, index: null })
+        setFilter(NO_FILTER)
+        setAutoModelPath(null)
+        setCheckPlace(NO_CHECK_PLACE)
+      }} />}
     {helpOpen && <Dialog title="标注快捷键" onClose={() => setHelpOpen(false)}>
       <div className="dialog-content"><dl className="shortcuts">{SHORTCUTS.map(({ keys, action }) => <div key={action} style={{ display: 'contents' }}>
         <dt>{keys.map(key => key === '…' ? key : <kbd key={key}>{key}</kbd>)}</dt><dd>{action}</dd>

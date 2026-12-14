@@ -102,6 +102,8 @@ class ImportClipCase(unittest.TestCase):
         self.assertEqual((record.width, record.height, record.fps, record.interval_seconds), (8, 6, 10.0, 0.1))
         self.assertAlmostEqual(record.duration_seconds, 0.3)
         self.assertTrue(record.complete)
+        self.assertEqual((record.source, record.size_bytes), ("whack_clip", sum(len(frame.jpeg) for frame in frames)))
+        self.assertEqual(self.videos.frames_bytes(self.workspace, record.key), record.size_bytes)
         self.assertEqual(self.videos.frame_indexes(self.workspace, record.key), [0, 1, 2])
         image = self.workspace.images_dir / record.key / f"{record.key}_000002.jpg"
         self.assertEqual(image.read_bytes(), frames[2].jpeg)  # 按保留时的样子，没有重新编码

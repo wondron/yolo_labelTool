@@ -12,6 +12,12 @@ import { ApiError, errorMessage, isAbort } from '../../shared/api'
 
 export type Connection = 'checking' | 'online' | 'offline'
 
+/** 标注工作台之外的页面改了一帧的标注文件。每改一次是一个新的对象：同一帧连着改两次也看得出来。 */
+export interface LabelEdit {
+  videoKey: string
+  index: number
+}
+
 /** What every page works with: the save directory and what is in it. */
 export interface Workbench {
   connection: Connection
@@ -48,6 +54,16 @@ export interface Workbench {
   refreshLabelCheck: () => Promise<void>
   /** 开始、停止检查或页面自己读到的内容。 */
   setLabelCheck: (labelCheck: LabelCheck) => void
+  /** 最近一次在标注工作台之外改的标注（标注质检页上按模型改的）；标注工作台开着这一帧的话要重读。 */
+  labelEdit: LabelEdit | null
+  noteLabelEdit: (videoKey: string, index: number) => void
+  /**
+   * 等标注工作台把手上的改动存完（它换到后台以后还会接着存，改完到存下去隔零点几秒）。别的页面要按现在的标注文件
+   * 算东西时先等它；没有要存的马上就好，存不上也算等完。
+   */
+  flushLabels: () => Promise<void>
+  /** 标注工作台登记它的「存完」；不在了登记 null。 */
+  setLabelFlusher: (flush: (() => Promise<unknown>) | null) => void
   refreshTrainExport: () => Promise<void>
   setTrainExport: (trainExport: TrainExportState | null | ((current: TrainExportState | null) => TrainExportState | null)) => void
   refreshVideoDetect: () => Promise<void>
@@ -84,6 +100,15 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const [classes, setClasses] = useState<readonly LabelClass[]>([])
   const [autoLabel, setAutoLabel] = useState<AutoLabel | null>(null)
   const [labelCheck, setLabelCheck] = useState<LabelCheck | null>(null)
+  const [labelEdit, setLabelEdit] = useState<LabelEdit | null>(null)
+  const noteLabelEdit = useCallback((videoKey: string, index: number) => setLabelEdit({ videoKey, index }), [])
+  const labelFlusher = useRef<(() => Promise<unknown>) | null>(null)
+  const setLabelFlusher = useCallback((flush: (() => Promise<unknown>) | null) => { labelFlusher.current = flush }, [])
+  const flushLabels = useCallback(async () => {
+    try {
+      await labelFlusher.current?.()
+    } catch { /* 存不上的原因标注工作台自己会说 */ }
+  }, [])
   const [trainExport, setTrainExport] = useState<TrainExportState | null>(null)
   const trainExportRef = useRef<TrainExportState | null>(null)
   useEffect(() => { trainExportRef.current = trainExport }, [trainExport])
@@ -262,6 +287,7 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
     setClasses([])
     setAutoLabel(null)
     setLabelCheck(null)
+    setLabelEdit(null)
     setTrainExport(null)
     setLoaded(false)
     setProblem(null)
@@ -271,7 +297,8 @@ export function WorkbenchProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Workbench>(() => ({
     connection, workspace, videos, classes, autoLabel, labelCheck, trainExport, videoDetect, whack, loaded, problem,
     reconnect, refreshVideos, setVideo, countFrame, refreshAutoLabel, refreshTrainExport, setClasses, setAutoLabel, setTrainExport,
-    refreshLabelCheck, setLabelCheck, refreshVideoDetect, setVideoDetect, refreshWhack, setWhack, adoptWorkspace,
-  }), [connection, workspace, videos, classes, autoLabel, labelCheck, trainExport, videoDetect, whack, loaded, problem, reconnect, refreshVideos, setVideo, countFrame, refreshAutoLabel, refreshLabelCheck, refreshTrainExport, refreshVideoDetect, refreshWhack, adoptWorkspace])
+    refreshLabelCheck, setLabelCheck, labelEdit, noteLabelEdit, flushLabels, setLabelFlusher, refreshVideoDetect, setVideoDetect,
+    refreshWhack, setWhack, adoptWorkspace,
+  }), [connection, workspace, videos, classes, autoLabel, labelCheck, labelEdit, trainExport, videoDetect, whack, loaded, problem, reconnect, refreshVideos, setVideo, countFrame, refreshAutoLabel, refreshLabelCheck, noteLabelEdit, flushLabels, setLabelFlusher, refreshTrainExport, refreshVideoDetect, refreshWhack, adoptWorkspace])
   return <WorkbenchContext value={value}>{children}</WorkbenchContext>
 }

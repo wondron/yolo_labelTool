@@ -82,6 +82,13 @@ class FrameDeleteTest(AppCase):
         body = self.delete(10).json()  # 再次发送，例如在响应丢失之后
         self.assertEqual((body["deleted"], body["video"]["frame_count"]), (0, 4))
 
+    def test_an_uploaded_video_keeps_the_size_of_its_file(self) -> None:
+        # 上传的视频记的是视频文件有多大：删掉几帧不改它（没有视频文件的那几种才按剩下的帧重新算）
+        body = self.delete(10, 20).json()
+        self.assertEqual((body["video"]["frame_count"], body["video"]["size_bytes"]), (3, len(self.data)))
+        record = json.loads((self.workspace.videos_dir / f"{self.key}.json").read_text("utf-8"))
+        self.assertEqual((record["source"], record["size_bytes"]), (None, len(self.data)))
+
     def test_refused_requests(self) -> None:
         self.assertFails(self.delete(), 422, "VALIDATION_ERROR")
         self.assertFails(self.delete(-1), 422, "VALIDATION_ERROR")

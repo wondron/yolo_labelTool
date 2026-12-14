@@ -39,6 +39,7 @@ export interface Video {
 }
 
 export type VideoSource = 'whack_lowconf' | 'whack_uncertain'
+// 后端还有 whack_clip（打地鼠「保留数据」存下的片段）：这里不列，读成 null，页面上片段照旧和导入的视频一样显示
 const SOURCES: readonly VideoSource[] = ['whack_lowconf', 'whack_uncertain']
 
 const STATUSES: readonly VideoStatus[] = ['queued', 'extracting', 'ready', 'failed', 'interrupted']

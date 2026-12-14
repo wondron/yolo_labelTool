@@ -3,7 +3,8 @@ import { className, type LabelClass } from '../../entities/label-class'
 import type { LabelCheckClass, LabelCheckJob, LabelDifference, LabelDifferenceKind } from '../../entities/label-check'
 
 /**
- * 标注质检页上的写法：一处差异怎么说、一次检查怎么概括、各种差异在图上用什么颜色。都是纯函数。
+ * 标注质检页上的写法：一处差异怎么说、处理它的按钮上写什么、一次检查怎么概括、各种差异在图上用什么颜色。都是
+ * 纯函数。
  */
 
 /**
@@ -50,6 +51,42 @@ export function differenceText(difference: LabelDifference, classes: readonly La
   if (kind === 'extra') return `标注了${name(label)}，模型没找到`
   if (kind === 'class') return `标注是${name(label)}，模型说是${name(found)}${found ? sure(found) : ''}`
   return `${name(label)}的框没对齐${iou === null ? '' : `：重叠只有 ${ratio(iou)}`}`
+}
+
+function named(box: Box | null, classes: readonly LabelClass[]): string {
+  return box ? `「${className(classes, box.classId)}」` : ''
+}
+
+/** 「按模型改」这一处的按钮上写什么：漏标的加上，多标的删掉，类别不同的改成模型说的，没对齐的用模型的框。 */
+export function applyText({ kind, found }: LabelDifference, classes: readonly LabelClass[]): string {
+  if (kind === 'missing') return '加上'
+  if (kind === 'extra') return '删掉'
+  if (kind === 'class') return `改成${named(found, classes)}`
+  return '用模型的框'
+}
+
+/** 鼠标停在「按模型改」的按钮上时说清楚会把标注改成什么。 */
+export function applyNote({ kind, label, found }: LabelDifference, classes: readonly LabelClass[]): string {
+  if (kind === 'missing') return `把模型找到的${named(found, classes)}的框加进这一帧的标注`
+  if (kind === 'extra') return `把标注里这个${named(label, classes)}的框删掉`
+  if (kind === 'class') return `把这个框的类别从${named(label, classes)}改成${named(found, classes)}，位置不动`
+  return `把标注的这个${named(label, classes)}的框换成模型的框，类别不动`
+}
+
+/** 处理过的一处后面写什么：按模型改了的写改成了什么，标明不改的写「没改」。 */
+export function handledText({ kind, state, found }: LabelDifference, classes: readonly LabelClass[]): string {
+  if (state === 'kept') return '没改'
+  if (kind === 'missing') return '已加上'
+  if (kind === 'extra') return '已删掉'
+  if (kind === 'class') return `已改成${named(found, classes)}`
+  return '已换成模型的框'
+}
+
+/** 列表上方的一句：对不上的帧里还有多少没处理；一帧对不上的都没有时为空串。 */
+export function openText({ differing, open }: Pick<LabelCheckJob, 'differing' | 'open'>): string {
+  if (differing === 0) return ''
+  if (open === 0) return `${differing} 帧都处理过了`
+  return open >= differing ? `${differing} 帧都还没处理` : `还有 ${open} 帧没处理（共 ${differing} 帧）`
 }
 
 /** 「12.5%」「<0.1%」「0%」：part 占 whole 的多少；whole 是 0 时为「—」。 */

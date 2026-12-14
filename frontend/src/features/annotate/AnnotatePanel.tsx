@@ -12,7 +12,7 @@ import { deleteFrames, isExtracting } from '../../entities/video'
 import { errorMessage } from '../../shared/api'
 import { fileName, formatDuration } from '../../shared/lib'
 import { EmptyState } from '../../shared/ui'
-import { useWorkbench } from '../workbench'
+import { useWorkbench, type LabelEdit } from '../workbench'
 import { BoxCanvas, type BoxCanvasHandle } from './BoxCanvas'
 import { ClassPicker } from './ClassPicker'
 import { DELETE_BUSY, FrameList } from './FrameList'
@@ -63,7 +63,9 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
   onFilter: (filter: FrameFilter) => void
   onImport: () => void
 }) {
-  const { videos, classes, autoLabel, loaded, countFrame, setClasses, setVideo, refreshVideos } = useWorkbench()
+  const {
+    videos, classes, autoLabel, loaded, labelEdit, countFrame, setClasses, setVideo, refreshVideos, setLabelFlusher,
+  } = useWorkbench()
   const usable = useMemo(() => videos.filter(video => video.frameCount > 0), [videos])
   const video = usable.find(entry => entry.key === place.videoKey) ?? usable[0] ?? null
   const key = video?.key ?? null
@@ -73,7 +75,7 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
   /** 列表里的视频：范围里的，加上正在看的那个。 */
   const ranged = useMemo(() => videosInRange(usable, shownFilter.range, key), [usable, shownFilter.range, key])
   const {
-    lists, waiting, error: framesError, retry: retryFrames, update: updateFrame, remove: removeFrames,
+    lists, waiting, error: framesError, retry: retryFrames, update: updateFrame, remove: removeFrames, reread: rereadFrames,
   } = useFrameLists(ranged, query.classIds !== null)
   const frames = key === null ? null : lists.get(key) ?? null
   const busyKeys = useMemo(() => new Set(usable.filter(isExtracting).map(entry => entry.key)), [usable])
@@ -148,6 +150,32 @@ export function AnnotatePanel({ visible, place, filter, modelPath, onPlace, onFi
     }
   })
   useEffect(() => showListed.current(), [listedStatus])
+
+  // 别的页面要按现在的标注文件算东西时（标注质检回到列表），先等这里手上的改动存完
+  useEffect(() => {
+    setLabelFlusher(flush)
+    return () => setLabelFlusher(null)
+  }, [flush, setLabelFlusher])
+
+  // 别的页面改了一帧的标注文件（标注质检页上按模型改的）：列表里它有没有框、有哪些类别要重读。这里开着的正是这
+  // 一帧的话，手里的标注和它的版本都旧了，再改会存不上：等手上的存完就重读。开着的不是它就不用管，打开时读到的
+  // 就是新的
+  const staleEdit = useRef<LabelEdit | null>(null)
+  useEffect(() => {
+    if (!labelEdit) return
+    staleEdit.current = labelEdit
+    rereadFrames(labelEdit.videoKey)
+  }, [labelEdit, rereadFrames])
+  const saving = saveState.kind === 'unsaved' || saveState.kind === 'saving'
+  useEffect(() => {
+    const edit = staleEdit.current
+    if (!edit) return
+    if (edit.videoKey !== key || edit.index !== index) staleEdit.current = null
+    else if (!saving) {
+      staleEdit.current = null
+      reload()
+    }
+  }, [labelEdit, key, index, saving, reload])
 
   // -- moving between frames ------------------------------------------------------------------
 

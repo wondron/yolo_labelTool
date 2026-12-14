@@ -3,7 +3,8 @@ import type { WhackDataPart, WhackDataPreview, WhackDataSession, WhackTrashEntry
 import {
   afterStartText, busyText, countedSeconds, entrySessions, entrySizeText, entryTitle, lowconfRuleText, momentText,
   outcomesOfSession, partText, picturesText, previewText, rangeProblem, recordsPhrase, recordsText, sessionText,
-  sessionsText, shotOf, spanText, toInputEnd, toInputValue, toInstant, uncertainImportText, windowRange,
+  sessionsText, shotOf, spanText, toInputEnd, toInputValue, toInstant, uncertainImportText, uncertainReasonsText,
+  uncertainRuleText, windowRange,
 } from './format'
 
 // Moments without a zone are local time, like the page shows them: the tests read the same anywhere
@@ -190,7 +191,7 @@ describe('低置信度截图', () => {
 })
 
 describe('不确定的画面', () => {
-  const none = { videos: 0, added: 0, existing: 0, beforeStart: 0, missing: 0, otherSize: 0 }
+  const none = { videos: 0, added: 0, existing: 0, beforeStart: 0, missing: 0, otherSize: 0, otherReason: 0 }
 
   it('says what went in and why the rest did not', () => {
     expect(uncertainImportText({ ...none, videos: 25, added: 1519, existing: 407, beforeStart: 86 }))
@@ -199,5 +200,27 @@ describe('不确定的画面', () => {
     expect(uncertainImportText({ ...none, existing: 3, missing: 1, otherSize: 2 }))
       .toBe('没有新的可放；同一帧已经有了的 3 张、关键帧文件不在了的 1 张、画面尺寸不一样的 2 张没放。')
     expect(uncertainImportText(none)).toBe('没有新的可放。')
+    // 原因没勾的排在最前面：通常是最多的一种
+    expect(uncertainImportText({ ...none, videos: 3, added: 40, otherReason: 1283, existing: 5 }))
+      .toBe('放进了 40 张（3 次点击）；原因没勾的 1,283 张、同一帧已经有了的 5 张没放。')
+    expect(uncertainImportText({ ...none, otherReason: 9 })).toBe('没有新的可放；原因没勾的 9 张没放。')
+  })
+
+  it('says what goes in while tapping', () => {
+    const rule = {
+      uncertainFrames: true, uncertainMaxFrames: 1500, uncertainReasons: ['vanished_early', 'type_unclear'] as const,
+    }
+    expect(uncertainRuleText(rule)).toContain('点击时自动放：记成不确定、原因勾了的动物')
+    expect(uncertainRuleText(rule)).toContain('每次点击最多 1,500 张。')
+    expect(uncertainRuleText({ ...rule, uncertainFrames: false })).toBe('现在是关闭的：点击时不放。')
+    expect(uncertainRuleText({ ...rule, uncertainReasons: [] })).toBe('点击时自动放开着，但一种原因都没勾，所以不会放。')
+    // 开关关着时不管勾了几种
+    expect(uncertainRuleText({ ...rule, uncertainFrames: false, uncertainReasons: [] })).toBe('现在是关闭的：点击时不放。')
+  })
+
+  it('lists the reasons chosen in words', () => {
+    expect(uncertainReasonsText(['vanished_early', 'type_unclear']))
+      .toBe('只放勾了的 2 种原因：没到出场时长就不见了，也没看到击杀特效；类型投票不明确。')
+    expect(uncertainReasonsText([])).toBe('一种原因都没勾：「把记录里的放进来」也放不进来。')
   })
 })

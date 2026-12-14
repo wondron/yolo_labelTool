@@ -9,12 +9,14 @@
 里被确认），只放一张；已经有的、在页面上删掉的那一张都不再放，所以从记录里放可以重复做。开始点击之前的画面
 没有帧号，不放（这样的都是开始时已经在场的）。
 
-两条路进来：
-    - 点击时（keep）：记录写入时保留了关键帧、记成不确定的动物，它的原始画面（不带框）：确认出现时、第一帧没
-      看到它时（模型漏认或认成别的那一帧，最值得标；跟踪器有这一帧时才有）、最后看到时、特效各一张。由 whack.db
-      的写入线程交来（WhackStore.uncertain_sink）。第一帧没看到它的那一帧不存在关键帧里，只从这里放进来。
+只放原因选了的（设置里的 uncertain_reasons，默认是可能和模型漏认、认错有关的那几种）。两条路进来：
+    - 点击时（keep）：设置里开着（uncertain_frames）时，这样一只动物的原始画面（不带框）：第一帧没看到它时
+      （模型漏认或认成别的那一帧，最值得标；跟踪器有这一帧时才有）、确认出现时各一张，带特效的再加特效那一张。
+      由 whack.db 的写入线程交来（WhackStore.uncertain_sink），放不放由引擎按设置定。一个场次最多放
+      uncertain_max_frames 张：在这个进程里数，页面上删掉的不退回名额，从记录里放的不算在内。第一帧没看到它
+      的那一帧不存在关键帧里，只从这里放进来。
     - 从记录里（import_records）：已经在 whack.db 里、记成不确定的动物，它「确认出现时」的关键帧。另外两张
-      关键帧上画着框和点击的位置，拿去训练会让模型学到这些线，不放。
+      关键帧上画着框和点击的位置，拿去训练会让模型学到这些线，不放。不看开关和上限。
 
 放进来的帧不带标注（未标注）：可以用自动标注让模型先标一遍，再确认或改正。
 """
@@ -26,7 +28,7 @@ import io
 import logging
 import shutil
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 
@@ -43,6 +45,7 @@ from app.services.whack.store import SessionClock, UncertainKeyframe, UncertainS
 logger = logging.getLogger("import")
 
 _FREE_SPACE_MARGIN = 64 * 2**20
+_COUNTED_SESSIONS = 8  # 点击时放了几张，记最近这么多个场次的（上一场迟到的结果还会交来）
 
 
 @dataclass(slots=True)
@@ -55,6 +58,8 @@ class KeepResult:
     before_start: int = 0  # 开始点击之前的画面
     missing: int = 0  # 关键帧文件不在了，或读不出来
     other_size: int = 0  # 画面尺寸和这个场次的视频不一样
+    other_reason: int = 0  # 从记录里放时：记成不确定的原因没有选
+    over_limit: int = 0  # 点击时：这个场次已经放满了上限
 
     def to_json(self) -> dict[str, int]:
         return asdict(self)
@@ -114,22 +119,44 @@ class KeepUncertainFramesUseCase:
         self._settings = settings
         # 点击时（whack.db 的写入线程）和从记录里放（页面的请求）可能同时往同一个视频里放
         self._lock = threading.Lock()
+        # 场次 id -> 点击时已经放了几张，只留最近几个场次的；只有交画面来的那个线程用
+        self._kept: dict[int, int] = {}
 
-    def keep(self, workspace: Workspace, item: UncertainShots) -> KeepResult:
-        """点击时：一只记成不确定的动物的原始画面。"""
+    def keep(self, workspace: Workspace, item: UncertainShots, *, limit: int | None = None) -> KeepResult:
+        """点击时：一只记成不确定的动物的原始画面。limit：这个场次点击时最多放几张（None：不限），放满以后的
+        不放。"""
+        result = KeepResult()
+        session_id = item.session.session_id
+        kept = self._kept.get(session_id, 0)
+        room = None if limit is None else max(0, limit - kept)
+        if room == 0:
+            result.over_limit = len(item.shots)
+            return result
         pictures = []
         for t, image in item.shots:
             height, width = image.shape[:2]
             pictures.append(_Picture(t, encode_jpeg(image, self._settings.jpeg_quality), width, height))
-        result = KeepResult()
-        self._put(workspace, item.session, pictures, result)
+        try:
+            self._put(workspace, item.session, pictures, result, room=room)
+        finally:
+            if result.added:
+                self._kept[session_id] = kept + result.added
+                for old in sorted(self._kept)[:-_COUNTED_SESSIONS]:
+                    del self._kept[old]
+                if limit is not None and kept + result.added >= limit:
+                    logger.info("不确定的画面 of session %d: the %d a session may keep are kept", session_id, limit)
         return result
 
-    def import_records(self, workspace: Workspace, keyframes: Iterable[UncertainKeyframe]) -> KeepResult:
-        """从记录里：每只记成不确定的动物「确认出现时」的关键帧。可以重复做：放过的不会再放一次。"""
+    def import_records(self, workspace: Workspace, keyframes: Iterable[UncertainKeyframe], *,
+                       reasons: Collection[str] | None = None) -> KeepResult:
+        """从记录里：每只记成不确定的动物「确认出现时」的关键帧。可以重复做：放过的不会再放一次。
+        reasons：只放记成不确定的原因在这里面的（None：都放）。"""
         result = KeepResult()
         by_session: dict[int, tuple[SessionClock, list[UncertainKeyframe]]] = {}
         for keyframe in keyframes:
+            if reasons is not None and keyframe.reason not in reasons:
+                result.other_reason += 1
+                continue
             by_session.setdefault(keyframe.session.session_id, (keyframe.session, []))[1].append(keyframe)
         for session, items in by_session.values():
             pictures = []
@@ -152,8 +179,8 @@ class KeepUncertainFramesUseCase:
         return result
 
     def _put(self, workspace: Workspace, session: SessionClock, pictures: Sequence[_Picture],
-             result: KeepResult) -> None:
-        """把一个场次的这些画面放进它的视频；视频还没有时随第一张建立。"""
+             result: KeepResult, *, room: int | None = None) -> None:
+        """把一个场次的这些画面放进它的视频；视频还没有时随第一张建立。room：最多再放几张（None：不限）。"""
         placed = []
         for picture in pictures:
             index = frame_index(picture.t, session.t_start)
@@ -163,53 +190,59 @@ class KeepUncertainFramesUseCase:
                 placed.append((index, picture))
         if not placed:
             return
-        added = 0
+        added, last = 0, -1
+        record: VideoRecord | None = None
         fresh: VideoRecord | None = None  # 这一次新建的视频
         try:
             with self._lock:
-                record = None
-                for index, picture in placed:
-                    with workspace.lock:  # 页面在同一把锁下删除视频和帧、保存标注
-                        if record is None:
-                            record = self._existing(workspace, session)
+                try:
+                    for index, picture in placed:
+                        with workspace.lock:  # 页面在同一把锁下删除视频和帧、保存标注
                             if record is None:
-                                record = fresh = self._create(workspace, session, picture)
-                        elif not (workspace.videos_dir / f"{record.key}.json").is_file():
-                            break  # 放的时候在页面上被删掉了：不要了
-                        if (picture.width, picture.height) != (record.width, record.height):
-                            result.other_size += 1
-                            continue
-                        if index in record.deleted_frames or self._videos.has_frame(workspace, record.key, index):
-                            result.existing += 1
-                            continue
-                        free = shutil.disk_usage(workspace.root).free
-                        if free < len(picture.jpeg) + _FREE_SPACE_MARGIN:
-                            raise errors.insufficient_storage(
-                                f"保存目录所在磁盘只剩 {free / 2**20:.0f} MB，不确定的画面没有放完")
-                        self._videos.add_frame(workspace, record.key, index, picture.jpeg)
-                        record = replace(record, size_bytes=record.size_bytes + len(picture.jpeg),
-                                         duration_seconds=max(record.duration_seconds, (index + 1) / FPS))
-                        added += 1
-                if record is not None and added:
-                    with workspace.lock:
-                        if (workspace.videos_dir / f"{record.key}.json").is_file():
-                            # 从文件重新读：页面可能刚删掉了其中几张（deleted_frames）
-                            current = self._videos.get(workspace, record.key)
-                            self._videos.save(workspace, replace(
-                                current, size_bytes=record.size_bytes,
-                                duration_seconds=max(current.duration_seconds, record.duration_seconds)))
+                                record = self._existing(workspace, session)
+                                if record is None:
+                                    record = fresh = self._create(workspace, session, picture)
+                            elif not (workspace.videos_dir / f"{record.key}.json").is_file():
+                                break  # 放的时候在页面上被删掉了：不要了
+                            if (picture.width, picture.height) != (record.width, record.height):
+                                result.other_size += 1
+                                continue
+                            if index in record.deleted_frames or self._videos.has_frame(workspace, record.key, index):
+                                result.existing += 1
+                                continue
+                            if room is not None and added >= room:
+                                result.over_limit += 1
+                                continue
+                            free = shutil.disk_usage(workspace.root).free
+                            if free < len(picture.jpeg) + _FREE_SPACE_MARGIN:
+                                raise errors.insufficient_storage(
+                                    f"保存目录所在磁盘只剩 {free / 2**20:.0f} MB，不确定的画面没有放完")
+                            self._videos.add_frame(workspace, record.key, index, picture.jpeg)
+                            added, last = added + 1, max(last, index)
+                finally:  # 中途出错停下时也做：已经放进去的照样算进视频的大小
+                    result.added += added
+                    if added and record is not None:
+                        result.videos += 1
+                        self._settle(workspace, record.key, last)
+                    elif fresh is not None:  # 一张也没放成：不留一个空视频
+                        with workspace.lock:
+                            try:
+                                self._videos.delete(workspace, fresh)
+                            except OSError:
+                                logger.warning("cannot remove the empty video %s", fresh.key)
         except OSError as exc:
             raise errors.storage_error(exc) from exc
-        finally:
-            result.added += added
-            if added:
-                result.videos += 1
-            elif fresh is not None:  # 一张也没放成：不留一个空视频
-                with workspace.lock:
-                    try:
-                        self._videos.delete(workspace, fresh)
-                    except OSError:
-                        logger.warning("cannot remove the empty video %s", fresh.key)
+
+    def _settle(self, workspace: Workspace, key: str, last: int) -> None:
+        """放进了几张之后：视频的大小按它现有的帧重新算，时长到放进去的最后一帧。从文件重新读记录：页面可能
+        刚删掉了其中几张（deleted_frames），或把整个视频删了。"""
+        with workspace.lock:
+            if not (workspace.videos_dir / f"{key}.json").is_file():
+                return
+            current = self._videos.get(workspace, key)
+            self._videos.save(workspace, replace(
+                current, size_bytes=self._videos.frames_bytes(workspace, key),
+                duration_seconds=max(current.duration_seconds, (last + 1) / FPS)))
 
     def _existing(self, workspace: Workspace, session: SessionClock) -> VideoRecord | None:
         sha256 = video_sha256(session)

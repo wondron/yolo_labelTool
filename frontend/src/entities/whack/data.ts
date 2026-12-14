@@ -218,6 +218,8 @@ export interface WhackUncertainImport {
   missing: number
   /** 画面尺寸和那次点击的视频不一样。 */
   otherSize: number
+  /** 记成不确定的原因没有在设置里选（「画面」页的「不确定的画面」）。 */
+  otherReason: number
 }
 
 export function toWhackUncertainImport(value: unknown): WhackUncertainImport | null {
@@ -228,7 +230,7 @@ export function toWhackUncertainImport(value: unknown): WhackUncertainImport | n
   if (videos === null || added === null || existing === null) return null
   return {
     videos, added, existing, beforeStart: asCount(body?.before_start) ?? 0, missing: asCount(body?.missing) ?? 0,
-    otherSize: asCount(body?.other_size) ?? 0,
+    otherSize: asCount(body?.other_size) ?? 0, otherReason: asCount(body?.other_reason) ?? 0,
   }
 }
 

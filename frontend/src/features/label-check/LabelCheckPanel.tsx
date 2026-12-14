@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { ArrowRight, CheckCircle2, CircleStop, Film, Info, LoaderCircle, RefreshCw, ScanSearch, XCircle } from 'lucide-react'
 import { MessageBanner } from '../../components/MessageBanner'
 import { isLabelling } from '../../entities/auto-label'
@@ -14,12 +14,30 @@ import { fileName, samePath } from '../../shared/lib'
 import { EmptyState } from '../../shared/ui'
 import { useWorkbench } from '../workbench'
 import { CheckSummary } from './CheckSummary'
-import { FrameList } from './FrameList'
+import { FrameList, type CheckFocus } from './FrameList'
 import { STATUS_TITLES, jobSummary } from './format'
 import '../../components/management.css'
 import './label-check.css'
 
+/**
+ * 这一页上看到哪儿了。由外面记着：这一页换到别的页面时不留着，回来时凭它回到原来的筛选和那一页，从标注工作台
+ * 回来时翻到去之前看的那一帧。
+ */
+export interface LabelCheckPlace {
+  /** 是哪一次检查的结果（它的开始时间）：每检查一次是一份新的结果，之前看到哪儿不算了。 */
+  startedAt: string | null
+  filter: LabelCheckFilter
+  /** 列表从第几帧开始（翻页）。 */
+  offset: number
+  /** 去标注工作台改的那一帧；回到这一页、翻到它以后清掉。 */
+  focus: CheckFocus | null
+}
+
+export const NO_CHECK_PLACE: LabelCheckPlace = { startedAt: null, filter: NO_CHECK_FILTER, offset: 0, focus: null }
+
 interface Props {
+  place: LabelCheckPlace
+  onPlace: Dispatch<SetStateAction<LabelCheckPlace>>
   /** 到标注工作台改这一帧。 */
   onAnnotate: (videoKey: string, index: number) => void
   /** 去训练、导出模型的地方。 */
@@ -29,8 +47,9 @@ interface Props {
 }
 
 /**
- * 标注质检：用训练好的模型把已标注的帧再推理一遍，和标注对比，把对不上的帧按差得多少排出来，供人去改。
- * 不改任何标注文件；结果只在后端的内存里，后端重启后要重新检查。
+ * 标注质检：用训练好的模型把已标注的帧再推理一遍，和标注对比，把对不上的帧按差得多少排出来。每一处可以在这一页
+ * 上直接按模型的改（这会改那一帧的标注文件）或标明不改，都能撤销；要自己画的去标注工作台，回来还在原处。检查本身
+ * 不改标注文件；结果只在后端的内存里，后端重启后要重新检查。
  */
 export function LabelCheckPanel(props: Props) {
   const { labelCheck, setLabelCheck } = useWorkbench()
@@ -80,8 +99,12 @@ function JobStatus({ job, busy, onStop }: { job: LabelCheckJob; busy: boolean; o
   )
 }
 
-function LabelCheckForm({ labelCheck: { choices, job }, onAnnotate, onTrain, onLabel }: Props & { labelCheck: LabelCheck }) {
-  const { videos, classes, trainExport, autoLabel, videoDetect, whack, setLabelCheck } = useWorkbench()
+function LabelCheckForm({
+  labelCheck: { choices, job }, place, onPlace, onAnnotate, onTrain, onLabel,
+}: Props & { labelCheck: LabelCheck }) {
+  const {
+    videos, classes, trainExport, autoLabel, videoDetect, whack, setLabelCheck, noteLabelEdit, flushLabels,
+  } = useWorkbench()
   // 上一次检查用的设置；还没检查过就用自动标注上次的模型（没有就是默认模型）
   const [path, setPath] = useState(job?.modelPath || choices.modelPath)
   const [confidence, setConfidence] = useState(job ? job.confidence : choices.confidence)
@@ -90,7 +113,9 @@ function LabelCheckForm({ labelCheck: { choices, job }, onAnnotate, onTrain, onL
   const [ticks, setTicks] = useState<ReadonlyMap<string, boolean>>(new Map())
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [view, setView] = useState<{ filter: LabelCheckFilter; offset: number }>({ filter: NO_CHECK_FILTER, offset: 0 })
+  // 每检查一次是一份新的结果：记着的是另一次检查看到哪儿的话，从头看
+  const startedAt = job?.startedAt ?? null
+  const view = place.startedAt === startedAt ? place : NO_CHECK_PLACE
 
   async function run(change: () => Promise<void>) {
     setBusy(true)
@@ -135,11 +160,30 @@ function LabelCheckForm({ labelCheck: { choices, job }, onAnnotate, onTrain, onL
   const start = () => run(async () => {
     setLabelCheck(await startLabelCheck({ modelPath: path.trim(), confidence, iou }, chosen.map(video => video.key)))
     setTicks(new Map())
-    setView({ filter: NO_CHECK_FILTER, offset: 0 })
   })
 
-  const setFilter = useCallback((filter: LabelCheckFilter) => setView({ filter, offset: 0 }), [])
-  const setOffset = useCallback((offset: number) => setView(current => ({ ...current, offset })), [])
+  /** 改这一页看到哪儿：记着的是另一次检查的话，先当它是从头看的。 */
+  const move = useCallback((change: (current: LabelCheckPlace) => LabelCheckPlace) => {
+    onPlace(current => ({ ...change(current.startedAt === startedAt ? current : NO_CHECK_PLACE), startedAt }))
+  }, [onPlace, startedAt])
+  const setFilter = useCallback((filter: LabelCheckFilter) => move(current => ({ ...current, filter, offset: 0 })), [move])
+  const setOffset = useCallback((offset: number) => move(current => ({ ...current, offset })), [move])
+  const takeFocus = useCallback(() => move(current => ({ ...current, focus: null })), [move])
+  /** 去标注工作台改一帧：记下是哪一帧，回来时列表翻到它那里。 */
+  const annotateFrame = useCallback((videoKey: string, index: number, zoomed: boolean) => {
+    move(current => ({ ...current, focus: { videoKey, index, zoomed } }))
+    onAnnotate(videoKey, index)
+  }, [move, onAnnotate])
+  // 处理了一帧、或列表重读以后，「还有几帧没处理」跟着变。两个函数不能跟着 job 换：列表拿它们当依赖，换了会重读
+  const latest = useRef({ choices, job })
+  useEffect(() => { latest.current = { choices, job } })
+  const showJob = useCallback((next: LabelCheckJob) => {
+    setLabelCheck({ choices: latest.current.choices, job: next })
+  }, [setLabelCheck])
+  const showOpen = useCallback((open: number) => {
+    const now = latest.current
+    if (now.job && now.job.open !== open) setLabelCheck({ choices: now.choices, job: { ...now.job, open } })
+  }, [setLabelCheck])
   // 从汇总的表里点了一个数：列表在下面，带过去
   const pickFromSummary = (filter: LabelCheckFilter) => {
     setFilter(filter)
@@ -157,7 +201,8 @@ function LabelCheckForm({ labelCheck: { choices, job }, onAnnotate, onTrain, onL
               <CheckSummary job={job} classes={classes} filter={view.filter} onFilter={pickFromSummary} />
               {/* 每检查一次是一份新的结果：列表从头来 */}
               <FrameList key={job.startedAt} job={job} videos={videos} classes={classes} filter={view.filter} offset={view.offset}
-                onFilter={setFilter} onOffset={setOffset} onAnnotate={onAnnotate} onError={setError} />
+                focus={view.focus} onFilter={setFilter} onOffset={setOffset} onFocusTaken={takeFocus} onAnnotate={annotateFrame}
+                onJob={showJob} onOpen={showOpen} onLabelsChanged={noteLabelEdit} beforeRead={flushLabels} onError={setError} />
             </>
           ) : (
             <section className="mg-panel">
@@ -169,7 +214,7 @@ function LabelCheckForm({ labelCheck: { choices, job }, onAnnotate, onTrain, onL
               ) : (
                 <EmptyState icon={ScanSearch} title="用模型检查标注"
                   description={'选一个训练好的模型，把已标注的帧再推理一遍，和标注对比：漏标、多标、类别不同、框没对齐的帧会按差得多少排出来，'
-                    + '点进去就能改。不会改动任何标注文件。'} />
+                    + '每一处可以直接按模型的改，或标明不改。检查本身不改标注文件。'} />
               )}
             </section>
           )}
@@ -177,7 +222,8 @@ function LabelCheckForm({ labelCheck: { choices, job }, onAnnotate, onTrain, onL
             <Info size={14} />
             <p>
               模型是从这些标注里学出来的：它和某一帧对不上，可能是标注错了，也可能是模型错了，每一处都要人看一眼再决定。
-              改完标注后重新训练，再来检查一遍。结果只留在后端的内存里：后端重启后要重新检查。
+              「按模型改」会直接改那一帧的标注文件，可以撤销；「不改」只记在这次的结果里。改完标注后重新训练，再来检查一遍。
+              结果只留在后端的内存里：后端重启或重新检查以后，标过「不改」的要重新标。
             </p>
           </div>
         </div>

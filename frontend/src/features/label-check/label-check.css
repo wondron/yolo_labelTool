@@ -4,6 +4,8 @@
 .lc-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .lc-subtitle { margin-top: 3px; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
 .lc-subtitle code { color: #223046; font-size: 12px; }
+/* 标题旁边：对不上的帧里还有多少没处理 */
+.lc-left { margin-left: 10px; color: var(--muted); font-size: 12.5px; font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .lc-spacer { flex: 1; }
 
 /* 最近一次检查：进度，然后是比出了什么 */
@@ -57,6 +59,8 @@
   height: 32px; max-width: min(260px, 60vw); padding: 0 8px; border: 1px solid #d7e0ee; border-radius: 8px; background: #fff;
   color: #223046; font-size: 13px; font-weight: 600; text-overflow: ellipsis;
 }
+.lc-toggle { display: inline-flex; align-items: center; gap: 6px; color: #223046; font-size: 13px; white-space: nowrap; cursor: pointer; }
+.lc-toggle input { width: 15px; height: 15px; margin: 0; accent-color: var(--primary); }
 /* 图例：实线是标注的框，虚线是模型的框 */
 .lc-key { display: inline-block; width: 18px; height: 0; margin: 0 5px 0 2px; border-top: 2px solid #475569; vertical-align: middle; }
 .lc-key-found { border-top-style: dashed; }
@@ -69,9 +73,26 @@
 .lc-card { display: flex; flex-direction: column; min-width: 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: #fff; }
 .lc-card-picture { display: grid; place-items: center; width: 100%; min-height: 150px; padding: 0; background: #0f172a; cursor: zoom-in; }
 .lc-card-picture:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
-.lc-card-changed .lc-card-picture { opacity: .55; }
+/* 处理过了的留在原位，淡一点 */
+.lc-card-done { border-color: #dbe7df; background: #fbfdfb; }
+.lc-card-done .lc-card-picture { opacity: .72; }
+/* 刚从标注工作台回来，去之前看的那一帧：描个边，闪一下，好找 */
+.lc-card-marked { border-color: var(--primary); animation: lc-marked 1.8s ease-out 1; }
+@keyframes lc-marked {
+  0%, 35% { box-shadow: 0 0 0 4px rgba(44, 86, 160, .45); }
+  100% { box-shadow: 0 0 0 4px rgba(44, 86, 160, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lc-card-marked { animation: none; }
+}
 .lc-card-body { display: flex; flex: 1; flex-direction: column; gap: 8px; padding: 10px 12px 10px; }
 .lc-card-head, .lc-zoom-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.lc-card-marks { display: inline-flex; flex-shrink: 0; align-items: center; gap: 6px; }
+.lc-done-chip {
+  display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 99px; background: #e8f5ec; color: #17693f;
+  font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.lc-place { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .lc-card-name { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .lc-card-name strong { overflow: hidden; color: #223046; font-size: 13.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .lc-card-name code { overflow: hidden; color: var(--muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
@@ -83,8 +104,12 @@
   display: flex; align-items: flex-start; gap: 6px; padding: 6px 8px; border-radius: 7px; background: #fffcf7; color: #8a5f2c;
   font-size: 12px; line-height: 1.6;
 }
-.lc-changed svg { flex-shrink: 0; margin-top: 3px; }
-.lc-card-actions { display: flex; justify-content: flex-end; margin-top: auto; padding-top: 2px; }
+.lc-changed svg, .lc-settled svg { flex-shrink: 0; margin-top: 3px; }
+.lc-settled {
+  display: flex; align-items: flex-start; gap: 6px; padding: 6px 8px; border-radius: 7px; background: #f1f9f4; color: #17693f;
+  font-size: 12px; line-height: 1.6;
+}
+.lc-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: auto; padding-top: 2px; }
 .lc-pager {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 4px 18px 16px; color: var(--muted);
   font-size: 13px; font-variant-numeric: tabular-nums;
@@ -109,15 +134,34 @@
   text-align: center; font-variant-numeric: tabular-nums; pointer-events: none;
 }
 .lc-tag-inside { transform: translate(2px, 2px); border-radius: 4px; }
+/* 处理过的那几处：框和编号画得淡，没处理的显出来 */
+.lc-mark-done { opacity: .32; }
 
-/* 一帧里每一处差异：编号、种类、一句话 */
-.lc-diffs { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 0; list-style: none; }
-.lc-diffs li { display: grid; grid-template-columns: 18px minmax(0, 1fr); align-items: start; gap: 8px; color: #475569; font-size: 12.5px; line-height: 1.6; }
+/* 一帧里每一处差异：编号、种类、一句话，后面是怎么处理；一行放不下时按钮换到下一行，靠右 */
+.lc-diffs { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.lc-diffs li { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; color: #475569; font-size: 12.5px; line-height: 1.6; }
 .lc-num {
-  display: inline-block; min-width: 18px; height: 18px; margin-top: 1px; padding: 0 4px; border-radius: 4px; font-size: 11px;
-  font-style: normal; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums;
+  display: inline-block; flex-shrink: 0; min-width: 18px; height: 18px; margin-top: 1px; padding: 0 4px; border-radius: 4px;
+  font-size: 11px; font-style: normal; font-weight: 700; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums;
 }
 .lc-diffs b { margin-right: 6px; color: #223046; font-weight: 700; }
+.lc-diff-text { flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; }
+.lc-diff-actions { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; }
+.lc-act {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 1px 9px; border: 1px solid #d7e0ee; border-radius: 6px;
+  background: #fff; color: #475569; font-size: 12px; font-weight: 600; line-height: 1.5; white-space: nowrap;
+}
+.lc-act:hover:not(:disabled) { background: #f4f6fa; border-color: #c5d0e0; }
+.lc-act:disabled { opacity: .55; }
+.lc-act-apply { border-color: #cfe0ff; background: #eaf2ff; color: #1d4ed8; }
+.lc-act-apply:hover:not(:disabled) { background: #dce9ff; border-color: #b7cffb; }
+.lc-act-undo { padding-inline: 6px; border-color: transparent; background: transparent; color: #5f6d80; font-weight: 500; }
+.lc-act-undo:hover:not(:disabled) { background: #f1f4f8; border-color: transparent; color: #223046; }
+.lc-handled { font-size: 12px; font-style: normal; font-weight: 600; white-space: nowrap; }
+.lc-handled-applied { color: #17693f; }
+.lc-handled-kept { color: #64748b; }
+.lc-diff-done .lc-diff-text, .lc-diff-done .lc-diff-text b { color: #8894a6; }
+.lc-diff-done .lc-num { opacity: .45; }
 
 /* 放大看 */
 .dialog:has(.lc-zoom) { width: min(1100px, calc(100vw - 30px)); }
@@ -125,7 +169,11 @@
 .lc-zoom-picture { display: grid; place-items: center; border-radius: 8px; background: #0f172a; overflow: hidden; }
 .lc-zoom-head strong { color: #223046; font-size: 14px; overflow-wrap: anywhere; }
 .lc-zoom .lc-diffs li { font-size: 13.5px; }
-.lc-zoom-actions { align-items: center; justify-content: flex-start; margin-top: 8px; }
+.lc-zoom .lc-act { min-height: 26px; font-size: 12.5px; }
+.lc-zoom-actions { flex-wrap: wrap; align-items: center; justify-content: flex-start; margin-top: 8px; }
+.lc-zoom-actions kbd { margin-left: 2px; font-weight: 400; }
+.lc-keys { color: var(--muted); font-size: 12px; line-height: 2; }
+.lc-keys kbd { margin: 0 2px; }
 
 /* 设置 */
 .lc-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 9px; color: var(--muted); font-size: 12px; }

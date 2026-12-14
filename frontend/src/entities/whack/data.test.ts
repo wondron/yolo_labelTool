@@ -116,8 +116,13 @@ describe('数据管理', () => {
 describe('不确定的画面', () => {
   it('reads what went in and why the rest did not', () => {
     expect(toWhackUncertainImport({
-      ok: true, videos: 3, added: 120, existing: 40, before_start: 5, missing: 1, other_size: 0,
-    })).toEqual({ videos: 3, added: 120, existing: 40, beforeStart: 5, missing: 1, otherSize: 0 })
+      ok: true, videos: 3, added: 120, existing: 40, before_start: 5, missing: 1, other_size: 0, other_reason: 77,
+    })).toEqual({ videos: 3, added: 120, existing: 40, beforeStart: 5, missing: 1, otherSize: 0, otherReason: 77 })
+  })
+
+  it('没给的那几样当 0', () => {
+    expect(toWhackUncertainImport({ ok: true, videos: 1, added: 2, existing: 0 }))
+      .toEqual({ videos: 1, added: 2, existing: 0, beforeStart: 0, missing: 0, otherSize: 0, otherReason: 0 })
   })
 
   it('rejects a body that is not the contract', () => {

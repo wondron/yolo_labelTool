@@ -37,4 +37,10 @@ describe('打地鼠存下的画面', () => {
   it('takes a source it does not know for an imported video', () => {
     expect(toVideo({ ...VIDEO, source: 'something_else' as never })!.source).toBeNull()
   })
+
+  it('「保留数据」存下的片段照旧和导入的视频一样显示', () => {
+    const clip = toVideo({ ...VIDEO, source: 'whack_clip' })!
+    expect(clip.source).toBeNull()
+    expect([isLowconfVideo(clip), isUncertainVideo(clip), pictureSourceText(clip)]).toEqual([false, false, null])
+  })
 })

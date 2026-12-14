@@ -10,7 +10,7 @@ import type {
   WhackResultWire, WhackBonusWire,
   WhackScrcpyServerWire, WhackSessionRowWire, WhackSessionsResponseWire, WhackSessionWire, WhackSlotWire,
   WhackStakeValueWire, WhackStatsResponseWire, WhackStatusWire, WhackTapWire, WhackTrendAxisWire, WhackTrendBucketWire,
-  WhackTrendCellWire, WhackTrendResponseWire, WhackTrendSeriesWire,
+  WhackTrendCellWire, WhackTrendResponseWire, WhackTrendSeriesWire, WhackUncertainReasonWire,
 } from '../../shared/api'
 import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../shared/lib'
 import {
@@ -25,6 +25,8 @@ export type WhackEffectRole = WhackEffectRoleWire
 export type WhackResult = WhackResultWire
 export type WhackHoleState = WhackHoleStateWire
 export type WhackKeyframeMode = WhackKeyframeModeWire
+/** 「不确定的画面」可以选的原因：一只动物记成不确定的原因。 */
+export type WhackUncertainReason = WhackUncertainReasonWire
 export type WhackEffectFilter = WhackEffectFilterWire
 export type WhackEngineState = WhackEngineStateWire
 export type WhackCalibrationStatus = WhackCalibrationStatusWire
@@ -143,6 +145,21 @@ export const REASON_LABELS: Record<string, string> = {
 export function reasonLabel(reason: string | null): string {
   if (!reason) return ''
   return REASON_LABELS[reason] ?? reason
+}
+
+/**
+ * 「不确定的画面」可以选的原因，按页面上列出的顺序，和后端 config.UNCERTAIN_REASONS 一样：可能是模型漏认、认错
+ * 造成的那四种在最前面（默认只选它们）。只有旧记录才有的 reward_block 不在里面。
+ */
+export const UNCERTAIN_REASONS: readonly WhackUncertainReason[] = [
+  'vanished_early', 'type_unclear', 'stood_up', 'boss_unresolved', 'contested_effect', 'no_clicks', 'hidden',
+  'scene_change', 'frame_gap', 'max_clicks', 'tap_failed', 'tap_blocked', 'started_midway', 'stopped', 'left',
+]
+
+/** 选了的原因，按 UNCERTAIN_REASONS 的顺序、不重复；不认识的不要。 */
+export function uncertainReasonsOf(reasons: Iterable<unknown>): WhackUncertainReason[] {
+  const picked = new Set(reasons)
+  return UNCERTAIN_REASONS.filter(reason => picked.has(reason))
 }
 
 /** 被抢却没有证据类别的：奖励页挡住棋盘时不见了，出场时长又没到（奖励页期间我们点不了，是别人打掉的）。 */
@@ -921,6 +938,15 @@ export interface WhackConfig {
   lowconfGapS: number
   /** At most this many frames of a session. */
   lowconfMaxFrames: number
+  /**
+   * 不确定的画面：点击时，记成不确定、原因在 uncertainReasons 里的动物，它的原始画面（不带框）自动放进保存位置；
+   * 和 keyframes 各管各的。
+   */
+  uncertainFrames: boolean
+  /** 不确定的画面：每次点击最多放这么多张（点击时放的；「把记录里的放进来」不算在内）。 */
+  uncertainMaxFrames: number
+  /** 不确定的画面：只放这些原因的，按 UNCERTAIN_REASONS 的顺序；点击时和「把记录里的放进来」都按它。 */
+  uncertainReasons: readonly WhackUncertainReason[]
   /** 自动倍率: while tapping, the stake is kept at stakeLow and raised to stakeBoss while alone with a boss up. */
   stakeAuto: boolean
   /** One of the game's stakes. */
@@ -943,7 +969,7 @@ export interface WhackConfig {
 export type WhackNumberKey = Exclude<
   keyof WhackConfig,
   'keyframes' | 'lowconf' | 'classRoles' | 'classLifeMs' | 'classWaitMs' | 'stakeAuto' | 'stakeLow' | 'stakeBoss'
-  | 'stakeDragon' | 'stakeMethod'
+  | 'stakeDragon' | 'stakeMethod' | 'uncertainFrames' | 'uncertainReasons'
 >
 
 export interface WhackClass {
@@ -1003,6 +1029,7 @@ export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>
   lowconfMax: 'lowconf_max',
   lowconfGapS: 'lowconf_gap_s',
   lowconfMaxFrames: 'lowconf_max_frames',
+  uncertainMaxFrames: 'uncertain_max_frames',
   stakeBankroll: 'stake_bankroll',
 }
 
@@ -1082,7 +1109,7 @@ export function toWhackConfig(value: unknown): WhackConfig | null {
   if (
     !body || !keyframes || !classRoles || !classLifeMs || !classWaitMs || typeof body.lowconf !== 'boolean'
     || typeof body.stake_auto !== 'boolean' || stakeLow === null || stakeBoss === null || stakeDragon === null
-    || !stakeMethod
+    || !stakeMethod || typeof body.uncertain_frames !== 'boolean' || !Array.isArray(body.uncertain_reasons)
   ) {
     return null
   }
@@ -1095,6 +1122,8 @@ export function toWhackConfig(value: unknown): WhackConfig | null {
   return {
     ...(numbers as Record<WhackNumberKey, number>), keyframes, lowconf: body.lowconf, classRoles, classLifeMs,
     classWaitMs, stakeAuto: body.stake_auto, stakeLow, stakeBoss, stakeDragon, stakeMethod,
+    // 不认识的原因（比这个页面新的后端才有的）不要：页面上列不出来
+    uncertainFrames: body.uncertain_frames, uncertainReasons: uncertainReasonsOf(body.uncertain_reasons),
   }
 }
 
@@ -1148,6 +1177,8 @@ export function toConfigPatch(patch: Partial<WhackConfig>): WhackConfigPatchWire
   if (patch.classRoles !== undefined) body.class_roles = { ...patch.classRoles }
   if (patch.classLifeMs !== undefined) body.class_life_ms = { ...patch.classLifeMs }
   if (patch.classWaitMs !== undefined) body.class_wait_ms = { ...patch.classWaitMs }
+  if (patch.uncertainFrames !== undefined) body.uncertain_frames = patch.uncertainFrames
+  if (patch.uncertainReasons !== undefined) body.uncertain_reasons = uncertainReasonsOf(patch.uncertainReasons)
   return body
 }
 

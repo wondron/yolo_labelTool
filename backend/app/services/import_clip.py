@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.core import errors
 from app.core.config.settings import VideoSettings
-from app.repositories.videos import VideoRecord, VideosRepository, make_key
+from app.repositories.videos import SOURCE_CLIP, VideoRecord, VideosRepository, make_key
 from app.repositories.workspace import Workspace
 from app.services.whack.clip import ClipFrame
 
@@ -89,6 +89,7 @@ class ImportClipUseCase:
             interval_seconds=round(1 / fps, 3),
             imported_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
             complete=True,
+            source=SOURCE_CLIP,
         )
         try:
             for index, frame in placed:

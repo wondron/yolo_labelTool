@@ -45,6 +45,22 @@ class LabelDifference(StrEnum):
     SHIFTED = "shifted"  # 同一类、有重叠但对不齐：框的位置或大小差得多
 
 
+class LabelFixState(StrEnum):
+    """标注质检：比出来的一处差异现在怎么样了。"""
+
+    OPEN = "open"  # 还没处理
+    APPLIED = "applied"  # 按模型的把标注改了
+    KEPT = "kept"  # 看过了：标注没错，不改
+
+
+class LabelFixAction(StrEnum):
+    """标注质检：在结果页上对一帧的几处差异做什么。"""
+
+    APPLY = "apply"  # 按模型的改标注
+    KEEP = "keep"  # 标注没错，不改
+    UNDO = "undo"  # 撤销上面两种：改过的改回去，说过不改的重新算没处理
+
+
 class SplitMode(StrEnum):
     """训练集 / 验证集的划分方式。同一段视频里相邻的帧几乎一样，要避免它们分到两边。"""
 

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { LabelCheckJob, LabelDifference } from '../../entities/label-check'
-import { classCount, classRows, differenceText, jobSummary, pageText, ratio, shareText } from './format'
+import {
+  applyNote, applyText, classCount, classRows, differenceText, handledText, jobSummary, openText, pageText, ratio, shareText,
+} from './format'
 
 const CLASSES = [{ id: 0, name: '小怪' }, { id: 1, name: '狮子' }, { id: 2, name: '牛魔王' }]
 const LABEL = { classId: 1, x1: 0.1, y1: 0.1, x2: 0.3, y2: 0.3 }
@@ -9,30 +11,81 @@ const FOUND = { classId: 2, x1: 0.1, y1: 0.1, x2: 0.3, y2: 0.3, confidence: 0.93
 function job(patch: Partial<LabelCheckJob> = {}): LabelCheckJob {
   return {
     status: 'finished', device: 'GPU', modelPath: 'D:\\m.onnx', confidence: 0.25, iou: 0.5, videoKeys: ['a'],
-    total: 200, done: 200, differing: 25, unreadable: 0, boxes: 900, skippedClassIds: [], skippedBoxes: 0,
+    total: 200, done: 200, differing: 25, open: 25, unreadable: 0, boxes: 900, skippedClassIds: [], skippedBoxes: 0,
     counts: { missing: 10, extra: 8, class: 4, shifted: 6 },
     classes: [], error: null, startedAt: '2026-12-13T10:00:00+08:00', finishedAt: '2026-12-13T10:02:00+08:00',
     ...patch,
   }
 }
 
+/** 一处差异；编号、状态不说就是 0 号、还没处理。 */
+function difference(body: Omit<LabelDifference, 'id' | 'state'> & Partial<Pick<LabelDifference, 'id' | 'state'>>): LabelDifference {
+  return { id: 0, state: 'open', ...body }
+}
+
+const MISSING = difference({ kind: 'missing', label: null, found: FOUND, iou: null })
+const EXTRA = difference({ kind: 'extra', label: LABEL, found: null, iou: null })
+const WRONG = difference({ kind: 'class', label: LABEL, found: FOUND, iou: 0.82 })
+const SHIFTED = difference({ kind: 'shifted', label: LABEL, found: { ...FOUND, classId: 1 }, iou: 0.314 })
+
 describe('differenceText', () => {
   it('四种差异各写一句话', () => {
-    const say = (difference: LabelDifference) => differenceText(difference, CLASSES)
-    expect(say({ kind: 'missing', label: null, found: FOUND, iou: null })).toBe('模型找到「牛魔王」（置信度 0.93），标注里没有')
-    expect(say({ kind: 'extra', label: LABEL, found: null, iou: null })).toBe('标注了「狮子」，模型没找到')
-    expect(say({ kind: 'class', label: LABEL, found: FOUND, iou: 0.82 })).toBe('标注是「狮子」，模型说是「牛魔王」（置信度 0.93）')
-    expect(say({ kind: 'shifted', label: LABEL, found: { ...FOUND, classId: 1 }, iou: 0.314 })).toBe('「狮子」的框没对齐：重叠只有 0.31')
+    const say = (entry: LabelDifference) => differenceText(entry, CLASSES)
+    expect(say(MISSING)).toBe('模型找到「牛魔王」（置信度 0.93），标注里没有')
+    expect(say(EXTRA)).toBe('标注了「狮子」，模型没找到')
+    expect(say(WRONG)).toBe('标注是「狮子」，模型说是「牛魔王」（置信度 0.93）')
+    expect(say(SHIFTED)).toBe('「狮子」的框没对齐：重叠只有 0.31')
   })
 
   it('这里没有的类别照样说得出来', () => {
-    expect(differenceText({ kind: 'extra', label: { ...LABEL, classId: 9 }, found: null, iou: null }, CLASSES))
+    expect(differenceText(difference({ kind: 'extra', label: { ...LABEL, classId: 9 }, found: null, iou: null }), CLASSES))
       .toBe('标注了「类别 9（未定义）」，模型没找到')
   })
 
   it('模型的框没带置信度就不写', () => {
     const bare = { classId: 2, x1: 0, y1: 0, x2: 1, y2: 1 }
-    expect(differenceText({ kind: 'missing', label: null, found: bare, iou: null }, CLASSES)).toBe('模型找到「牛魔王」，标注里没有')
+    expect(differenceText(difference({ kind: 'missing', label: null, found: bare, iou: null }), CLASSES))
+      .toBe('模型找到「牛魔王」，标注里没有')
+  })
+})
+
+describe('处理一处差异', () => {
+  it('「按模型改」的按钮上写会怎么改', () => {
+    const say = (entry: LabelDifference) => applyText(entry, CLASSES)
+    expect(say(MISSING)).toBe('加上')
+    expect(say(EXTRA)).toBe('删掉')
+    expect(say(WRONG)).toBe('改成「牛魔王」')
+    expect(say(SHIFTED)).toBe('用模型的框')
+  })
+
+  it('鼠标停在按钮上时说清楚改的是哪个框、改成什么', () => {
+    const say = (entry: LabelDifference) => applyNote(entry, CLASSES)
+    expect(say(MISSING)).toBe('把模型找到的「牛魔王」的框加进这一帧的标注')
+    expect(say(EXTRA)).toBe('把标注里这个「狮子」的框删掉')
+    expect(say(WRONG)).toBe('把这个框的类别从「狮子」改成「牛魔王」，位置不动')
+    expect(say(SHIFTED)).toBe('把标注的这个「狮子」的框换成模型的框，类别不动')
+  })
+
+  it('处理过的写怎么处理的', () => {
+    const say = (entry: LabelDifference, state: LabelDifference['state']) => handledText({ ...entry, state }, CLASSES)
+    expect(say(MISSING, 'applied')).toBe('已加上')
+    expect(say(EXTRA, 'applied')).toBe('已删掉')
+    expect(say(WRONG, 'applied')).toBe('已改成「牛魔王」')
+    expect(say(SHIFTED, 'applied')).toBe('已换成模型的框')
+    expect(say(MISSING, 'kept')).toBe('没改')
+    expect(say(WRONG, 'kept')).toBe('没改')
+  })
+})
+
+describe('openText', () => {
+  it('对不上的帧里还有多少没处理', () => {
+    expect(openText({ differing: 25, open: 25 })).toBe('25 帧都还没处理')
+    expect(openText({ differing: 25, open: 9 })).toBe('还有 9 帧没处理（共 25 帧）')
+    expect(openText({ differing: 25, open: 0 })).toBe('25 帧都处理过了')
+  })
+
+  it('一帧对不上的都没有时不写', () => {
+    expect(openText({ differing: 0, open: 0 })).toBe('')
   })
 })
 

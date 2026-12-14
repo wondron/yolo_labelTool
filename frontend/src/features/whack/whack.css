@@ -276,6 +276,21 @@
 .wk-param-bad .wk-param-help strong, .wk-class-problem { color: #a1554a; }
 .wk-param-warn .wk-param-help strong { color: #8a5f2c; }
 .wk-param-band { margin: 4px 0 0; font-size: 12px; }
+/* 不确定的画面：只放哪些原因的。一行一种，分两组。说明一直显示：它在勾选框上面，点一下才出现会把勾选框推开 */
+.wk-reasons { margin: 4px -4px 0 -8px; padding: 2px 4px 4px 8px; border-radius: 8px; }
+.wk-reasons:focus-within { background: #f5f8fc; }
+.wk-reasons-head { display: flex; align-items: center; min-height: 30px; color: #334155; font-size: 13px; line-height: 1.45; }
+.wk-reasons-head small { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.wk-reasons-edited .wk-reasons-head small { color: var(--primary); font-weight: 600; }
+.wk-reasons .wk-param-help { display: block; margin: 0 0 2px; }
+.wk-reasons .wk-reasons-none { color: #8a5f2c; }
+.wk-reasons-title { display: block; margin-top: 8px; color: #56657a; font-size: 12px; font-weight: 600; }
+.wk-reasons ul { margin: 2px 0 0; padding: 0; list-style: none; }
+.wk-reasons li label {
+  display: flex; align-items: flex-start; gap: 7px; padding: 3px 0; color: #334155; font-size: 12.5px; line-height: 1.5;
+  cursor: pointer;
+}
+.wk-reasons li input { flex-shrink: 0; width: 14px; height: 14px; margin: 2px 0 0; accent-color: var(--primary); }
 
 /* The classes, by what they do: one line each, the role and (of an animal) how long it stays up */
 .wk-classes-none { padding-top: 12px; }

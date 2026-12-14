@@ -1,17 +1,22 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import {
+  useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent, type ReactNode,
+} from 'react'
 import { CircleCheck, CircleHelp, LoaderCircle, RotateCcw, Save, TriangleAlert, Undo2 } from 'lucide-react'
 import {
-  FRACTION_KEYS, KEYFRAME_MODE_LABELS, KEYFRAME_MODES, STAKE_METHOD_LABELS, STAKE_METHODS, WHACK_STAKES,
-  getWhackConfig, putWhackConfig, resetWhackConfig, stakeText,
+  FRACTION_KEYS, KEYFRAME_MODE_LABELS, KEYFRAME_MODES, REASON_LABELS, STAKE_METHOD_LABELS, STAKE_METHODS,
+  UNCERTAIN_REASONS, WHACK_STAKES, getWhackConfig, putWhackConfig, resetWhackConfig, stakeText,
   type WhackConfigState, type WhackKeyframeMode, type WhackNumberKey, type WhackStakeMethod,
+  type WhackUncertainReason,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { SettingsClasses } from './SettingsClasses'
 import {
-  NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, STAKE_FIELD_IDS, buildPatch, firstInvalid, lowconfBandProblem, markTabs,
-  paramFieldId, paramStep, settleLife, settleText, settleWait, shownNumber, stakeProblem, totalMark, typedNumber,
+  NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, STAKE_FIELD_IDS, UNCERTAIN_FIELD_IDS, buildPatch, firstInvalid,
+  lowconfBandProblem, markTabs, paramFieldId, paramStep, pickedUncertainReasons, settleLife, settleText, settleWait,
+  shownNumber, stakeProblem, totalMark, typedNumber,
   withDefault, withKeyframes, withLife, withLowconf, withRole, withStakeAuto, withStakeBoss, withStakeDragon,
-  withStakeLow, withStakeMethod, withText, withWait, withoutUnreadable,
+  withStakeLow, withStakeMethod, withText, withUncertainFrames, withUncertainReason, withUncertainReasons, withWait,
+  withoutUnreadable,
   type ParamField, type ParamSection, type SettingsEdits, type SettingsTab, type TypedNumber,
 } from './settings'
 
@@ -130,8 +135,8 @@ function KeyframesRow({ state, picked, onPick }: {
         </select>
       </div>
       <p className="wk-param-help" id={`${id}-help`}>
-        出现、最后一帧和特效三张，存在数据目录 keyframes 下；存了的不确定的那些，这三张的原始画面（不带框）和第一帧没看到它的
-        那一张还会放进当前保存位置，拿去标注。默认「{KEYFRAME_MODE_LABELS[state.defaults.keyframes]}」
+        出现、最后一帧和特效三张，存在数据目录 keyframes 下，在「打地鼠数据」页的「自动截图」里看。
+        拿去标注的画面由下面的「不确定的画面」管，和这里各管各的。默认「{KEYFRAME_MODE_LABELS[state.defaults.keyframes]}」
       </p>
     </div>
   )
@@ -197,6 +202,10 @@ function ChoiceRow<T extends string | number>({ id, label, value, options, edite
 const ON_OFF: readonly { value: 'on' | 'off'; label: string }[] = [
   { value: 'on', label: '打开' }, { value: 'off', label: '关闭' },
 ]
+/** 不确定的画面：点击时放不放。 */
+const PUT_OPTIONS: readonly { value: 'on' | 'off'; label: string }[] = [
+  { value: 'on', label: '自动放' }, { value: 'off', label: '不放' },
+]
 const STAKE_OPTIONS = WHACK_STAKES.map(stake => ({ value: stake, label: stakeText(stake) }))
 const METHOD_OPTIONS = STAKE_METHODS.map(method => ({ value: method, label: STAKE_METHOD_LABELS[method] }))
 
@@ -245,6 +254,69 @@ function StakeMethodRow({ state, picked, onPick }: {
       value={picked ?? state.config.stakeMethod} onPick={onPick}
       help={`点箭头：倍率两边的箭头，一次一档。面板直选：点开倍率面板直接选，还没有在真机上验证过，没切成会改用箭头。`
         + `默认「${STAKE_METHOD_LABELS[state.defaults.stakeMethod]}」`} />
+  )
+}
+
+/**
+ * 不确定的画面：只放哪些原因的。一行一种，勾了的才放；默认勾的那几种（可能是模型漏认、认错造成的）单独一组，排在
+ * 前面。整组算一项改动：发出去的是整张列表。说明一直显示（别的参数是键盘在上面时才显示）：它排在勾选框上面，
+ * 点一下才冒出来的话，会把勾选框从鼠标底下推开，这一下就点空了。
+ */
+function UncertainReasons({ state, edits, onToggle, onAll }: {
+  state: WhackConfigState
+  edits: SettingsEdits
+  onToggle: (reason: WhackUncertainReason, on: boolean) => void
+  /** 整组换成这些：改回默认时用。 */
+  onAll: (reasons: readonly WhackUncertainReason[]) => void
+}) {
+  const id = UNCERTAIN_FIELD_IDS.reasons
+  const picked = pickedUncertainReasons(edits, state)
+  const fallback = state.defaults.uncertainReasons
+  const asDefault = picked.length === fallback.length && fallback.every(reason => picked.includes(reason))
+  const none = picked.length === 0
+  // 鼠标按下时不把键盘从别的参数上拿走：那个参数的说明一收起，这一组就往上挪，这一下会点空（照样勾得上、点得着）
+  const keepFocus = (event: MouseEvent) => event.preventDefault()
+  const groups = [
+    { title: '可能是模型漏认、认错造成的', reasons: UNCERTAIN_REASONS.filter(reason => fallback.includes(reason)) },
+    { title: '多半和模型认得准不准无关', reasons: UNCERTAIN_REASONS.filter(reason => !fallback.includes(reason)) },
+  ].filter(group => group.reasons.length > 0)
+  return (
+    <div id={id} role="group" aria-labelledby={`${id}-name`} aria-describedby={`${id}-help`}
+      className={`wk-reasons${edits.uncertainReasons === null ? '' : ' wk-reasons-edited'}`}>
+      <div className="wk-reasons-head">
+        <span id={`${id}-name`}>只放这些原因的</span>
+        {!asDefault && (
+          <button type="button" className="wk-param-reset" title="改回默认勾的那几种"
+            aria-label="「只放这些原因的」改回默认勾的那几种" onMouseDown={keepFocus}
+            onClick={() => onAll(fallback)}>
+            <Undo2 size={13} />
+          </button>
+        )}
+        <small>勾了 {picked.length} / {UNCERTAIN_REASONS.length} 种</small>
+      </div>
+      {/* 一种都没勾时换成提醒，仍在同一个位置：下面的勾选框不跟着挪 */}
+      <p className={`wk-param-help${none ? ' wk-reasons-none' : ''}`} id={`${id}-help`} aria-live="polite">
+        {none
+          ? '一种都没勾：点击时不会放，「把记录里的放进来」也放不进来。'
+          : '点击时自动放、数据页的「把记录里的放进来」都只放勾了的原因。默认只勾第一组'}
+      </p>
+      {groups.map(group => (
+        <div key={group.title} role="group" aria-label={group.title}>
+          <span className="wk-reasons-title">{group.title}</span>
+          <ul>
+            {group.reasons.map(reason => (
+              <li key={reason}>
+                <label onMouseDown={keepFocus}>
+                  <input type="checkbox" checked={picked.includes(reason)}
+                    onChange={event => onToggle(reason, event.target.checked)} />
+                  <span>{REASON_LABELS[reason]}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
   )
 }
 
@@ -440,6 +512,15 @@ export function SettingsSection({ model }: {
                 <LowconfRow state={current} picked={edits.lowconf}
                   onPick={on => setEdits(now => withLowconf(now, on, current))} />
               )}
+              {section.uncertain && (
+                <ChoiceRow id={UNCERTAIN_FIELD_IDS.on} label="点击时" options={PUT_OPTIONS}
+                  edited={edits.uncertainFrames !== null}
+                  value={(edits.uncertainFrames ?? current.config.uncertainFrames) ? 'on' : 'off'}
+                  onPick={value => setEdits(now => withUncertainFrames(now, value === 'on', current))}
+                  help={'记成不确定、原因在下面勾了的动物，把它的原始画面（不带框）放进当前保存位置，用来标注、再训练。'
+                    + '选「不放」时，下面勾的原因仍然管数据页的「把记录里的放进来」。'
+                    + `默认「${current.defaults.uncertainFrames ? '自动放' : '不放'}」`} />
+              )}
               {section.stake === 'rule' && (
                 <StakeRuleRows state={current} edits={edits} problem={stakes}
                   onAuto={on => setEdits(now => withStakeAuto(now, on, current))}
@@ -467,13 +548,18 @@ export function SettingsSection({ model }: {
                   onPick={mode => setEdits(now => withKeyframes(now, mode, current))} />
               )}
               {section.lowconf && band !== null && <p className="mg-field-error wk-param-band" role="alert">{band}</p>}
+              {section.uncertain && (
+                <UncertainReasons state={current} edits={edits}
+                  onToggle={(reason, on) => setEdits(now => withUncertainReason(now, reason, on, current))}
+                  onAll={reasons => setEdits(now => withUncertainReasons(now, reasons, current))} />
+              )}
             </Section>
           ))}
         </div>
 
         {asking ? (
           <div className="wk-params-foot wk-params-ask">
-            <p>全部数字、关键帧截图、低置信度截图、自动倍率、类别的作用、出场时长和出来后先等都恢复默认？没保存的修改也会丢掉。</p>
+            <p>全部数字、关键帧截图、低置信度截图、不确定的画面（开关和勾选的原因）、自动倍率、类别的作用、出场时长和出来后先等都恢复默认？没保存的修改也会丢掉。</p>
             <span className="wk-params-actions">
               <button type="button" className="mg-btn mg-small mg-secondary" onClick={() => setAsking(false)}>取消</button>
               <button type="button" className="mg-btn mg-small mg-danger" onClick={() => void reset()}>恢复默认</button>

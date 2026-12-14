@@ -11,7 +11,7 @@ import logging
 import math
 import os
 import shutil
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -99,6 +99,17 @@ DEFAULT_BOSS_WAITS_MS: dict[str, int] = {"白熊": 0, "龙龟": 0, "狮子": 150
                                          DRAGON_HEAD: 3000}
 MAX_BOSS_WAIT_MS = 30_000
 
+# 一只动物记成不确定的原因（app.services.whack.tracker 给出的那些；只有旧记录才有的 reward_block 不在里面），
+# 按页面上列出的顺序。「不确定的画面」只放其中选了的那些（uncertain_reasons）
+UNCERTAIN_REASONS: tuple[str, ...] = (
+    "vanished_early", "type_unclear", "stood_up", "boss_unresolved", "contested_effect", "no_clicks", "hidden",
+    "scene_change", "frame_gap", "max_clicks", "tap_failed", "tap_blocked", "started_midway", "stopped", "left",
+)
+# 默认只选可能是模型漏认、认错造成的：没到出场时长就不见了又没看到特效、类型投票不明确、大怪判为打倒后又站了起来、
+# 大怪打倒后没等到奖励。其余的（换场景、开始时已经在场、停止、画面被挡住、点击没到……）和模型认得准不准无关
+# （2026-12-13 我定的：当时库里 2077 条不确定里，这四种占 38%）
+DEFAULT_UNCERTAIN_REASONS: tuple[str, ...] = ("vanished_early", "type_unclear", "stood_up", "boss_unresolved")
+
 # 每个数字的 (最低, 最高)；API 和 JSON 文件都对照同一张表检查
 LIMITS: dict[str, tuple[float, float]] = {
     "confidence": (0.01, 0.99),
@@ -141,6 +152,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "lowconf_max": (0.02, 1.0),
     "lowconf_gap_s": (1, 600),
     "lowconf_max_frames": (1, 5000),
+    "uncertain_max_frames": (1, 5000),
     "stake_bankroll": (10, 1_000_000),
 }
 
@@ -222,6 +234,12 @@ class WhackConfig:
     lowconf_max: float = 0.50
     lowconf_gap_s: int = 2
     lowconf_max_frames: int = 500
+    # 不确定的画面：点击期间，记成不确定、原因在 uncertain_reasons 里的动物，它的原始画面（不带框）进入保存位置，
+    # 以便标注和训练：每个场次一个视频，一个场次最多 uncertain_max_frames 张（app.services.keep_uncertain_frames）。
+    # 和关键帧截图（keyframes）各管各的。「把记录里的放进来」也只放原因选了的，不看开关和上限
+    uncertain_frames: bool = True
+    uncertain_max_frames: int = 100
+    uncertain_reasons: tuple[str, ...] = DEFAULT_UNCERTAIN_REASONS
     # 自动倍率 (app.services.whack.hud)：循环根据游戏自身
     # 控件显示的内容。独自在桌上且有大怪可打时，以 stake_boss 进行，只要余额
     # 允许：余额必须至少是倍率的 stake_bankroll 倍。否则以 stake_low 进行：只要
@@ -287,6 +305,12 @@ def stake_problem(config: WhackConfig) -> str | None:
 def config_problem(config: WhackConfig) -> str | None:
     """这些可调参数为何不能一起保存；可以时为 None。"""
     return lowconf_problem(config) or stake_problem(config)
+
+
+def uncertain_reasons_of(reasons: Iterable[str]) -> tuple[str, ...]:
+    """选了的原因，按 UNCERTAIN_REASONS 的顺序、不重复；不认识的不要。"""
+    picked = set(reasons)
+    return tuple(reason for reason in UNCERTAIN_REASONS if reason in picked)
 
 
 def with_default_roles(roles: dict[str, ClassRole]) -> dict[str, ClassRole]:
@@ -364,7 +388,15 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
         elif item.name == "keyframes":
             if value in ("all", "uncertain", "none"):
                 changes["keyframes"] = value
-        elif item.name in ("lowconf", "stake_auto"):
+        elif item.name == "uncertain_reasons":
+            if isinstance(value, list) and all(isinstance(reason, str) for reason in value):
+                unknown = sorted(set(value) - set(UNCERTAIN_REASONS))
+                if unknown:
+                    logger.warning("ignoring the unknown reasons %s in uncertain_reasons", unknown)
+                changes["uncertain_reasons"] = uncertain_reasons_of(value)
+            else:
+                logger.warning("ignoring uncertain_reasons=%r in the whack config", value)
+        elif item.name in ("lowconf", "stake_auto", "uncertain_frames"):
             if isinstance(value, bool):
                 changes[item.name] = value
             else:

@@ -722,8 +722,11 @@ class WhackEngine:
                     session.uncertain, session.balance_start, session.balance)
 
     def _record(self, settled: Settled) -> None:
-        mode = self.config.keyframes
-        keep = mode == "all" or (mode == "uncertain" and settled.outcome is MoleOutcome.UNCERTAIN)
+        config = self.config
+        mode, uncertain = config.keyframes, settled.outcome is MoleOutcome.UNCERTAIN
+        keep = mode == "all" or (mode == "uncertain" and uncertain)
+        # 不确定的画面：记成不确定、原因在设置里选了的，原始画面放进保存位置去标注；一个场次放几张由放的那一边数
+        to_label = config.uncertain_frames and uncertain and settled.reason in config.uncertain_reasons
         # 我们打掉的大怪：打倒它时的倍率，和它的倍数。有结算页的等它的结算牌子读完再补（_pay）；白熊、龙龟
         # 没有结算页，等奖励之后左下角的「白熊龙龟结算」读完再补，模型不认识那一类时按默认倍数记
         run = self._run
@@ -740,7 +743,7 @@ class WhackEngine:
                 payout = self.config.plain_payout
         mole_id = None
         try:
-            mole_id = self.store.record(settled, keyframes=keep, stake=stake, payout=payout)
+            mole_id = self.store.record(settled, keyframes=keep, to_label=to_label, stake=stake, payout=payout)
         except errors.AppError as exc:
             self.store.error = exc.detail
         if ours and (plaque or not plain) and mole_id is not None and run is not None:

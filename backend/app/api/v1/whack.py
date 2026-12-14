@@ -69,6 +69,7 @@ from app.services.whack.config import (
     boss_regions_problem,
     config_problem,
     default_boss_regions,
+    uncertain_reasons_of,
     with_default_lifetimes,
     with_default_roles,
     with_default_waits,
@@ -191,7 +192,7 @@ def get_config(state: StateDep) -> WhackConfigResponse:
 @router.put("/api/whack/config", response_model=WhackConfigResponse, summary="Change some tunables",
             description="只传要改的项；立即生效（点击中也可以改），并存到数据目录的 config.json。"
                         "class_roles、class_life_ms、class_wait_ms 整个替换，没列出的类别用默认的作用、出场时长和"
-                        "大怪出来后先等的时间。"
+                        "大怪出来后先等的时间。uncertain_reasons 也整个替换（给空的就是哪种原因都不放）。"
                         "低置信度截图的下限 lowconf_min 要小于上限 lowconf_max，自动倍率打大怪的倍率 stake_boss "
                         "不能低于平时的 stake_low，否则 VALIDATION_ERROR（422）。点击中关掉自动倍率（stake_auto）时"
                         "先把倍率调回 stake_low。",
@@ -205,6 +206,8 @@ def put_config(state: StateDep, body: WhackConfigPatch) -> WhackConfigResponse:
         changes["class_life_ms"] = with_default_lifetimes(changes["class_life_ms"])
     if "class_wait_ms" in changes:
         changes["class_wait_ms"] = with_default_waits(changes["class_wait_ms"])
+    if "uncertain_reasons" in changes:
+        changes["uncertain_reasons"] = uncertain_reasons_of(changes["uncertain_reasons"])
     current = state.whack.config
     for name, value in changes.items():
         if isinstance(getattr(current, name), float) and not isinstance(value, float):
@@ -524,11 +527,14 @@ def delete_data_trash_entry(state: StateDep, name: str) -> WhackDataChangeRespon
              summary="Put the pictures of the uncertain moles into the save directory",
              description="把记录里每只记成不确定的动物「确认出现时」的关键帧（这一张没有画框）放进当前保存位置，"
                          "每次点击一个视频（「打地鼠不确定 第N次 …」），帧号是开始点击后的第几个 0.1 秒，不带标注。"
+                         "只放记成不确定的原因在设置的 uncertain_reasons 里的；不看 uncertain_frames 开没开，"
+                         "也不算进 uncertain_max_frames。"
                          "另外两张关键帧画着框和点击位置，不放。可以重复做：已经有的、在页面上删掉了的、同一个 0.1 秒里"
                          "已经有一张的都不再放；开始点击之前的画面不放。点击进行中也可以。",
              responses=error_statuses(500, 503, 507))
 def post_data_uncertain_frames(state: StateDep, workspace: WorkspaceDep) -> WhackUncertainFramesResponse:
-    result = state.keep_uncertain_frames.import_records(workspace, state.whack.store.uncertain_keyframes())
+    result = state.keep_uncertain_frames.import_records(
+        workspace, state.whack.store.uncertain_keyframes(), reasons=state.whack.config.uncertain_reasons)
     return WhackUncertainFramesResponse.model_validate(result.to_json())
 
 

@@ -70,9 +70,10 @@ export interface VideoItemWire {
   cover_index: number | null
   /**
    * whack_lowconf：打地鼠的低置信度截图；whack_uncertain：打地鼠记成不确定的动物的画面。都是每次点击一个，
-   * 帧号是开始点击后的第几个 0.1 秒。
+   * 帧号是开始点击后的第几个 0.1 秒。whack_clip：打地鼠「保留数据」存下的片段。null：上传的视频。
+   * 不为 null 的没有视频文件：size_bytes 是现有帧图像一共多大，删掉几张会跟着变小。
    */
-  source?: 'whack_lowconf' | 'whack_uncertain' | null
+  source?: 'whack_clip' | 'whack_lowconf' | 'whack_uncertain' | null
 }
 
 export interface VideoListResponseWire {
@@ -212,6 +213,15 @@ export type LabelCheckStatusWire = 'loading' | 'running' | 'finished' | 'cancell
  */
 export type LabelDifferenceWire = 'missing' | 'extra' | 'class' | 'shifted'
 
+/** 一处差异现在怎么样了。open：还没处理；applied：按模型的把标注改了；kept：看过了，标注没错，不改。 */
+export type LabelFixStateWire = 'open' | 'applied' | 'kept'
+
+/**
+ * 对一帧的几处差异做什么。apply：按模型的改标注（漏标的加上模型的框，多标的删掉标注的框，类别不同的改成模型说的
+ * 类别，没对齐的换成模型的框）；keep：标注没错，不改；undo：撤销这两种。
+ */
+export type LabelFixActionWire = 'apply' | 'keep' | 'undo'
+
 /** 页面先填上的设置：自动标注在这个保存位置上次用的模型（没有就是默认模型）。 */
 export interface LabelCheckChoicesWire {
   model_path: string
@@ -246,6 +256,8 @@ export interface LabelCheckJobWire {
   done: number
   /** 其中和模型对不上的帧数 */
   differing: number
+  /** 对不上的帧里，还有差异没处理的帧数（处理：按模型改了、标明不改，或在标注工作台改好了） */
+  open: number
   /** 其中图片或标注文件读不出来、没有比的帧数 */
   unreadable: number
   /** 比过的标注框数 */
@@ -253,6 +265,7 @@ export interface LabelCheckJobWire {
   /** 模型里没有对应的类别：它们的标注框没有比 */
   skipped_class_ids: number[]
   skipped_boxes: number
+  /** 检查时比出来的各种差异各多少处：之后处理了也不变 */
   counts: Record<LabelDifferenceWire, number>
   /** 只列出现过的类别 */
   classes: LabelCheckClassWire[]
@@ -268,7 +281,7 @@ export interface LabelCheckResponseWire {
   job: LabelCheckJobWire | null
 }
 
-/** POST /api/label-check：不写任何标注文件。 */
+/** POST /api/label-check：检查本身不写任何标注文件。 */
 export interface StartLabelCheckRequestWire {
   model_path: string
   confidence: number
@@ -278,6 +291,9 @@ export interface StartLabelCheckRequestWire {
 }
 
 export interface LabelCheckDifferenceWire {
+  /** 这一处在这一帧里的编号：处理时用它指这一处，这一帧重新比过也不变 */
+  id: number
+  state: LabelFixStateWire
   kind: LabelDifferenceWire
   /** 标注的框；missing 时为 null */
   label: BoxWire | null
@@ -292,18 +308,43 @@ export interface LabelCheckFrameWire {
   index: number
   /** 这一帧差多少：各处差异的分量之和；列表按它从大到小排 */
   score: number
-  /** 检查之后这一帧的标注改过了（或跳过、删掉了） */
+  /** 检查之后这一帧的标注变过（在结果页上按模型改的，或在别处改的）：differences 是按现在的标注重新比出来的 */
   changed: boolean
+  /** 这一帧不再是已标注的帧（删掉了、跳过了，或标注文件读不出来）：没有可处理的，differences 为空 */
+  gone: boolean
+  /** 现在还差着的（open、kept）和按模型改过的（applied）；在别处改好了的那几处不再列，所以可能是空的 */
   differences: LabelCheckDifferenceWire[]
 }
 
-/** GET /api/label-check/frames：有差异的帧，差得多的在前。 */
+/**
+ * GET /api/label-check/frames：有差异的帧，差得多的在前。顺序和 kind、class_id、video_key 的筛选看检查时比出来的
+ * 差异：处理过的帧留在原来的位置；open_only=true 只列还有差异没处理的。
+ */
 export interface LabelCheckFramesResponseWire {
   ok: true
   /** 符合筛选的帧数 */
   total: number
   offset: number
+  /** 对不上的帧里现在还有差异没处理的帧数（不管筛选）；这一页的帧刚重新比过，比 job.open 新 */
+  open: number
   frames: LabelCheckFrameWire[]
+}
+
+/**
+ * POST /api/label-check/frames/{key}/{index}：在结果页上处理一帧的几处差异。apply 和撤销 apply 会改这一帧的标注
+ * 文件；keep 只记在这次检查的结果里。differences 不给：这一帧里能做这个动作的每一处。
+ */
+export interface ChangeLabelCheckFrameRequestWire {
+  action: LabelFixActionWire
+  differences?: number[] | null
+}
+
+export interface LabelCheckFrameResponseWire {
+  ok: true
+  /** 这一帧现在的样子 */
+  frame: LabelCheckFrameWire
+  /** 这次检查现在的汇总（open 变了） */
+  job: LabelCheckJobWire
 }
 
 // -- /api/dataset ---------------------------------------------------------------------------
@@ -509,6 +550,11 @@ export type WhackEffectRoleWire = 'kill_self' | 'kill_other'
 export type WhackResultWire = 'killed' | 'stolen' | 'escaped' | 'uncertain'
 export type WhackHoleStateWire = 'empty' | 'confirmed' | 'hitting' | 'beaten' | 'ended' | 'cooldown'
 export type WhackKeyframeModeWire = 'all' | 'uncertain' | 'none'
+
+/** 「不确定的画面」可以选的原因：一只动物记成不确定的原因，和后端 config.UNCERTAIN_REASONS 一样。 */
+export type WhackUncertainReasonWire =
+  | 'vanished_early' | 'type_unclear' | 'stood_up' | 'boss_unresolved' | 'contested_effect' | 'no_clicks' | 'hidden'
+  | 'scene_change' | 'frame_gap' | 'max_clicks' | 'tap_failed' | 'tap_blocked' | 'started_midway' | 'stopped' | 'left'
 export type WhackEffectFilterWire = 'all' | 'kill_self' | 'kill_other'
 export type WhackEngineStateWire = 'idle' | 'connecting' | 'connected' | 'error'
 export type WhackCalibrationStatusWire = 'running' | 'computing' | 'done' | 'failed'
@@ -596,6 +642,16 @@ export type WhackConfigWire = {
   /** At most this many frames of a session. */
   lowconf_max_frames: number
   /**
+   * 不确定的画面：点击时，记成不确定、原因在 uncertain_reasons 里的动物，它的原始画面（不带框：第一帧没看到它的
+   * 那一张、确认出现时的那一张，带特效的再加特效那一张）自动放进保存位置，每次点击一个视频，不带标注。
+   * 和 keyframes 各管各的。
+   */
+  uncertain_frames: boolean
+  /** 不确定的画面：每次点击最多放几张（点击时放的；「把记录里的放进来」不算在内）。 */
+  uncertain_max_frames: number
+  /** 不确定的画面：只放这些原因的；点击时和「把记录里的放进来」都按它。 */
+  uncertain_reasons: WhackUncertainReasonWire[]
+  /**
    * 自动倍率: while tapping, the game's stake is kept at stake_low, and raised to stake_boss while we are alone
    * at the table with a boss up.
    */
@@ -617,7 +673,7 @@ export type WhackConfigWire = {
 
 /**
  * PUT /api/whack/config：只传要改的；class_roles、class_life_ms、class_wait_ms 整张替换（没列出的类别用默认的
- * 作用、出场时长和出来后先等的时间）。
+ * 作用、出场时长和出来后先等的时间）。uncertain_reasons 也整张替换（给空的就是哪种原因都不放）。
  */
 export type WhackConfigPatchWire = Partial<WhackConfigWire>
 
@@ -1507,4 +1563,6 @@ export interface WhackUncertainFramesResponseWire {
   before_start: number
   missing: number
   other_size: number
+  /** 记成不确定的原因不在设置的 uncertain_reasons 里：不放。 */
+  other_reason: number
 }

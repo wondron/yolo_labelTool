@@ -87,8 +87,9 @@ def build_state(settings: Settings) -> ApplicationState:
     # 低置信度截图写入保存位置，写入时使用当时正在使用的保存位置
     whack.hard.sink = lambda frame: keep_hard_frames.keep(workspaces.require(), frame)
     keep_uncertain_frames = KeepUncertainFramesUseCase(videos, settings.video)
-    # 记成不确定的动物的原始画面也一样：放进当时正在使用的保存位置
-    whack.store.uncertain_sink = lambda shots: keep_uncertain_frames.keep(workspaces.require(), shots)
+    # 记成不确定的动物的原始画面也一样：放进当时正在使用的保存位置，一个场次最多放设置里的那么多张
+    whack.store.uncertain_sink = lambda shots: keep_uncertain_frames.keep(
+        workspaces.require(), shots, limit=whack.config.uncertain_max_frames)
     return ApplicationState(
         settings=settings,
         workspaces=workspaces,

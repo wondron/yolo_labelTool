@@ -776,6 +776,10 @@ class ClipCase(WhackCase):
         self.assertEqual(image.status_code, 200)
         self.assertEqual(image.content[:2], b"\xff\xd8")
         self.assertEqual(self.client.get("/api/videos").json()["videos"][0]["key"], video["key"])
+        # 没有视频文件：记的大小是这些帧一共多大
+        sizes = {index: len(self.client.get(f"/api/videos/{video['key']}/frames/{index}/image").content)
+                 for index in indexes}
+        self.assertEqual((video["source"], video["size_bytes"]), ("whack_clip", sum(sizes.values())))
 
         # 只保留了一次：在帧再次到来之前没有可保留的
         self.assertEqual(self.status()["clip"]["frames"], 0)
@@ -784,6 +788,10 @@ class ClipCase(WhackCase):
         self.add_classes("老鼠")
         self.annotate(video["key"], indexes[0], [box()])
         self.assertEqual(self.client.get("/api/videos").json()["videos"][0]["done_count"], 1)
+        # 删掉几帧，大小跟着变小
+        response = self.client.post(f"/api/videos/{video['key']}/frames/delete", json={"indexes": indexes[:2]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["video"]["size_bytes"], sum(sizes[index] for index in indexes[2:]))
 
     def test_kept_again_while_connected(self) -> None:
         self.connect(FakeGame(script=[]))

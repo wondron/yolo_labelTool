@@ -1,6 +1,7 @@
 import {
-  FRACTION_KEYS, clampTunable, parseLifetime, parseWait, type WhackClass, type WhackClassRole, type WhackConfig,
-  type WhackConfigState, type WhackKeyframeMode, type WhackNumberKey, type WhackStakeMethod,
+  FRACTION_KEYS, clampTunable, parseLifetime, parseWait, uncertainReasonsOf, type WhackClass, type WhackClassRole,
+  type WhackConfig, type WhackConfigState, type WhackKeyframeMode, type WhackNumberKey, type WhackStakeMethod,
+  type WhackUncertainReason,
 } from '../../entities/whack'
 
 /** The pages of the parameters panel: four of numbers and choices, one of the model's classes. */
@@ -29,6 +30,8 @@ export interface ParamSection {
   keyframes?: true
   /** 低置信度截图 on or off comes before the numbers here: they are what it keeps. */
   lowconf?: true
+  /** 不确定的画面：开关在这里的数字前面，只放哪些原因的那一组勾选在数字后面。 */
+  uncertain?: true
   /**
    * 自动倍率. rule: on or off and its two stakes come before the number here; method: how the stake is changed
    * is the one setting here.
@@ -206,6 +209,23 @@ export const PARAM_SECTIONS: Readonly<Record<ParamTab, readonly ParamSection[]>>
         + '只影响存图：点哪只照旧只看「点击」页「检测」里的置信度下限。',
     },
     {
+      title: '不确定的画面',
+      uncertain: true,
+      fields: [
+        { key: 'uncertainMaxFrames', label: '每次点击最多放', unit: '张',
+          hint: '只数点击时放进去的，放满以后这一次点击就不再放；在标注里删掉的不退回名额，「把记录里的放进来」不算在内' },
+      ],
+      note: '点击时，一只动物记成不确定、原因又是下面勾选了的，就把它的原始画面（不带框）放进当前保存位置：'
+        + '第一帧没看到它的那一张（模型漏认或认成别的那一帧，最值得标；跟踪器有这一帧时才有）、确认出现时的那一张，'
+        + '带特效的再加特效那一张。每次点击存成一个视频「打地鼠不确定 第几次 + 时间」，在数据页和标注工作台里都能看到；'
+        + '落在同一个 0.1 秒里的几张只放一张，放进来的画面没有标注，可以先用自动标注标一遍再确认。'
+        + '和上面的「关键帧截图」各管各的：关键帧不存，这里也照样放。'
+        + '数据页「不确定的画面」里的「把记录里的放进来」也只放勾选了原因的，但不看这里的开关和上限；'
+        + '它放的是关键帧里「出现」那一张，没存关键帧的记录放不了。'
+        + '原因里前四种可能是模型漏认、认错造成的，默认只勾了它们；其余的（换场景、开始或停止时还在场、画面被挡住、'
+        + '点击没到……）多半和模型认得准不准无关。',
+    },
+    {
       title: '保留数据',
       fields: [
         { key: 'clipSeconds', label: '内存里保留最近', unit: '秒', hint: '点「保留数据」时存下的就是这么长' },
@@ -278,6 +298,10 @@ export interface SettingsEdits {
   keyframes: WhackKeyframeMode | null
   /** 低置信度截图 on or off; null while untouched. */
   lowconf: boolean | null
+  /** 不确定的画面：点击时放不放；没动过时为 null。 */
+  uncertainFrames: boolean | null
+  /** 不确定的画面：选了的原因，整张列表（按固定的顺序）；没动过时为 null。 */
+  uncertainReasons: readonly WhackUncertainReason[] | null
   /** 自动倍率 on or off, its stakes and how the stake is changed; null while untouched. */
   stakeAuto: boolean | null
   stakeLow: number | null
@@ -294,9 +318,12 @@ export interface SettingsEdits {
 }
 
 export const NO_EDITS: SettingsEdits = {
-  texts: {}, keyframes: null, lowconf: null, stakeAuto: null, stakeLow: null, stakeBoss: null, stakeDragon: null,
-  stakeMethod: null, roles: {}, lives: {}, waits: {},
+  texts: {}, keyframes: null, lowconf: null, uncertainFrames: null, uncertainReasons: null, stakeAuto: null,
+  stakeLow: null, stakeBoss: null, stakeDragon: null, stakeMethod: null, roles: {}, lives: {}, waits: {},
 }
+
+/** 「不确定的画面」里不是数字的两项在页面上的 id：开关，和原因那一组。 */
+export const UNCERTAIN_FIELD_IDS = { on: 'wk-param-uncertain-frames', reasons: 'wk-param-uncertain-reasons' } as const
 
 /** The ids of the settings of 自动倍率 that are picked, not typed. */
 export const STAKE_FIELD_IDS = {
@@ -372,6 +399,37 @@ export function withKeyframes(edits: SettingsEdits, mode: WhackKeyframeMode, sta
 
 export function withLowconf(edits: SettingsEdits, on: boolean, state: WhackConfigState): SettingsEdits {
   return { ...edits, lowconf: on === state.config.lowconf ? null : on }
+}
+
+/** 不确定的画面：点击时放不放；和保存的一样就不算改动。 */
+export function withUncertainFrames(edits: SettingsEdits, on: boolean, state: WhackConfigState): SettingsEdits {
+  return { ...edits, uncertainFrames: on === state.config.uncertainFrames ? null : on }
+}
+
+function sameReasons(a: readonly WhackUncertainReason[], b: readonly WhackUncertainReason[]): boolean {
+  const [left, right] = [uncertainReasonsOf(a), uncertainReasonsOf(b)]
+  return left.length === right.length && left.every((reason, index) => reason === right[index])
+}
+
+/** 不确定的画面：现在选着的原因（没动过就是保存的）。 */
+export function pickedUncertainReasons(edits: SettingsEdits, state: WhackConfigState): readonly WhackUncertainReason[] {
+  return edits.uncertainReasons ?? state.config.uncertainReasons
+}
+
+/** 不确定的画面：选了这些原因（整张列表）；和保存的一样就不算改动。 */
+export function withUncertainReasons(
+  edits: SettingsEdits, reasons: readonly WhackUncertainReason[], state: WhackConfigState,
+): SettingsEdits {
+  const next = uncertainReasonsOf(reasons)
+  return { ...edits, uncertainReasons: sameReasons(next, state.config.uncertainReasons) ? null : next }
+}
+
+/** 不确定的画面：勾上或去掉一种原因。 */
+export function withUncertainReason(
+  edits: SettingsEdits, reason: WhackUncertainReason, on: boolean, state: WhackConfigState,
+): SettingsEdits {
+  const now = pickedUncertainReasons(edits, state)
+  return withUncertainReasons(edits, on ? [...now, reason] : now.filter(entry => entry !== reason), state)
 }
 
 export function withStakeAuto(edits: SettingsEdits, on: boolean, state: WhackConfigState): SettingsEdits {
@@ -486,6 +544,11 @@ export function markTabs(edits: SettingsEdits, state: WhackConfigState): Record<
   if (edits.keyframes !== null && edits.keyframes !== state.config.keyframes) marks.picture.changed += 1
   if (edits.lowconf !== null && edits.lowconf !== state.config.lowconf) marks.picture.changed += 1
   if (lowconfBandProblem(edits, state) !== null) marks.picture.invalid += 1
+  if (edits.uncertainFrames !== null && edits.uncertainFrames !== state.config.uncertainFrames) marks.picture.changed += 1
+  // 原因那一组算一项：改了几种都是一张列表
+  if (edits.uncertainReasons !== null && !sameReasons(edits.uncertainReasons, state.config.uncertainReasons)) {
+    marks.picture.changed += 1
+  }
   if (edits.stakeAuto !== null && edits.stakeAuto !== state.config.stakeAuto) marks.stake.changed += 1
   if (edits.stakeLow !== null && edits.stakeLow !== state.config.stakeLow) marks.stake.changed += 1
   if (edits.stakeBoss !== null && edits.stakeBoss !== state.config.stakeBoss) marks.stake.changed += 1
@@ -542,7 +605,7 @@ export function firstInvalid(edits: SettingsEdits, state: WhackConfigState): { t
 
 /**
  * 要发出去的：只有存下来会和现在不一样的。作用、出场时长和出来后先等都整张表发（后端整张替换），
- * 没改的类别照保存的发。
+ * 没改的类别照保存的发；「不确定的画面」的原因也是整张列表发。
  */
 export function buildPatch(edits: SettingsEdits, state: WhackConfigState): Partial<WhackConfig> {
   const patch: Partial<WhackConfig> = {}
@@ -554,6 +617,12 @@ export function buildPatch(edits: SettingsEdits, state: WhackConfigState): Parti
   }
   if (edits.keyframes !== null && edits.keyframes !== state.config.keyframes) patch.keyframes = edits.keyframes
   if (edits.lowconf !== null && edits.lowconf !== state.config.lowconf) patch.lowconf = edits.lowconf
+  if (edits.uncertainFrames !== null && edits.uncertainFrames !== state.config.uncertainFrames) {
+    patch.uncertainFrames = edits.uncertainFrames
+  }
+  if (edits.uncertainReasons !== null && !sameReasons(edits.uncertainReasons, state.config.uncertainReasons)) {
+    patch.uncertainReasons = uncertainReasonsOf(edits.uncertainReasons)
+  }
   if (edits.stakeAuto !== null && edits.stakeAuto !== state.config.stakeAuto) patch.stakeAuto = edits.stakeAuto
   if (edits.stakeLow !== null && edits.stakeLow !== state.config.stakeLow) patch.stakeLow = edits.stakeLow
   if (edits.stakeBoss !== null && edits.stakeBoss !== state.config.stakeBoss) patch.stakeBoss = edits.stakeBoss
