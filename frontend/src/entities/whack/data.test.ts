@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackDataResponseWire, WhackDataSessionRowWire, WhackTrashEntryWire } from '../../shared/api'
-import { toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, toWhackTrashEntry } from './data'
+import {
+  toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, toWhackTrashEntry, toWhackUncertainImport,
+} from './data'
 
 function session(patch: Partial<WhackDataSessionRowWire> = {}): WhackDataSessionRowWire {
   return {
@@ -108,5 +110,19 @@ describe('数据管理', () => {
     expect(toSelectionBody({ scope: 'range', start: null, end: '2026-12-08T12:03:00' }))
       .toEqual({ scope: 'range', end: '2026-12-08T12:03:00' })
     expect(toSelectionBody({ scope: 'range', start: '2026-12-08T12:00', end: '' })).toEqual({ scope: 'range', start: '2026-12-08T12:00' })
+  })
+})
+
+describe('不确定的画面', () => {
+  it('reads what went in and why the rest did not', () => {
+    expect(toWhackUncertainImport({
+      ok: true, videos: 3, added: 120, existing: 40, before_start: 5, missing: 1, other_size: 0,
+    })).toEqual({ videos: 3, added: 120, existing: 40, beforeStart: 5, missing: 1, otherSize: 0 })
+  })
+
+  it('rejects a body that is not the contract', () => {
+    expect(toWhackUncertainImport({ ok: true, videos: 3, existing: 0 })).toBeNull()
+    expect(toWhackUncertainImport({ ok: true, videos: -1, added: 0, existing: 0 })).toBeNull()
+    expect(toWhackUncertainImport(null)).toBeNull()
   })
 })

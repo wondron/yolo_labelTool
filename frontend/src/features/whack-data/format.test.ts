@@ -3,7 +3,7 @@ import type { WhackDataPart, WhackDataPreview, WhackDataSession, WhackTrashEntry
 import {
   afterStartText, busyText, countedSeconds, entrySessions, entrySizeText, entryTitle, lowconfRuleText, momentText,
   outcomesOfSession, partText, picturesText, previewText, rangeProblem, recordsPhrase, recordsText, sessionText,
-  sessionsText, shotOf, spanText, toInputEnd, toInputValue, toInstant, windowRange,
+  sessionsText, shotOf, spanText, toInputEnd, toInputValue, toInstant, uncertainImportText, windowRange,
 } from './format'
 
 // Moments without a zone are local time, like the page shows them: the tests read the same anywhere
@@ -186,5 +186,18 @@ describe('低置信度截图', () => {
     expect(lowconfRuleText(rule)).toContain('不低于 0.15、低于 0.50')
     expect(lowconfRuleText(rule)).toContain('至少隔 2 秒，每次点击最多 500 张')
     expect(lowconfRuleText({ ...rule, lowconf: false })).toBe('现在是关闭的：点击时不存。')
+  })
+})
+
+describe('不确定的画面', () => {
+  const none = { videos: 0, added: 0, existing: 0, beforeStart: 0, missing: 0, otherSize: 0 }
+
+  it('says what went in and why the rest did not', () => {
+    expect(uncertainImportText({ ...none, videos: 25, added: 1519, existing: 407, beforeStart: 86 }))
+      .toBe('放进了 1,519 张（25 次点击）；同一帧已经有了的 407 张、开始点击之前的 86 张没放。')
+    expect(uncertainImportText({ ...none, videos: 1, added: 2 })).toBe('放进了 2 张（1 次点击）。')
+    expect(uncertainImportText({ ...none, existing: 3, missing: 1, otherSize: 2 }))
+      .toBe('没有新的可放；同一帧已经有了的 3 张、关键帧文件不在了的 1 张、画面尺寸不一样的 2 张没放。')
+    expect(uncertainImportText(none)).toBe('没有新的可放。')
   })
 })

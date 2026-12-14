@@ -1,8 +1,8 @@
 """打地鼠：/api/whack。循环在后端运行；页面只显示它并操控它。
 
 REST 用于命令、配置、洞校准、动作和触发条件（以及手动操作设备来
-录制动作）、记录、数据管理（把记录从数据库移入回收站，以及移回）和保留数据（把
-屏幕最近几秒写入保存位置，以便标注）；一个 WebSocket 每秒推送几次
+录制动作）、记录、数据管理（把记录从数据库移入回收站，以及移回；把记成不确定的画面放进保存位置）和
+保留数据（把屏幕最近几秒写入保存位置，以便标注）；一个 WebSocket 每秒推送几次
 状态；一个 MJPEG 流，传输画上了洞和检测结果的帧。
 """
 
@@ -56,6 +56,7 @@ from app.schemas.whack import (
     WhackStatsResponse,
     WhackStatusResponse,
     WhackTrendResponse,
+    WhackUncertainFramesResponse,
 )
 from app.services.whack.calibrate import reading_order
 from app.services.whack.cleanup import Selection, selection
@@ -517,6 +518,18 @@ def post_data_restore(state: StateDep, name: str) -> WhackDataChangeResponse:
                responses=error_statuses(404, 409, 500))
 def delete_data_trash_entry(state: StateDep, name: str) -> WhackDataChangeResponse:
     return _data_changed(state, discarded=state.whack.discard_records(name))
+
+
+@router.post("/api/whack/data/uncertain-frames", response_model=WhackUncertainFramesResponse,
+             summary="Put the pictures of the uncertain moles into the save directory",
+             description="把记录里每只记成不确定的动物「确认出现时」的关键帧（这一张没有画框）放进当前保存位置，"
+                         "每次点击一个视频（「打地鼠不确定 第N次 …」），帧号是开始点击后的第几个 0.1 秒，不带标注。"
+                         "另外两张关键帧画着框和点击位置，不放。可以重复做：已经有的、在页面上删掉了的、同一个 0.1 秒里"
+                         "已经有一张的都不再放；开始点击之前的画面不放。点击进行中也可以。",
+             responses=error_statuses(500, 503, 507))
+def post_data_uncertain_frames(state: StateDep, workspace: WorkspaceDep) -> WhackUncertainFramesResponse:
+    result = state.keep_uncertain_frames.import_records(workspace, state.whack.store.uncertain_keyframes())
+    return WhackUncertainFramesResponse.model_validate(result.to_json())
 
 
 @router.delete("/api/whack/data/trash", response_model=WhackDataChangeResponse, summary="Empty the trash",

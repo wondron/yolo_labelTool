@@ -1,7 +1,7 @@
 import type {
   WhackDataBusyWire, WhackDataChangeResponseWire, WhackDataPartWire, WhackDataPreviewResponseWire,
   WhackDataResponseWire, WhackDataScopeWire, WhackDataSelectionWire, WhackDataSessionRowWire, WhackDataTotalsWire,
-  WhackTrashEntryWire,
+  WhackTrashEntryWire, WhackUncertainFramesResponseWire,
 } from '../../shared/api'
 import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../shared/lib'
 import { listOf, toWhackSessionRow, type WhackSessionRow } from './model'
@@ -203,6 +203,33 @@ export function toWhackDataChange(value: unknown): WhackDataChange | null {
   const entry = body.entry === null || body.entry === undefined ? null : toWhackTrashEntry(body.entry)
   if (body.entry !== null && body.entry !== undefined && entry === null) return null
   return { ...data, entry, discarded: asCount(body.discarded) ?? 0 }
+}
+
+/** 从记录里把不确定的画面放进保存位置：放了几张，没放的各是为什么。 */
+export interface WhackUncertainImport {
+  /** 放进了画面的视频（每次点击一个）。 */
+  videos: number
+  added: number
+  /** 已经在保存位置里（同一帧，或同一个 0.1 秒里的另一帧），或在页面上删掉了。 */
+  existing: number
+  /** 开始点击之前的画面。 */
+  beforeStart: number
+  /** 关键帧文件不在了或读不出来。 */
+  missing: number
+  /** 画面尺寸和那次点击的视频不一样。 */
+  otherSize: number
+}
+
+export function toWhackUncertainImport(value: unknown): WhackUncertainImport | null {
+  const body = untrusted<WhackUncertainFramesResponseWire>(value)
+  const videos = asCount(body?.videos)
+  const added = asCount(body?.added)
+  const existing = asCount(body?.existing)
+  if (videos === null || added === null || existing === null) return null
+  return {
+    videos, added, existing, beforeStart: asCount(body?.before_start) ?? 0, missing: asCount(body?.missing) ?? 0,
+    otherSize: asCount(body?.other_size) ?? 0,
+  }
 }
 
 function toPart(value: unknown): WhackDataPart | null {

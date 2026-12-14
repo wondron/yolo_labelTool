@@ -17,6 +17,7 @@ from app.services.extract_frames import ExtractFramesUseCase
 from app.services.import_clip import ImportClipUseCase
 from app.services.import_video import ImportVideoUseCase
 from app.services.keep_hard_frames import KeepHardFramesUseCase
+from app.services.keep_uncertain_frames import KeepUncertainFramesUseCase
 from app.services.label_check import LabelCheckUseCase
 from app.services.train_export import TrainExportEngine, build_engine
 from app.services.video_detect import VideoDetectEngine, build_engine as build_video_detect_engine
@@ -40,6 +41,7 @@ class ApplicationState:
     import_video: ImportVideoUseCase
     import_clip: ImportClipUseCase  # 打地鼠的保留数据
     keep_hard_frames: KeepHardFramesUseCase  # 打地鼠的低置信度截图
+    keep_uncertain_frames: KeepUncertainFramesUseCase  # 打地鼠记成不确定的动物的画面
     build_dataset: BuildDatasetUseCase
     auto_label: AutoLabelUseCase
     auto_label_worker: AutoLabelWorker
@@ -84,6 +86,9 @@ def build_state(settings: Settings) -> ApplicationState:
     keep_hard_frames = KeepHardFramesUseCase(videos, labels, classes, settings.video)
     # 低置信度截图写入保存位置，写入时使用当时正在使用的保存位置
     whack.hard.sink = lambda frame: keep_hard_frames.keep(workspaces.require(), frame)
+    keep_uncertain_frames = KeepUncertainFramesUseCase(videos, settings.video)
+    # 记成不确定的动物的原始画面也一样：放进当时正在使用的保存位置
+    whack.store.uncertain_sink = lambda shots: keep_uncertain_frames.keep(workspaces.require(), shots)
     return ApplicationState(
         settings=settings,
         workspaces=workspaces,
@@ -95,6 +100,7 @@ def build_state(settings: Settings) -> ApplicationState:
         import_video=ImportVideoUseCase(videos, worker, settings.video),
         import_clip=ImportClipUseCase(videos, settings.video),
         keep_hard_frames=keep_hard_frames,
+        keep_uncertain_frames=keep_uncertain_frames,
         build_dataset=BuildDatasetUseCase(videos, labels, classes),
         auto_label=auto_label,
         auto_label_worker=auto_label_worker,

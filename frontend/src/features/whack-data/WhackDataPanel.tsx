@@ -20,19 +20,24 @@ import {
 import { KeyframeGallery } from './KeyframeGallery'
 import { LowconfPanel } from './LowconfPanel'
 import { PurgeDialog, type PurgeAsk } from './PurgeDialog'
+import { UncertainPanel } from './UncertainPanel'
 import '../../components/management.css'
 import './whack-data.css'
 
 /** While the records cannot be changed (tapping, or tidied from elsewhere), the page reads again this often. */
 const LIVE_REFRESH_MS = 5000
 
-/** The records with the trash; the pictures the loop kept of each mole; the frames the model was unsure of. */
-type DataTab = 'records' | 'keyframes' | 'lowconf'
+/**
+ * The records with the trash; the pictures the loop kept of each mole; the frames the model was unsure of;
+ * 不确定的画面：记成不确定的动物的画面，放进保存位置去标注。
+ */
+type DataTab = 'records' | 'keyframes' | 'lowconf' | 'uncertain'
 
 const TABS: readonly { key: DataTab; label: string }[] = [
   { key: 'records', label: '记录' },
   { key: 'keyframes', label: '自动截图' },
   { key: 'lowconf', label: '低置信度截图' },
+  { key: 'uncertain', label: '不确定的画面' },
 ]
 
 const TAB_KEY = 'yolo26-annotation.whack-data-tab'
@@ -342,6 +347,7 @@ export function WhackDataPanel({ onLive, onSettings, onAnnotate, onReview, reque
         {tab === 'lowconf' && (
           <LowconfPanel onLive={onLive} onSettings={onSettings} onAnnotate={onAnnotate} onReview={onReview} />
         )}
+        {tab === 'uncertain' && <UncertainPanel onSettings={onSettings} onAnnotate={onAnnotate} onReview={onReview} />}
         {tab === 'records' && (
           <>
           <div className="mg-page-toolbar wd-toolbar">

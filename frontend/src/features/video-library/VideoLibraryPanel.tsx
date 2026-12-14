@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ArrowRight, CheckCircle2, Film, Images, Info, LoaderCircle, Plus, Search, Tags, Trash2, TriangleAlert, X, XCircle } from 'lucide-react'
 import { Dialog } from '../../components/Dialog'
 import { frameThumbUrl } from '../../entities/frame'
-import { VIDEO_STATUS_TEXT, deleteVideo, isExtracting, isLowconfVideo, type Video } from '../../entities/video'
+import { VIDEO_STATUS_TEXT, deleteVideo, isExtracting, pictureSourceText, type Video } from '../../entities/video'
 import { errorMessage } from '../../shared/api'
 import { formatBytes, formatDuration } from '../../shared/lib'
 import { EmptyState, Metric } from '../../shared/ui'
@@ -28,9 +28,9 @@ function VideoCard({ video, onAnnotate, onDelete }: { video: Video; onAnnotate: 
       : <img src={frameThumbUrl(video.key, video.coverIndex)} alt="" loading="lazy" />}</div>
     <div className="mg-card-body">
       <strong title={video.name}>{video.name}</strong>
-      {isLowconfVideo(video) ? <>
+      {pictureSourceText(video) !== null ? <>
         <span>{video.width}×{video.height} · {formatBytes(video.sizeBytes)}</span>
-        <span>打地鼠低置信度截图 · 共 {video.frameCount} 张{video.skippedCount > 0 && ` · 跳过 ${video.skippedCount}`}</span>
+        <span>{pictureSourceText(video)} · 共 {video.frameCount} 张{video.skippedCount > 0 && ` · 跳过 ${video.skippedCount}`}</span>
       </> : <>
         <span>{video.durationSeconds > 0 && `${formatDuration(video.durationSeconds)} · `}{video.width}×{video.height} · {formatBytes(video.sizeBytes)}</span>
         <span>每 {video.intervalSeconds} 秒一帧 · 共 {video.frameCount} 帧{video.skippedCount > 0 && ` · 跳过 ${video.skippedCount}`}</span>
@@ -101,7 +101,7 @@ export function VideoLibraryPanel({ onAnnotate, onImport }: { onAnnotate: (key: 
 
     {removing && <Dialog title="删除视频" dismissDisabled={busy} onClose={() => setRemoving(null)}>
       <div className="dialog-content">
-        <p>确定删除「{removing.name}」吗？会删除{isLowconfVideo(removing) ? '这' : '抽出的 '}{removing.frameCount} 张图片{removing.doneCount > 0 && <>和 <strong>{removing.doneCount} 张图片的标注</strong></>}，不能恢复。{isLowconfVideo(removing) ? '' : '你电脑上的原视频不受影响。'}</p>
+        <p>确定删除「{removing.name}」吗？会删除{pictureSourceText(removing) !== null ? '这' : '抽出的 '}{removing.frameCount} 张图片{removing.doneCount > 0 && <>和 <strong>{removing.doneCount} 张图片的标注</strong></>}，不能恢复。{pictureSourceText(removing) !== null ? '' : '你电脑上的原视频不受影响。'}</p>
         {error && <p className="mg-field-error" role="alert">{error}</p>}
         <div className="dialog-actions">
           <button type="button" className="mg-btn mg-secondary" data-dialog-initial-focus disabled={busy} onClick={() => setRemoving(null)}>取消</button>

@@ -3,9 +3,9 @@
     videos/<key>.json                关于该视频已知的内容
     images/<key>/<key>_000123.jpg    它的第 123 帧
 
-「视频」也可以是从打地鼠保留下来的片段（保留数据，app.services.import_clip），或模型
-不确定的某个场次的帧（低置信度截图，app.services.keep_hard_frames）：没有视频文件的帧，
-编号方式相同。
+「视频」也可以是从打地鼠保留下来的片段（保留数据，app.services.import_clip）、模型
+不确定的某个场次的帧（低置信度截图，app.services.keep_hard_frames），或某个场次里记成不确定的
+那些动物的画面（app.services.keep_uncertain_frames）：没有视频文件的帧，编号方式相同。
 """
 
 from __future__ import annotations
@@ -48,11 +48,12 @@ class VideoRecord:
     warning: str | None = None  # 虽然已完成，但用户应该知道的一些情况
     # 在页面上删除的帧，升序：再次导入同一个视频不会把它们带回来
     deleted_frames: tuple[int, ...] = ()
-    # 帧不是来自视频文件时的来源：SOURCE_LOWCONF；其他情况为 None
+    # 帧不是来自视频文件时的来源：SOURCE_LOWCONF、SOURCE_UNCERTAIN；其他情况为 None
     source: str | None = None
 
 
 SOURCE_LOWCONF = "whack_lowconf"  # 打地鼠的低置信度截图
+SOURCE_UNCERTAIN = "whack_uncertain"  # 打地鼠记成不确定的动物的画面
 
 
 def make_key(name: str, sha256: str) -> str:

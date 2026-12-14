@@ -1,8 +1,8 @@
 import { apiUrl, checked, requestJson } from '../../shared/api'
 import { toWhackBalance, type WhackBalanceCurve } from './balance'
 import {
-  toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, type WhackData, type WhackDataChange,
-  type WhackDataPreview, type WhackDataSelection,
+  toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, toWhackUncertainImport, type WhackData,
+  type WhackDataChange, type WhackDataPreview, type WhackDataSelection, type WhackUncertainImport,
 } from './data'
 import { toFlowsBody, toOperateBody, toWhackFlows, type WhackFlowBook, type WhackFlowStep } from './flows'
 import { toStakeBody, type WhackStakeMethod } from './stake'
@@ -213,6 +213,14 @@ export async function discardWhackTrash(name: string | null): Promise<WhackDataC
   const action = name === null ? '清空回收站' : '彻底删除'
   const path = name === null ? '/api/whack/data/trash' : `/api/whack/data/trash/${encodeURIComponent(name)}`
   return checked(toWhackDataChange(await requestJson(path, { method: 'DELETE', action })), action)
+}
+
+/** 把记录里记成不确定的动物「确认出现时」的画面放进当前保存位置，每次点击一个视频；放过的不会再放。 */
+export async function putWhackUncertainFrames(): Promise<WhackUncertainImport> {
+  const action = '放进不确定的画面'
+  return checked(toWhackUncertainImport(await requestJson('/api/whack/data/uncertain-frames', {
+    method: 'POST', action,
+  })), action)
 }
 
 /** 全部动作和触发条件。 */

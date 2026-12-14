@@ -5,8 +5,9 @@
 kill_other）；escaped 是超时（超时）。下面的读取按这四种结果来表述。
 
 一个写入线程独占写入连接：循环通过队列交出记录，从不
-等待磁盘。关键帧（JPEG，在数据库旁边）由同一个线程写入。读取方
-（统计接口）打开自己的连接；WAL 使它们可以在写入的同时读取。
+等待磁盘。关键帧（JPEG，在数据库旁边）由同一个线程写入。记成不确定、保留了关键帧的动物，它的原始画面
+（不带框）在提交之后也由这个线程交给 uncertain_sink，放进保存位置去标注（app.services.keep_uncertain_frames）。
+读取方（统计接口）打开自己的连接；WAL 使它们可以在写入的同时读取。
 
 每个 t_* 都是记录它的后端进程的 time.perf_counter() 秒：在一个场次内可比较
 （sessions.t_start 在同一个时钟上），跨重启则不可比较。started_at 说明是什么时候，供人阅读。
@@ -237,6 +238,33 @@ class _Mole:
     created_at: str
     stake: int | None = None  # 我们打掉的大怪：打倒它时的倍率
     payout: float | None = None  # 没有结算页的大怪：按默认倍数记的倍数
+
+
+@dataclass(frozen=True, slots=True)
+class SessionClock:
+    """一个场次的开始：它的 t_* 从哪里算起。"""
+
+    session_id: int
+    started_at: str  # sessions.started_at：本地时间，ISO 8601
+    t_start: float
+
+
+@dataclass(frozen=True, slots=True)
+class UncertainShots:
+    """一只记成不确定的动物的原始画面（不带框），交给 uncertain_sink。"""
+
+    session: SessionClock
+    shots: tuple[tuple[float, np.ndarray], ...]  # (场次时钟上的时间, BGR 画面)：确认出现时、最后看到时、特效
+
+
+@dataclass(frozen=True, slots=True)
+class UncertainKeyframe:
+    """数据库里一只记成不确定的动物「确认出现时」的关键帧（这一张没有画框）。"""
+
+    session: SessionClock
+    mole_id: int
+    t: float  # t_confirm
+    path: Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -556,6 +584,10 @@ class WhackStore:
         self._gone: frozenset[int] = frozenset()
         # 在数据库之外（回收站）保存的最大场次 id、地鼠 id 和随机奖励 id：新的也要越过它们
         self.id_floor: Callable[[], tuple[int, int, int]] | None = None
+        # 记成不确定、保留了关键帧的动物的原始画面交给它（由应用接线）；None：不交
+        self.uncertain_sink: Callable[[UncertainShots], object] | None = None
+        self._handed: list[UncertainShots] = []  # 只有写入线程用：这一批提交之后交出去
+        self._sink_logged: str | None = None  # 上次记录的交付失败：重复的只记一次
 
     # -- 写入 ------------------------------------------------------------------------------
 
@@ -715,6 +747,9 @@ class WhackStore:
                     connection.commit()
                 except sqlite3.Error as exc:
                     self._failed(f"提交数据库失败：{exc}")
+                handed, self._handed = self._handed, []
+                for shots in handed:
+                    self._hand(shots)
                 for event in waiting:
                     event.set()
         finally:
@@ -763,8 +798,38 @@ class WhackStore:
                                 item.settled.session_id)
                 else:
                     self._write_mole(connection, item)
+                    self._collect_uncertain(connection, item)
         except (sqlite3.Error, OSError) as exc:
             self._failed(f"写入打地鼠记录失败：{exc}")
+
+    def _collect_uncertain(self, connection: sqlite3.Connection, item: _Mole) -> None:
+        """记成不确定、保留了关键帧的动物：它的原始画面留到这一批提交之后交给 uncertain_sink。"""
+        settled = item.settled
+        if self.uncertain_sink is None or not item.keyframes or settled.outcome is not MoleOutcome.UNCERTAIN:
+            return
+        shots = tuple((t, image) for t, image in ((settled.t_confirm, settled.image_appear),
+                                                  (settled.t_last_seen, settled.image_last),
+                                                  (settled.t_effect, settled.image_effect))
+                      if t is not None and image is not None)
+        row = connection.execute("SELECT started_at, t_start FROM sessions WHERE id = ?",
+                                 (settled.session_id,)).fetchone()
+        if shots and row is not None:
+            self._handed.append(UncertainShots(SessionClock(settled.session_id, row[0], row[1]), shots))
+
+    def _hand(self, shots: UncertainShots) -> None:
+        sink, error = self.uncertain_sink, None
+        if sink is None:
+            return
+        try:
+            sink(shots)
+        except errors.AppError as exc:
+            error = exc.detail
+        except Exception:  # noqa: BLE001 - 放不进保存位置不能影响记录
+            logger.exception("handing 不确定的画面 over failed")
+            error = "放进保存位置失败，请查看后端日志"
+        if error is not None and error != self._sink_logged:
+            logger.warning("不确定的画面 not kept: %s", error)
+        self._sink_logged = error
 
     def _keyframes(self, item: _Mole) -> dict[str, str | None]:
         settled = item.settled
@@ -1204,6 +1269,23 @@ class WhackStore:
         finally:
             connection.close()
         return [self._event(row) for row in rows]
+
+    def uncertain_keyframes(self) -> list[UncertainKeyframe]:
+        """每只记成不确定、保留了「确认出现时」关键帧的动物的那一张，按场次和时间排。"""
+        connection = self._reader()
+        if connection is None:
+            return []
+        try:
+            rows = connection.execute(
+                "SELECT m.id, m.session_id, m.t_confirm, m.keyframe_appear, s.started_at, s.t_start"
+                " FROM mole_events m JOIN sessions s ON s.id = m.session_id"
+                " WHERE m.outcome = 'uncertain' AND m.keyframe_appear IS NOT NULL"
+                " ORDER BY m.session_id, m.t_confirm, m.id").fetchall()
+        finally:
+            connection.close()
+        return [UncertainKeyframe(SessionClock(row["session_id"], row["started_at"], row["t_start"]), row["id"],
+                                  row["t_confirm"], self.directory / row["keyframe_appear"])
+                for row in rows]
 
     def known(self, mole_ids: Iterable[int]) -> set[int]:
         """这些地鼠中哪些在数据库里（少量 id：页面显示为最近的那些）。"""

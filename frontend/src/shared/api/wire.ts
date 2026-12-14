@@ -68,8 +68,11 @@ export interface VideoItemWire {
   suggested_count: number
   skipped_count: number
   cover_index: number | null
-  /** whack_lowconf: 打地鼠's 低置信度截图 (a session each; frame numbers count tenths of a second from its start). */
-  source?: 'whack_lowconf' | null
+  /**
+   * whack_lowconf：打地鼠的低置信度截图；whack_uncertain：打地鼠记成不确定的动物的画面。都是每次点击一个，
+   * 帧号是开始点击后的第几个 0.1 秒。
+   */
+  source?: 'whack_lowconf' | 'whack_uncertain' | null
 }
 
 export interface VideoListResponseWire {
@@ -1493,4 +1496,15 @@ export type WhackDataChangeResponseWire = WhackDataResponseWire & {
   /** Taken out: the new entry; brought back: the entry that was; thrown away: null. */
   entry: WhackTrashEntryWire | null
   discarded: number
+}
+
+/** POST /api/whack/data/uncertain-frames：从记录里把不确定的画面放进保存位置。 */
+export interface WhackUncertainFramesResponseWire {
+  ok: true
+  videos: number
+  added: number
+  existing: number
+  before_start: number
+  missing: number
+  other_size: number
 }

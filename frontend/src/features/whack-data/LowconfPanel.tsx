@@ -1,74 +1,17 @@
 import { useEffect, useState } from 'react'
-import {
-  ArrowRight, ChevronDown, ChevronRight, Images, LoaderCircle, ScanSearch, Settings2, Tags, TriangleAlert,
-} from 'lucide-react'
-import { Dialog } from '../../components/Dialog'
-import { frameThumbUrl, listFrames, type Frame, type FrameStatus } from '../../entities/frame'
-import { deleteVideo, isLowconfVideo, type Video } from '../../entities/video'
+import { Images, LoaderCircle, ScanSearch, Settings2, Tags, TriangleAlert } from 'lucide-react'
+import { isLowconfVideo, type Video } from '../../entities/video'
 import { getWhackConfig, isWhackTapping, lowconfOfSession, type WhackConfig } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { formatBytes } from '../../shared/lib'
 import { EmptyState, Metric } from '../../shared/ui'
 import { count } from '../whack-stats'
 import { useWorkbench } from '../workbench'
-import { afterStartText, lowconfRuleText } from './format'
+import { lowconfRuleText } from './format'
+import { PictureVideoList } from './PictureVideoList'
 
 /** While tapping, the pictures of the session grow: the list is read again this often. */
 const LIVE_REFRESH_MS = 5000
-/** Pictures of a session shown at a time. */
-const FRAMES_PAGE = 60
-
-const FRAME_STATE: Readonly<Record<FrameStatus, string>> = {
-  pending: '未标注', suggested: '待确认', done: '已标注', skipped: '跳过',
-}
-
-/** The shape of a video's pictures, as a CSS aspect-ratio; undefined when not known. */
-function ratioOf(video: Video): { aspectRatio: string } | undefined {
-  return video.width > 0 && video.height > 0 ? { aspectRatio: `${video.width} / ${video.height}` } : undefined
-}
-
-/** The pictures of one session, each opening at its place in the annotation workbench. */
-function SessionFrames({ video, onOpen }: { video: Video; onOpen: (index: number) => void }) {
-  const [frames, setFrames] = useState<Frame[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [shown, setShown] = useState(FRAMES_PAGE)
-
-  // Read again when the session kept more, or some were annotated meanwhile
-  useEffect(() => {
-    const controller = new AbortController()
-    listFrames(video.key, controller.signal)
-      .then(next => { setFrames(next); setError(null) })
-      .catch(cause => { if (!isAbort(cause)) setError(errorMessage(cause)) })
-    return () => controller.abort()
-  }, [video.key, video.frameCount, video.doneCount, video.suggestedCount, video.skippedCount])
-
-  if (error) return <p className="mg-field-error wd-lowconf-frames-note" role="alert">{error}</p>
-  if (!frames) return <p className="ws-muted wd-lowconf-frames-note"><LoaderCircle size={14} className="spin" /> 正在读取…</p>
-  if (frames.length === 0) return <p className="ws-muted wd-lowconf-frames-note">这一次的截图都删掉了。</p>
-  return (
-    <>
-      <ul className="wd-lowconf-frames" aria-label={`${video.name} 的截图`}>
-        {frames.slice(0, shown).map(frame => (
-          <li key={frame.index}>
-            <button type="button" className="wd-lowconf-frame" style={ratioOf(video)} onClick={() => onOpen(frame.index)}
-              title={`点击开始后 ${afterStartText(frame.seconds)}，${FRAME_STATE[frame.status]}：在标注工作台打开`}>
-              <img src={frameThumbUrl(video.key, frame.index)} alt="" loading="lazy" decoding="async" />
-              <span className={`wd-frame-state wd-frame-${frame.status}`}>{FRAME_STATE[frame.status]}</span>
-              <small>{afterStartText(frame.seconds)}</small>
-            </button>
-          </li>
-        ))}
-      </ul>
-      {frames.length > shown && (
-        <div className="ws-more">
-          <button type="button" className="mg-btn mg-small mg-secondary" onClick={() => setShown(value => value + FRAMES_PAGE)}>
-            再显示 {Math.min(FRAMES_PAGE, frames.length - shown)} 张（还有 {count(frames.length - shown)} 张）
-          </button>
-        </div>
-      )}
-    </>
-  )
-}
 
 /**
  * 低置信度截图: the frames the model was unsure of while tapping, a video of the save directory per session.
@@ -88,10 +31,6 @@ export function LowconfPanel({ onLive, onSettings, onAnnotate, onReview }: {
   const tapping = isWhackTapping(whack)
   const [config, setConfig] = useState<WhackConfig | null>(null)
   const [configError, setConfigError] = useState<string | null>(null)
-  const [opened, setOpened] = useState<string | null>(null)
-  const [removing, setRemoving] = useState<Video | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => { void refreshVideos() }, [refreshVideos])
   useEffect(() => {
@@ -116,21 +55,6 @@ export function LowconfPanel({ onLive, onSettings, onAnnotate, onReview }: {
   const skipped = sum(video => video.skippedCount)
   const live = whack ? lowconfOfSession(whack) : null
   const noPlace = workspace !== null && !workspace.available
-
-  async function remove(video: Video) {
-    setBusy(true)
-    setError(null)
-    try {
-      await deleteVideo(video.key)
-      setRemoving(null)
-      if (opened === video.key) setOpened(null)
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      await refreshVideos() // also after a failure: part of it may be gone
-      setBusy(false)
-    }
-  }
 
   return (
     <>
@@ -193,75 +117,10 @@ export function LowconfPanel({ onLive, onSettings, onAnnotate, onReview }: {
                 <p className="ws-subtitle">在当前保存位置里，最新的在最上面；展开看每一张，点一张在标注工作台里打开</p>
               </div>
             </div>
-            <ul className="wd-lowconf-list">
-              {kept.map(video => {
-                const open = opened === video.key
-                return (
-                  <li key={video.key}>
-                    <div className="wd-lowconf-row">
-                      <button type="button" className="wd-lowconf-toggle" aria-expanded={open}
-                        onClick={() => setOpened(open ? null : video.key)}>
-                        {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                        <span className="wd-lowconf-cover" style={ratioOf(video)}>
-                          {video.coverIndex === null
-                            ? <Images size={18} strokeWidth={1.5} />
-                            : <img src={frameThumbUrl(video.key, video.coverIndex)} alt="" loading="lazy" />}
-                        </span>
-                        <span className="wd-lowconf-name">
-                          <strong>{video.name}</strong>
-                          <small>
-                            {count(video.frameCount)} 张 · 待确认 {count(video.suggestedCount)} · 已标注 {count(video.doneCount)}
-                            {video.skippedCount > 0 && ` · 跳过 ${count(video.skippedCount)}`} · {formatBytes(video.sizeBytes)}
-                          </small>
-                        </span>
-                      </button>
-                      <span className="wd-actions">
-                        {video.suggestedCount > 0 ? (
-                          <button type="button" className="mg-btn mg-small mg-primary" onClick={() => onReview(video.key)}>
-                            确认 {count(video.suggestedCount)} 张<ArrowRight size={13} />
-                          </button>
-                        ) : (
-                          <button type="button" className="mg-btn mg-small mg-secondary" disabled={video.frameCount === 0}
-                            onClick={() => onAnnotate(video.key, null)}>
-                            去标注<ArrowRight size={13} />
-                          </button>
-                        )}
-                        <button type="button" className="mg-text-button wd-danger"
-                          onClick={() => { setError(null); setRemoving(video) }}>
-                          删除…
-                        </button>
-                      </span>
-                    </div>
-                    {open && <SessionFrames video={video} onOpen={index => onAnnotate(video.key, index)} />}
-                  </li>
-                )
-              })}
-            </ul>
+            <PictureVideoList videos={kept} noun="截图" onAnnotate={onAnnotate} onReview={onReview} />
           </>
         )}
       </section>
-
-      {removing && (
-        <Dialog title="删除低置信度截图" dismissDisabled={busy} onClose={() => setRemoving(null)}>
-          <div className="dialog-content wd-dialog">
-            <p>
-              确定删除「{removing.name}」吗？这 {count(removing.frameCount)} 张截图
-              {removing.doneCount > 0 && <>和 <strong>{count(removing.doneCount)} 张的标注</strong></>}
-              会从保存位置删掉，<strong>不能恢复</strong>。
-            </p>
-            {error && <p className="mg-field-error" role="alert">{error}</p>}
-            <div className="dialog-actions">
-              <button type="button" className="mg-btn mg-secondary" data-dialog-initial-focus disabled={busy}
-                onClick={() => setRemoving(null)}>
-                取消
-              </button>
-              <button type="button" className="mg-btn mg-danger" disabled={busy} onClick={() => void remove(removing)}>
-                {busy && <LoaderCircle size={14} className="spin" />}{busy ? '正在删除…' : '删除'}
-              </button>
-            </div>
-          </div>
-        </Dialog>
-      )}
     </>
   )
 }

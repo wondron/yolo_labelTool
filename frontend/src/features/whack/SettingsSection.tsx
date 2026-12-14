@@ -130,7 +130,8 @@ function KeyframesRow({ state, picked, onPick }: {
         </select>
       </div>
       <p className="wk-param-help" id={`${id}-help`}>
-        出现、最后一帧和特效三张，存在数据目录 keyframes 下。默认「{KEYFRAME_MODE_LABELS[state.defaults.keyframes]}」
+        出现、最后一帧和特效三张，存在数据目录 keyframes 下；存了的不确定的那些，这三张的原始画面（不带框）还会放进当前保存位置，
+        拿去标注。默认「{KEYFRAME_MODE_LABELS[state.defaults.keyframes]}」
       </p>
     </div>
   )

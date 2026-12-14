@@ -1,5 +1,6 @@
 import type {
   WhackConfig, WhackDataBusy, WhackDataPart, WhackDataPreview, WhackDataSession, WhackKeyframes, WhackTrashEntry,
+  WhackUncertainImport,
 } from '../../entities/whack'
 import { formatBytes } from '../../shared/lib'
 import { count, durationText, type OutcomeCounts } from '../whack-stats'
@@ -212,4 +213,18 @@ export function lowconfRuleText(config: LowconfRule): string {
   if (!config.lowconf) return '现在是关闭的：点击时不存。'
   return `点击时自动存：画面里有框的置信度不低于 ${config.lowconfMin.toFixed(2)}、低于 ${config.lowconfMax.toFixed(2)}；`
     + `两张至少隔 ${config.lowconfGapS} 秒，每次点击最多 ${count(config.lowconfMaxFrames)} 张，同一位置同一类 10 秒内只存一张。`
+}
+
+/** 从记录里放完之后的一句话：放了几张、进了几个视频，没放的各是为什么。 */
+export function uncertainImportText(result: WhackUncertainImport): string {
+  const head = result.added > 0
+    ? `放进了 ${count(result.added)} 张（${count(result.videos)} 次点击）`
+    : '没有新的可放'
+  const skipped = [
+    result.existing > 0 && `同一帧已经有了的 ${count(result.existing)} 张`,
+    result.beforeStart > 0 && `开始点击之前的 ${count(result.beforeStart)} 张`,
+    result.missing > 0 && `关键帧文件不在了的 ${count(result.missing)} 张`,
+    result.otherSize > 0 && `画面尺寸不一样的 ${count(result.otherSize)} 张`,
+  ].filter((part): part is string => typeof part === 'string')
+  return skipped.length > 0 ? `${head}；${skipped.join('、')}没放。` : `${head}。`
 }

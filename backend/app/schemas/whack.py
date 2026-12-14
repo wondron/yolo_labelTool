@@ -995,3 +995,13 @@ class WhackDataResponse(BaseModel):
 class WhackDataChangeResponse(WhackDataResponse):
     entry: WhackTrashEntry | None = Field(description="清理：新进回收站的那一条；恢复：刚恢复的那一条；彻底删除：null")
     discarded: int = Field(description="彻底删除了几条")
+
+
+class WhackUncertainFramesResponse(BaseModel):
+    ok: bool = True
+    videos: int = Field(description="放进了画面的视频（每次点击一个）")
+    added: int = Field(description="这次放进去几张")
+    existing: int = Field(description="已经在保存位置里的（同一帧，或同一个 0.1 秒里的另一帧），或在页面上删掉了的：不再放")
+    before_start: int = Field(description="开始点击之前的画面：没有帧号，不放")
+    missing: int = Field(description="关键帧文件不在了或读不出来")
+    other_size: int = Field(description="画面尺寸和那次点击的视频不一样：不放")

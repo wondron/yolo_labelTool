@@ -101,6 +101,8 @@
 .wd-lowconf-rule strong { font-variant-numeric: tabular-nums; }
 .wd-lowconf-rule .mg-field-error { margin: 0; }
 .wd-lowconf-rule .mg-warning { margin: 4px -18px -14px; border-top: 1px solid #f0e3cd; border-bottom: 0; }
+.wd-uncertain-put { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 4px; }
+.wd-uncertain-put [role="status"] { color: #334155; font-variant-numeric: tabular-nums; }
 .wd-lowconf-list { margin: 0; padding: 0; list-style: none; }
 .wd-lowconf-list > li + li { border-top: 1px solid #edf0f5; }
 .wd-lowconf-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 10px 18px; }

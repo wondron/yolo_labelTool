@@ -31,11 +31,15 @@ export interface Video {
   suggestedCount: number
   skippedCount: number
   coverIndex: number | null
-  /** whack_lowconf: 打地鼠's 低置信度截图 (a session each), not a video file; null: an imported video. */
+  /**
+   * whack_lowconf：打地鼠的低置信度截图；whack_uncertain：打地鼠记成不确定的动物的画面。都是每次点击一个，
+   * 不是视频文件。null：导入的视频。
+   */
   source: VideoSource | null
 }
 
-export type VideoSource = 'whack_lowconf'
+export type VideoSource = 'whack_lowconf' | 'whack_uncertain'
+const SOURCES: readonly VideoSource[] = ['whack_lowconf', 'whack_uncertain']
 
 const STATUSES: readonly VideoStatus[] = ['queued', 'extracting', 'ready', 'failed', 'interrupted']
 
@@ -72,13 +76,25 @@ export function toVideo(value: unknown): Video | null {
     suggestedCount: asCount(body.suggested_count) ?? 0,
     skippedCount: asCount(body.skipped_count) ?? 0,
     coverIndex: asCount(body.cover_index),
-    source: body.source === 'whack_lowconf' ? 'whack_lowconf' : null,
+    source: asOneOf(body.source, SOURCES),
   }
 }
 
 /** 打地鼠's 低置信度截图 of one session: pictures, not frames of a video file. */
 export function isLowconfVideo(video: Video): boolean {
   return video.source === 'whack_lowconf'
+}
+
+/** 打地鼠一次点击里记成不确定的动物的画面：也不是视频文件里的帧。 */
+export function isUncertainVideo(video: Video): boolean {
+  return video.source === 'whack_uncertain'
+}
+
+/** 打地鼠存下的画面（不是视频文件里的帧）是哪一种，写在名字下面；导入的视频为 null。 */
+export function pictureSourceText(video: Video): string | null {
+  if (isLowconfVideo(video)) return '打地鼠低置信度截图'
+  if (isUncertainVideo(video)) return '打地鼠不确定的画面'
+  return null
 }
 
 export function toVideoList(value: unknown): Video[] | null {

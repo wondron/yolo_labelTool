@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Search } from 'lucide-react'
 import { Dialog } from '../../components/Dialog'
-import { isLowconfVideo, type Video } from '../../entities/video'
+import { isLowconfVideo, isUncertainVideo, type Video } from '../../entities/video'
 import { videoMatches } from './filter'
 
 /** 「指定视频」：勾选要在哪些视频的图片里筛选。可以先按名称找，再把找到的一起勾上。 */
@@ -58,7 +58,7 @@ export function VideoRangeDialog({ videos, initial, onClose, onChoose }: {
           <label>
             <input type="checkbox" checked={picked.has(video.key)} onChange={() => toggle(video.key)} />
             <span title={video.name}>{video.name}</span>
-            <small>{isLowconfVideo(video) ? '低置信度截图 · ' : ''}{video.frameCount} 张</small>
+            <small>{isLowconfVideo(video) ? '低置信度截图 · ' : isUncertainVideo(video) ? '不确定的画面 · ' : ''}{video.frameCount} 张</small>
           </label>
         </li>)}</ul>
         : <p className="an-note">没有名称里有「{text.trim()}」的视频。</p>}
