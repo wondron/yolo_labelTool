@@ -78,7 +78,8 @@ export function UncertainPanel({ onSettings, onAnnotate, onReview }: {
     : config.keyframes === 'none'
       ? `现在「关键帧截图」是「${KEYFRAME_MODE_LABELS.none}」：点击时不存关键帧，也就不会放进来。`
       : `点击时自动放：「关键帧截图」现在是「${KEYFRAME_MODE_LABELS[config.keyframes]}」，存了关键帧的不确定的动物，`
-        + '确认出现时、最后看到时和特效的原始画面（不带框）会放进当前保存位置。'
+        + '第一帧没看到它时（模型漏认或认成别的那一帧，最值得标）、确认出现时、最后看到时和特效的原始画面（不带框）'
+        + '会放进当前保存位置。'
 
   return (
     <>
@@ -97,7 +98,8 @@ export function UncertainPanel({ onSettings, onAnnotate, onReview }: {
         <div className="wd-lowconf-rule">
           <p>{live}</p>
           <p>
-            以前的记录：只有「确认出现时」那一张关键帧没画框，可以放进来；另外两张画着框和点击的位置，拿去训练会教坏模型，不放。
+            以前的记录：只有「确认出现时」那一张关键帧没画框，可以放进来；另外两张画着框和点击的位置，拿去训练会教坏模型，不放；
+            第一帧没看到它的那一张以前没存，只有之后的点击才有。
             开始点击之前的画面、已经放过的、在标注里删掉的都不会再放，可以放心重复点。
           </p>
           <p>放进来的画面没有标注：先到「自动标注」勾选这些视频让模型标一遍，再到标注工作台确认或改正。</p>

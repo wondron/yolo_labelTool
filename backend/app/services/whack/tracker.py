@@ -389,6 +389,7 @@ class _Switch:
     old_box: Box  # 之前最后看到的那只动物；确实被替换时恢复
     old_t: float
     old_image: np.ndarray | None
+    image_first: np.ndarray | None = None  # 第一次看到另一类的那一帧：确实换了时，是旧的那只「不见」的那一帧
     frames: int = 0
 
 
@@ -412,7 +413,11 @@ class Mole:
     clicks: list[Click] = field(default_factory=list)
     misses: int = 0  # 连续没看到它的帧数
     t_first_miss: float | None = None
+    image_first_miss: np.ndarray | None = None  # t_first_miss 那一帧的画面
     t_vanish: float | None = None  # 第一帧不再看到它的帧
+    # t_vanish 那一帧的画面：模型第一次没认出它（或认成了别的）的那一帧，拿去标注最有用。只有消失时刻
+    # 就是那一帧时才有（连续漏看、换了一类）；被遮住、龙来了、大怪倒下等为 None
+    image_vanish: np.ndarray | None = None
     t_ended: float | None = None  # 判定消失的时间
     settle_at: float = math.inf  # 这个时间之前没有结果（场景切换可能还会出现）
     deadline: float = math.inf  # 到那时没有击杀特效出现，小怪就算逃脱
@@ -484,6 +489,7 @@ class Settled:
     image_appear: np.ndarray | None
     image_last: np.ndarray | None
     image_effect: np.ndarray | None
+    image_vanish: np.ndarray | None = None  # 第一帧没看到它（或看成了别的）的画面，在 t_vanish；没有时为 None
 
 
 @dataclass(slots=True)
@@ -1228,9 +1234,9 @@ class Tracker:
         if mole is not None:
             if seen is None:
                 if covered:  # 在奖励下面，没有消失
-                    mole.misses, mole.t_first_miss = 0, None
+                    mole.misses, mole.t_first_miss, mole.image_first_miss = 0, None, None
                 else:
-                    self._miss(slot, mole, t)
+                    self._miss(slot, mole, t, image)
                 return
             if not self._overdue(mole, t):
                 self._observe(slot, mole, seen, t, image)
@@ -1307,6 +1313,7 @@ class Tracker:
             mole.taint_after = None
         mole.scene, mole.unseen_end, mole.under_reward, mole.held_until = False, False, False, -math.inf
         mole.t_vanish = mole.t_ended = None
+        mole.image_vanish = None
         mole.settle_at = mole.deadline = math.inf
         slot.mole, slot.candidate, slot.quiet_until = mole, None, -math.inf
         if mole.session_id is None and self.session_id is not None:
@@ -1334,14 +1341,14 @@ class Tracker:
                 continue  # 以防万一，绝不顶掉在场的（位置上有了另一只，棋盘就被看到过，到不了这里）
             self._restore(slot, mole)
 
-    def _miss(self, slot: _Slot, mole: Mole, t: float) -> None:
+    def _miss(self, slot: _Slot, mole: Mole, t: float, image: np.ndarray | None) -> None:
         mole.misses += 1
         if mole.t_first_miss is None:
-            mole.t_first_miss = t
+            mole.t_first_miss, mole.image_first_miss = t, image
         if mole.misses >= self.config.vanish_frames and t - mole.t_last_seen >= self._vanish_s:
             if mole.switch is not None:  # 另一只动物也消失了：那全是同一次出现
                 self._merge_switch(mole)
-            self._end(slot, mole, t, vanished_at=mole.t_first_miss)
+            self._end(slot, mole, t, vanished_at=mole.t_first_miss, image=mole.image_first_miss)
             slot.quiet_until = t + self._cooldown_s
 
     def _observe(self, slot: _Slot, mole: Mole, seen: Seen, t: float, image: np.ndarray | None) -> None:
@@ -1358,11 +1365,12 @@ class Tracker:
             if switch is None:
                 switch = mole.switch = _Switch(class_id=seen.class_id, t_first=t,
                                                t_floor=max(self._floor_at(t), mole.t_last_seen),
-                                               old_box=mole.box, old_t=mole.t_last_seen, old_image=mole.image_last)
+                                               old_box=mole.box, old_t=mole.t_last_seen, old_image=mole.image_last,
+                                               image_first=image)
             switch.frames += 1
         mole.frames += 1
         mole.box, mole.t_last_seen, mole.image_last = seen.box, t, image
-        mole.misses, mole.t_first_miss = 0, None
+        mole.misses, mole.t_first_miss, mole.image_first_miss = 0, None, None
         if mole.beaten is not None and mole.t_up is None:
             mole.t_up = t  # 又站着了：一会儿，或它没有被打倒（_stand_up）
         switch = mole.switch
@@ -1395,14 +1403,17 @@ class Tracker:
         new.t_hold = self._ready_at(old, old.t_appear)
         new.clicks = [click for click in old.clicks if click.t_frame >= switch.t_first]
         old.clicks = [click for click in old.clicks if click.t_frame < switch.t_first]
-        self._end(slot, old, t, vanished_at=switch.t_first)
+        self._end(slot, old, t, vanished_at=switch.t_first, image=switch.image_first)
         slot.mole = new
 
-    def _end(self, slot: _Slot, mole: Mole, t: float, *, vanished_at: float | None) -> None:
+    def _end(self, slot: _Slot, mole: Mole, t: float, *, vanished_at: float | None,
+             image: np.ndarray | None = None) -> None:
+        """image：vanished_at 那一帧的画面（第一帧没看到它，或看成了别的）；消失时刻不是这样一帧时不给。"""
         if slot.mole is mole:
             slot.mole = None
         slot.candidate = None
         mole.t_vanish = vanished_at if vanished_at is not None else t
+        mole.image_vanish = image
         mole.t_ended = t
         mole.unseen_end = self._unseen_between(mole.t_last_seen, mole.t_vanish)
         mole.under_reward = self._unseen_between(mole.t_last_seen, mole.t_vanish, rewards_only=True)
@@ -1811,7 +1822,7 @@ class Tracker:
             t_appear=mole.t_appear, t_confirm=mole.t_confirm, t_last_seen=mole.t_last_seen,
             t_vanish=mole.t_vanish, t_effect=effect.t_first if effect else None, t_decided=t,
             image_appear=mole.image_appear, image_last=mole.image_last,
-            image_effect=effect.image if effect else None,
+            image_effect=effect.image if effect else None, image_vanish=mole.image_vanish,
         ))
 
     # -- 循环和页面需要的内容 ------------------------------------------------------

@@ -8,6 +8,8 @@ import random
 import unittest
 from unittest import mock
 
+import numpy as np
+
 from app.core import errors
 from app.core.enums import ClassRole, HoleState, MoleOutcome
 from app.services.whack import config as config_module
@@ -115,6 +117,19 @@ class Feed:
 
     def state(self, slot: int) -> HoleState:
         return next(view.state for view in self.tracker.view(self.t) if view.slot == slot)
+
+
+class PictureFeed(Feed):
+    """每一帧带一张自己的画面（images[t]），看跟踪器记下的是哪一帧。"""
+
+    def __init__(self, tracker: Tracker, fps: float = 30.0) -> None:
+        super().__init__(tracker, fps)
+        self.images: dict[float, np.ndarray] = {}
+
+    def frame(self, *found, gap: float | None = None) -> None:
+        self.t += self.dt if gap is None else gap
+        image = self.images[self.t] = np.zeros((2, 2, 3), np.uint8)
+        self.settled += self.tracker.update(t=self.t, width=WIDTH, height=HEIGHT, detections=list(found), image=image)
 
 
 def mouse(hole: int, class_id: int = MOUSE, confidence: float = 0.9):
@@ -370,6 +385,61 @@ class TrackerCase(unittest.TestCase):
         feed.seconds(1.0)
         [mole] = feed.settled
         self.assertEqual((mole.class_name, mole.outcome), ("小狗", MoleOutcome.KILLED))
+
+    # -- 第一帧没看到它的画面 ---------------------------------------------------------------
+
+    def test_the_picture_of_the_first_frame_it_was_missed_in(self) -> None:
+        feed = PictureFeed(self.tracker)
+        self.tracker.begin_session(1)
+        feed.frames(10, mouse(2))
+        feed.frames(2)  # 漏了两帧，又看到了：不算
+        blink = feed.t
+        feed.frames(5, mouse(2))
+        feed.frame()
+        missed = feed.t  # 这一帧起再也没看到
+        feed.seconds(2.0)
+        [mole] = feed.settled
+        self.assertAlmostEqual(mole.t_vanish, missed)
+        self.assertIs(mole.image_vanish, feed.images[missed])
+        self.assertIsNot(mole.image_vanish, feed.images[blink])
+        self.assertIs(mole.image_last, feed.images[missed - feed.dt])
+
+    def test_the_picture_of_the_frame_another_animal_was_first_seen_in(self) -> None:
+        feed = PictureFeed(self.tracker)
+        self.tracker.begin_session(1)
+        feed.frames(20, mouse(6, MOUSE))
+        feed.frame(mouse(6, DOG))
+        other = feed.t
+        feed.seconds(1.0, mouse(6, DOG))
+        feed.seconds(2.0)
+        first, second = sorted(feed.settled, key=lambda m: m.t_appear)
+        self.assertEqual((first.class_name, second.class_name), ("老鼠", "小狗"))
+        self.assertIs(first.image_vanish, feed.images[other])
+        self.assertIsNot(second.image_vanish, None)  # 它自己是漏看结束的
+
+    def test_no_picture_when_it_ended_without_a_frame_that_missed_it(self) -> None:
+        feed = PictureFeed(self.tracker)
+        self.tracker.begin_session(1)
+        feed.frames(10, mouse(2))
+        feed.frames(1)  # 漏了一帧，还没算不见
+        [mole] = self.tracker.end_session(feed.t + feed.dt)  # 还在场时点击停了
+        self.assertEqual((mole.outcome, mole.reason), (MoleOutcome.UNCERTAIN, STOPPED))
+        self.assertIsNone(mole.t_vanish)
+        self.assertIsNone(mole.image_vanish)
+
+    def test_back_in_its_place_it_has_no_picture_of_vanishing(self) -> None:
+        feed = PictureFeed(self.tracker)
+        self.tracker.begin_session(1)
+        feed.frames(10, boss(RIGHT))
+        feed.tap(RIGHT)
+        feed.frames(3, boss(RIGHT))
+        feed.seconds(0.4)  # 有一会儿没被看到：当它不见了，等结果
+        self.assertEqual(self.tracker.pending, 1)
+        feed.frames(5, boss(RIGHT))  # 回来了：同一只
+        self.assertEqual(self.tracker.pending, 0)
+        standing = self.tracker._slots[RIGHT].mole
+        self.assertIsNone(standing.image_vanish)
+        self.assertIsNone(standing.image_first_miss)
 
     # -- 使它不确定的原因 ---------------------------------------------------------------
 

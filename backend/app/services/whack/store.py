@@ -6,7 +6,7 @@ kill_other）；escaped 是超时（超时）。下面的读取按这四种结�
 
 一个写入线程独占写入连接：循环通过队列交出记录，从不
 等待磁盘。关键帧（JPEG，在数据库旁边）由同一个线程写入。记成不确定、保留了关键帧的动物，它的原始画面
-（不带框）在提交之后也由这个线程交给 uncertain_sink，放进保存位置去标注（app.services.keep_uncertain_frames）。
+（不带框，还有第一帧没看到它的那一张）在提交之后也由这个线程交给 uncertain_sink，放进保存位置去标注（app.services.keep_uncertain_frames）。
 读取方（统计接口）打开自己的连接；WAL 使它们可以在写入的同时读取。
 
 每个 t_* 都是记录它的后端进程的 time.perf_counter() 秒：在一个场次内可比较
@@ -254,7 +254,8 @@ class UncertainShots:
     """一只记成不确定的动物的原始画面（不带框），交给 uncertain_sink。"""
 
     session: SessionClock
-    shots: tuple[tuple[float, np.ndarray], ...]  # (场次时钟上的时间, BGR 画面)：确认出现时、最后看到时、特效
+    # (场次时钟上的时间, BGR 画面)：第一帧没看到它时（有的话）、确认出现时、最后看到时、特效
+    shots: tuple[tuple[float, np.ndarray], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -803,11 +804,13 @@ class WhackStore:
             self._failed(f"写入打地鼠记录失败：{exc}")
 
     def _collect_uncertain(self, connection: sqlite3.Connection, item: _Mole) -> None:
-        """记成不确定、保留了关键帧的动物：它的原始画面留到这一批提交之后交给 uncertain_sink。"""
+        """记成不确定、保留了关键帧的动物：它的原始画面留到这一批提交之后交给 uncertain_sink。第一帧没看到它
+        的那一张排在最前面：和别的落在同一个 0.1 秒里时只放得下一张，留模型没认出的那张。"""
         settled = item.settled
         if self.uncertain_sink is None or not item.keyframes or settled.outcome is not MoleOutcome.UNCERTAIN:
             return
-        shots = tuple((t, image) for t, image in ((settled.t_confirm, settled.image_appear),
+        shots = tuple((t, image) for t, image in ((settled.t_vanish, settled.image_vanish),
+                                                  (settled.t_confirm, settled.image_appear),
                                                   (settled.t_last_seen, settled.image_last),
                                                   (settled.t_effect, settled.image_effect))
                       if t is not None and image is not None)

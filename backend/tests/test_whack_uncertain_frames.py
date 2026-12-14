@@ -52,7 +52,8 @@ class StoreHandsCase(unittest.TestCase):
 
     def test_only_uncertain_moles_with_keyframes_are_handed_over_raw(self) -> None:
         session = self.store.begin_session(INFO, T_START)
-        mole = dataclasses.replace(uncertain(session, 5.0), image_effect=picture(90), t_effect=T_START + 7.0)
+        mole = dataclasses.replace(uncertain(session, 5.0), image_effect=picture(90), t_effect=T_START + 7.0,
+                                   image_vanish=picture(150), t_vanish=T_START + 7.03)
         self.store.record(mole, keyframes=True)
         self.store.record(uncertain(session, 9.0, uid=2), keyframes=False)  # 没有保留关键帧
         self.store.record(settled(session, "老鼠", 2, at=T_START + 11.0, uid=3), keyframes=True)  # 打掉的
@@ -61,11 +62,12 @@ class StoreHandsCase(unittest.TestCase):
         shots = self.handed[0]
         self.assertEqual((shots.session.session_id, shots.session.t_start), (session, T_START))
         self.assertTrue(shots.session.started_at)
-        self.assertEqual([round(t - T_START, 2) for t, _ in shots.shots], [5.1, 7.0, 7.0])
+        # 第一帧没看到它的那一张在最前面，然后是确认出现时、最后看到时、特效
+        self.assertEqual([round(t - T_START, 2) for t, _ in shots.shots], [7.03, 5.1, 7.0, 7.0])
         # 原样交出：关键帧上画的框不在这些画面上
-        self.assertEqual([image is source for (_, image), source in
-                          zip(shots.shots, (mole.image_appear, mole.image_last, mole.image_effect))], [True] * 3)
-        self.assertEqual(int(shots.shots[1][1].max()), 200)
+        sources = (mole.image_vanish, mole.image_appear, mole.image_last, mole.image_effect)
+        self.assertEqual([image is source for (_, image), source in zip(shots.shots, sources)], [True] * 4)
+        self.assertEqual(int(shots.shots[2][1].max()), 200)
 
     def test_a_sink_that_fails_does_not_touch_the_records(self) -> None:
         self.store.uncertain_sink = mock.Mock(side_effect=[errors.storage_error(OSError(28, "No space")), None])
@@ -198,14 +200,22 @@ class UncertainFramesCase(AppCase):
         session = self.store.begin_session(INFO, T_START)
         mole = dataclasses.replace(uncertain(session, 5.0, image=picture(40)), image_effect=picture(90),
                                    t_effect=T_START + 7.0)
-        self.record(mole, live=True)
+        # 第一帧没看到它的那一张和最后看到它的同一个 0.1 秒：只放得下一张，留模型没认出的那张
+        missed = dataclasses.replace(uncertain(session, 20.0, uid=2, image=picture(60)), image_vanish=picture(150),
+                                     t_vanish=T_START + 22.03)
+        # 隔得开就都放
+        apart = dataclasses.replace(uncertain(session, 30.0, uid=3, image=picture(80)), image_vanish=picture(170),
+                                    t_vanish=T_START + 32.3)
+        self.record(mole, missed, apart, live=True)
         [video] = self.videos()
-        self.assertEqual(self.frames(video["key"]), [51, 70])  # 确认出现时；最后看到时和特效同一个 0.1 秒
+        # 确认出现时；最后看到时和特效同一个 0.1 秒
+        self.assertEqual(self.frames(video["key"]), [51, 70, 201, 220, 301, 320, 323])
         # 不带框：最后看到它的那一张没有关键帧上的红框
-        self.assertEqual([shade(self.image(video["key"], index)) for index in (51, 70)], [40, 200])
-        # 从记录里放：确认出现时的那一张已经在了
+        self.assertEqual([shade(self.image(video["key"], index)) for index in (51, 70, 201, 220, 301, 320, 323)],
+                         [40, 200, 60, 150, 80, 200, 170])
+        # 从记录里放：确认出现时的那几张已经在了
         result = self.put_records()
-        self.assertEqual((result["added"], result["existing"]), (0, 1))
+        self.assertEqual((result["added"], result["existing"]), (0, 3))
 
     def test_a_full_disk(self) -> None:
         session = self.store.begin_session(INFO, T_START)
