@@ -74,6 +74,9 @@ TAIL_SHARE = 1 / 3
 CURVE_POINTS = 800
 CURVE_SAMPLES = "samples"  # 曲线来自 balance_samples
 CURVE_CLICKS = "clicks"  # 有这张表之前的场次：来自每一下点击前读到的余额（clicks.balance）
+# mole_events 的条件：开始点击以后才认出的。开始时已经在场、被我们打掉的也计入，但它从出现到第一下、到被
+# 打掉的时间里有一段还没开始点，这两个时间不算它
+_SINCE_START = "t_confirm >= (SELECT s.t_start FROM sessions s WHERE s.id = mole_events.session_id)"
 
 TABLES = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -837,13 +840,13 @@ class WhackStore:
 
     def stats(self, *, session_id: int | None = None, effect_role: str | None = None) -> dict[str, Any]:
         """按类型：打掉它用了多少次点击（众数、它的占比、样本量和完整
-        分布）、下一只要多少次（预测）、被打掉的那些在场上多久，加上
+        分布）、下一只要多少次（预测）、被打掉的那些在场上多久（开始点击时已经在场的不算），加上
         逃脱或仍不确定的数量、它得到的所有点击（以及它们落在哪些结果上），以及
         它是否是大怪。不确定的地鼠从不进入样本。
 
         summary：范围内有记录的场次、其中点击持续的时间（从中移出的
         时间段除外），以及从动物首次出现到我们第一次点击落在它身上的时间
-        （中位数；不确定的除外）。"""
+        （中位数；不确定的、开始点击时已经在场的除外）。"""
         connection = self._reader()
         if connection is None:
             return {"classes": [], "total_samples": 0, "total_moles": 0, "reasons": {},
@@ -853,8 +856,9 @@ class WhackStore:
             where, params = "session_id = ?", [session_id]
         try:
             killed = connection.execute(
-                f"SELECT class_name, effect_role, clicks, t_last_seen - t_appear AS up FROM mole_events"
-                f" WHERE {where} AND outcome = 'killed' ORDER BY session_id, t_appear, id", params,
+                f"SELECT class_name, effect_role, clicks, CASE WHEN {_SINCE_START} THEN t_last_seen - t_appear END"
+                f" AS up FROM mole_events WHERE {where} AND outcome = 'killed' ORDER BY session_id, t_appear, id",
+                params,
             ).fetchall()
             outcomes = connection.execute(
                 f"SELECT class_name, outcome, effect_role, COUNT(*) AS n, SUM(clicks) AS taps,"
@@ -873,7 +877,7 @@ class WhackStore:
             cuts = cuts_of(connection, session_id)
             delays = connection.execute(
                 f"SELECT t_first_click - t_appear FROM mole_events WHERE {where} AND outcome != 'uncertain'"
-                f" AND t_first_click IS NOT NULL", params,
+                f" AND t_first_click IS NOT NULL AND {_SINCE_START}", params,
             ).fetchall()
             paid = connection.execute(
                 f"SELECT class_name, payout, reward FROM mole_events WHERE {where} AND payout IS NOT NULL", params,
@@ -909,7 +913,8 @@ class WhackStore:
                 continue
             item = entry(row["class_name"])
             item["samples"].append(row["clicks"])
-            item["ups"].append(row["up"])
+            if row["up"] is not None:
+                item["ups"].append(row["up"])
         for row in paid:  # 我们打掉的大怪的倍数：不看 effect_role 的筛选，也不管下数算不算样本
             item = entry(row["class_name"])
             # 赢了多少（reward）为空的是按默认倍数记的

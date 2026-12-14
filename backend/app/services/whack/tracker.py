@@ -120,7 +120,8 @@ take_bonuses）；中间认不出的一小会儿（不超过 _BONUS_GAP_S），�
 就被打掉（no_clicks）、点击失败（tap_failed）、小怪的一次点击落在奖励上并且之后还有更多点击
 （tap_blocked；大怪要挨几十下，差这一下不要紧，照常记）、只在达到点击上限且点击停止之后才被打掉，因此不知道
 需要多少次点击（max_clicks；在上限处超时的那只就是超时）、在场次开始之前就在那里
-（started_midway；流程来到的棋盘上也一样）、场次结束时仍在那里（stopped；之前已经消失、
+（started_midway；流程来到的棋盘上也一样。被我们打掉的照常计入，除非它的点击可能不全：上一场点过它，
+或者连上设备时、流程来到棋盘时它已经在，之前点没点过不知道）、场次结束时仍在那里（stopped；之前已经消失、
 结束后又回来的也一样）、在存活时长到之前没有击杀特效就消失
 （vanished_early）、在流程遮住屏幕时这样消失或它的击杀特效可能被遮住了，或者属于没有
 存活时长的类型而屏幕被遮住过（hidden）、被打倒的大怪既没有得到它的奖励也没有得到它自己的被抢类别
@@ -241,6 +242,8 @@ _BONUS_FRAMES = 3
 # 随机奖励这么久没被认出之后再被认出，是又一次。同一次里中间会有一小会儿认不出：钥匙飞着时有 0.5 s 左右
 # 认不出（标注的录制），宝库开奖那一页出来之前也可能有
 _BONUS_GAP_S = 5.0
+# 连上设备后这么久以内就认出的动物，当作连上时它已经在：之前（上一次连接里）点没点过它不知道
+_ARRIVE_S = 1.0
 
 
 def region_slot(index: int) -> int:
@@ -416,6 +419,11 @@ class Mole:
     held_until: float = -math.inf  # 在场景切换中消失：在那之前它可能回来
     effect: Effect | None = None  # 小怪的击杀特效；大怪的奖励或被抢类别
     taint: str | None = None  # 它无法被计入的第一个原因
+    # 第一个原因是 started_midway 时，之后的第一个原因：被我们打掉的不看前者、看它（_finish）
+    taint_after: str | None = None
+    # 我们之前可能点过它、那几下不在 clicks 里：上一场点过（记在上一场），或者连上设备时、流程来到棋盘时
+    # 它已经在。这样的打掉了也不计入：要几下不知道
+    taps_unknown: bool = False
     switch: _Switch | None = None
     # 大怪：至少等到这时（见 _ready_at）。确认换了一只时，是原来那只该等到的时候；新认出来时，是同一处刚不见
     # 的那只、刚丢掉的候选该等到的时候（_held_at）。可能还是那一只，只是读错了、漏检了一阵。按那一刻的等待算，
@@ -444,6 +452,8 @@ class Mole:
     def mark(self, reason: str) -> None:
         if self.taint is None:
             self.taint = reason
+        elif self.taint == STARTED_MIDWAY and self.taint_after is None and reason != STARTED_MIDWAY:
+            self.taint_after = reason
 
 
 @dataclass(frozen=True, slots=True)
@@ -546,6 +556,7 @@ class Tracker:
         self._pending: list[Mole] = []
         self._ends: list[Mole] = []  # 最近的消失，用于场景切换
         self._last_t: float | None = None
+        self._t_first: float | None = None  # 第一帧（跟踪器随每次连接新建：连上设备后的第一帧）
         self._reward_until = -math.inf
         self._settle_by = -math.inf  # 后面还有「奖励结算」的奖励刚才还在：结算最晚在这个时间出来
         self._reward_seen = -math.inf  # 奖励最后一次被认出的时间
@@ -671,8 +682,9 @@ class Tracker:
     # -- 场次 -----------------------------------------------------------------------------
 
     def begin_session(self, session_id: int) -> None:
-        """从此刻起记录动物；已经在场的也记录，但不计入（started_midway）。上一场打倒、还在等奖励的大怪不接管：
-        奖励来了记回上一场；其实没倒、站起来了，_release 先把它记回上一场，再交给这一场。"""
+        """从此刻起记录动物；已经在场的也记录，但不计入（started_midway）：被我们打掉、点它的每一下都记着的照常
+        计入（_finish）。上一场打倒、还在等奖励的大怪不接管：奖励来了记回上一场；其实没倒、站起来了，_release
+        先把它记回上一场，再交给这一场。"""
         self.session_id = session_id
         for slot in self._slots.values():
             if slot.mole is not None and slot.mole.session_id is None:
@@ -701,7 +713,9 @@ class Tracker:
         不会再记录它，对下一个场次而言，它就像任何在场次开始前就在场的动物。"""
         mole.mark(STOPPED)
         self._finish(mole, MoleOutcome.UNCERTAIN, t, out)
-        mole.session_id, mole.clicks, mole.taint = None, [], None
+        if mole.clicks:  # 这几下记在那一场：下一场再打掉它，要几下不知道
+            mole.taps_unknown = True
+        mole.session_id, mole.clicks, mole.taint, mole.taint_after = None, [], None, None
 
     def _release(self, t: float, out: list[Settled]) -> None:
         """场次结束后站在其槽位中的动物：它在场次结束时已经消失并在等待结果，
@@ -796,6 +810,8 @@ class Tracker:
         """一帧：t 是它到达的时间。返回现在已知结果的、属于某个场次的动物。"""
         if self._last_t is not None and t - self._last_t > self._gap_s:
             self._mark_all(FRAME_GAP)
+        if self._t_first is None:
+            self._t_first = t
         self._last_t = t
         self.frames += 1
         found = self.dedupe(detections)
@@ -1249,6 +1265,9 @@ class Tracker:
             )
             if candidate.t_floor == -math.inf:  # 我们来到棋盘时它就在：从不知何时起就在场
                 slot.mole.mark(STARTED_MIDWAY)
+                slot.mole.taps_unknown = True  # 可能就是离开之前点过的那只
+            elif self._t_first is not None and candidate.t_floor <= self._t_first + _ARRIVE_S:
+                slot.mole.taps_unknown = True  # 连上设备时它已经在
             if slot.mole.boss:
                 slot.mole.t_hold = self._held_at(slot.index)
             slot.candidate = None
@@ -1284,12 +1303,14 @@ class Tracker:
         self._pending.remove(mole)
         if mole.scene and mole.taint == SCENE_CHANGE:
             mole.taint = None  # 它没有消失：是屏幕变了
+        if mole.scene and mole.taint_after == SCENE_CHANGE:
+            mole.taint_after = None
         mole.scene, mole.unseen_end, mole.under_reward, mole.held_until = False, False, False, -math.inf
         mole.t_vanish = mole.t_ended = None
         mole.settle_at = mole.deadline = math.inf
         slot.mole, slot.candidate, slot.quiet_until = mole, None, -math.inf
         if mole.session_id is None and self.session_id is not None:
-            # 开始点击之前就不见了、在等结果，开始以后回来：和开始时就在场的一样，记下来但不计入
+            # 开始点击之前就不见了、在等结果，开始以后回来：和开始时就在场的一样（started_midway）
             mole.session_id = self.session_id
             mole.mark(STARTED_MIDWAY)
 
@@ -1757,6 +1778,11 @@ class Tracker:
                 role: ClassRole | None = None) -> None:
         class_id, share = mole.leading()
         reason = mole.taint
+        if (reason == STARTED_MIDWAY and outcome is MoleOutcome.KILLED and role is ClassRole.KILL_SELF
+                and not mole.taps_unknown):
+            # 开始时已经在场、被我们打掉了：打掉是确定的，我们点它的每一下也都在（开始之前没点过），照常计入，
+            # 之后有别的原因的照样不计入。被抢的、超时的仍不计入：开始前它就在场，我们点它的机会比别的少
+            reason = mole.taint_after
         if reason is None:
             if class_id is None or share < self.config.min_vote_share:
                 reason = TYPE_UNCLEAR

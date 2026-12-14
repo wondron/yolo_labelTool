@@ -68,7 +68,7 @@ function Figures({ totals, note }: { totals: Totals | null; note: string | null 
           ? `超时的 ${sharePercent(split.escaped / taps)} · 不确定的 ${sharePercent(split.uncertain / taps)}`
           : '不知道点在了哪些上'} />
       <Figure label="首下反应" value={delay?.value ?? none} unit={delay?.unit}
-        title="从认出一只到点它第一下，取中位数；不确定的不算"
+        title="从认出一只到点它第一下，取中位数；不确定的、开始点击时已经在场的不算"
         detail="从看到到第一下（中位数）" />
     </dl>
   )

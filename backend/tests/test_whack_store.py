@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sqlite3
 import tempfile
 import threading
@@ -108,6 +109,19 @@ class StoreCase(unittest.TestCase):
         # 一个 9 s 的场次；第一次点击在每只首次出现后 1.2 s 落下（不确定的那只除外）
         self.assertEqual(stats["summary"], {"sessions": 1, "seconds": 9.0, "first_tap_ms": 1200})
         self.assertEqual(self.store.stats(session_id=99)["summary"], {"sessions": 0, "seconds": 0.0, "first_tap_ms": None})
+
+    def test_one_there_when_tapping_started_is_not_timed(self) -> None:
+        """开始点击时已经在场、被我们打掉的：下数照算；从出现到第一下、到被打掉的时间不算，那里有一段还没开始点。"""
+        session = self.store.begin_session(INFO, 1.5)
+        there = dataclasses.replace(settled(session, "老鼠", 4, at=1.0), t_last_seen=10.0)  # 开始前 0.4 s 就认出了
+        self.store.record(there, keyframes=False)
+        self.store.record(settled(session, "老鼠", 2, at=1.6), keyframes=False)
+        self.store.end_session(session, 12.0)
+        self.assertTrue(self.store.flush())
+        stats = self.store.stats()
+        [mouse] = stats["classes"]
+        self.assertEqual((mouse["samples"], mouse["killed"], mouse["kill_seconds"]), (2, 2, 2.0))
+        self.assertEqual(stats["summary"]["first_tap_ms"], 600)  # 第一下在 2.2 s：只算开始以后认出的那只
 
     def test_what_the_next_one_will_take(self) -> None:
         """预测按它们被看到的时间读取最近的那些，而不是按它们被写入的时间。"""

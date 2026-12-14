@@ -439,6 +439,7 @@ class TrackerCase(unittest.TestCase):
         self.assertEqual(outcomes, {0: MoleOutcome.ESCAPED, 1: MoleOutcome.KILLED})
 
     def test_there_before_the_session_is_not_counted(self) -> None:
+        """连上设备时它已经在：之前（上一次连接里）点没点过它不知道，被我们打掉了也不计入。"""
         feed = self.feed
         feed.frames(10, mouse(0))
         self.tracker.begin_session(1)
@@ -450,7 +451,8 @@ class TrackerCase(unittest.TestCase):
         self.assertEqual((mole.outcome, mole.reason), (MoleOutcome.UNCERTAIN, STARTED_MIDWAY))
 
     def test_back_after_a_scene_change_before_the_start_is_not_counted(self) -> None:
-        """开始前 4 个洞同时变空（场景切换），开始以后它们回来：和开始时就在场的一样，打掉了也不计入。"""
+        """开始前 4 个洞同时变空（场景切换），开始以后它们回来：和开始时就在场的一样。它们连上设备时就在，打掉了
+        也不计入。"""
         feed = self.feed
         four = [mouse(hole) for hole in range(4)]
         feed.seconds(1.0, *four)
@@ -465,6 +467,97 @@ class TrackerCase(unittest.TestCase):
         [mole] = [settled for settled in feed.settled if settled.slot == 0]
         self.assertEqual((mole.session_id, mole.outcome, mole.reason, len(mole.clicks)),
                          (1, MoleOutcome.UNCERTAIN, STARTED_MIDWAY, 1))
+
+    def test_there_before_the_session_and_killed_by_us_is_counted(self) -> None:
+        """连上以后才出来、开始点击时已经在场：被我们打掉的照常计入，点它的每一下都在这一场；被抢的、超时的仍不
+        计入：开始前它就在场，我们点它的机会比别的少。"""
+        for effect, expected in ((KNOCKED, (MoleOutcome.KILLED, None, ClassRole.KILL_SELF)),
+                                 (STOLEN, (MoleOutcome.UNCERTAIN, STARTED_MIDWAY, ClassRole.KILL_OTHER)),
+                                 (None, (MoleOutcome.UNCERTAIN, STARTED_MIDWAY, None))):
+            with self.subTest(effect=effect):
+                self.setUp()
+                feed = self.feed
+                feed.seconds(2.0)  # 连上设备时棋盘空着
+                feed.frames(10, mouse(0))
+                self.tracker.begin_session(1)
+                feed.tap(0)
+                feed.frames(3, mouse(0))
+                feed.seconds(0.4)
+                feed.seconds(0.3, *([money(0, effect)] if effect is not None else []))
+                feed.seconds(2.0)
+                [mole] = feed.settled
+                self.assertEqual((mole.session_id, mole.outcome, mole.reason, mole.effect_role, len(mole.clicks)),
+                                 (1, *expected, 1))
+
+    def test_tapped_in_the_session_before_is_not_counted_in_the_next(self) -> None:
+        """上一场点过、停止时还在场：那几下记在上一场，下一场再打掉它，要几下不知道，不计入；上一场没点过的照常
+        计入，上一场开始时它就已经在场也一样。"""
+        for taps, early, expected in ((1, False, (MoleOutcome.UNCERTAIN, STARTED_MIDWAY)),
+                                      (0, False, (MoleOutcome.KILLED, None)), (0, True, (MoleOutcome.KILLED, None))):
+            with self.subTest(taps=taps, early=early):
+                self.setUp()
+                feed = self.feed
+                feed.seconds(2.0)
+                if early:
+                    feed.frames(10, mouse(0))
+                self.tracker.begin_session(1)
+                feed.frames(10, mouse(0))
+                for _ in range(taps):
+                    feed.tap(0)
+                    feed.frames(3, mouse(0))
+                [first] = self.tracker.end_session(feed.t)
+                self.tracker.begin_session(2)
+                feed.frames(3, mouse(0))
+                feed.tap(0)
+                feed.frames(3, mouse(0))
+                feed.seconds(0.4)
+                feed.seconds(0.3, money(0))
+                feed.seconds(1.0)
+                [second] = feed.settled
+                self.assertEqual((first.session_id, first.reason, len(first.clicks)),
+                                 (1, STARTED_MIDWAY if early else STOPPED, taps))
+                self.assertEqual((second.session_id, second.outcome, second.reason, len(second.clicks)),
+                                 (2, *expected, 1))
+
+    def test_there_before_the_session_and_then_a_frame_gap_is_not_counted(self) -> None:
+        """开始时已经在场，之后又缺了一段帧：被我们打掉了也不计入，原因记缺帧。"""
+        feed = self.feed
+        feed.seconds(2.0)
+        feed.frames(10, mouse(0))
+        self.tracker.begin_session(1)
+        feed.tap(0)
+        feed.frame(mouse(0), gap=0.6)
+        feed.frames(3, mouse(0))
+        feed.seconds(0.4)
+        feed.seconds(0.3, money(0))
+        feed.seconds(1.0)
+        [mole] = feed.settled
+        self.assertEqual((mole.outcome, mole.reason), (MoleOutcome.UNCERTAIN, FRAME_GAP))
+
+    def test_back_after_a_scene_change_and_killed_by_us_is_counted(self) -> None:
+        """连上以后才出来的 4 只，开始点击之前（或之后）4 个洞同时变空（场景切换），然后它们回来：它们没有走，是
+        屏幕变了，被我们打掉的照常计入。"""
+        for before in (True, False):
+            with self.subTest(before=before):
+                self.setUp()
+                feed = self.feed
+                four = [mouse(hole) for hole in range(4)]
+                feed.seconds(2.0)
+                feed.seconds(1.0, *four)
+                if not before:
+                    self.tracker.begin_session(1)
+                feed.seconds(0.3)
+                if before:
+                    self.tracker.begin_session(1)
+                feed.frames(3, *four)
+                feed.tap(0)
+                feed.frames(3, *four)
+                feed.seconds(0.4, *four[1:])
+                feed.seconds(0.3, money(0), *four[1:])
+                feed.seconds(2.0, *four[1:])
+                [mole] = [settled for settled in feed.settled if settled.slot == 0]
+                self.assertEqual((mole.session_id, mole.outcome, mole.reason, len(mole.clicks)),
+                                 (1, MoleOutcome.KILLED, None, 1))
 
     def test_still_there_when_the_session_ends(self) -> None:
         feed = self.feed
@@ -2836,7 +2929,8 @@ class DragonHeadCase(_Lifetimes):
                          [(MoleOutcome.UNCERTAIN, STOPPED)])
 
     def test_a_head_already_there_when_tapping_starts(self) -> None:
-        """开始点击时龙头已经在场（没看到横幅，场上没有别的动物）：照常点；打掉了是我们的，但不计入。"""
+        """开始点击时龙头已经在场（没看到横幅，场上没有别的动物）：照常点。它连上设备时就在，之前（上一次连接里）
+        点没点过它不知道：打掉了是我们的，但不计入。"""
         tracker = Tracker(self.config, DEFAULT_HOLES, self.names)
         feed = Feed(tracker)
         feed.seconds(2.0, head())
@@ -2847,6 +2941,25 @@ class DragonHeadCase(_Lifetimes):
         feed.frame(settlement())
         self.assertEqual([(mole.session_id, mole.outcome, mole.reason, mole.effect_role) for mole in feed.settled],
                          [(7, MoleOutcome.UNCERTAIN, STARTED_MIDWAY, ClassRole.KILL_SELF)])
+
+    def test_a_head_out_before_tapping_starts_and_killed_is_counted(self) -> None:
+        """连上以后龙头才出来，出来 1.2 s 后开始点击（12-13 第 45 场那只）：照常从它出来算先等 3 秒；被我们打掉的
+        照常计入。"""
+        tracker = Tracker(self.config, DEFAULT_HOLES, self.names)
+        feed = Feed(tracker)
+        feed.seconds(15.0)  # 连上设备，棋盘空着
+        feed.frame(head())
+        first = feed.t
+        feed.seconds(1.2, head())
+        tracker.begin_session(7)
+        [target] = tracker.targets()
+        self.assertEqual(target.t_ready, first + 3.0)
+        feed.seconds(2.0, head())
+        feed.tap(DRAGON_SLOT)
+        feed.frames(3, head())
+        feed.frame(settlement())
+        self.assertEqual([(mole.session_id, mole.outcome, mole.reason, mole.effect_role, len(mole.clicks))
+                          for mole in feed.settled], [(7, MoleOutcome.KILLED, None, ClassRole.KILL_SELF, 1)])
 
     def test_leaving_the_board_forgets_the_head(self) -> None:
         feed = self.feed
