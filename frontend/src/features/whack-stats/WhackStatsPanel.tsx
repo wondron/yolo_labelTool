@@ -32,6 +32,9 @@ const TABS: readonly { key: StatsTab; label: string }[] = [
 
 const TAB_KEY = 'yolo26-annotation.whack-stats-tab'
 
+/** 打开这一页时「每一只」先列哪一种：全部大怪。 */
+const FIRST_KIND: WhackKind = 'boss'
+
 function loadTab(): StatsTab {
   try {
     const saved = window.localStorage.getItem(TAB_KEY)
@@ -75,8 +78,11 @@ export function WhackStatsPanel({ onLive, onPurge }: {
   const [tab, setTab] = useState<StatsTab>(loadTab)
   /** The type opened in the table; the trend marks it and the list of moles shows only it. */
   const [selected, setSelected] = useState<string | null>(null)
-  /** All 大怪 (or all 小怪) in the list of moles, picked there in place of one type. */
-  const [kind, setKind] = useState<WhackKind | null>(null)
+  /**
+   * 「每一只」没选具体类型时列哪些：全部大怪、全部小怪，null 是全部类型。一开始是全部大怪；别处选中一类时那里只列那一类，
+   * 取消以后还是这里原来的。
+   */
+  const [kind, setKind] = useState<WhackKind | null>(FIRST_KIND)
   const [result, setResult] = useState<WhackResult | null>(null)
   /** A piece of time picked on the trend: the list of moles shows only it. */
   const [picked, setPicked] = useState<TrendWindow | null>(null)
@@ -124,30 +130,28 @@ export function WhackStatsPanel({ onLive, onPurge }: {
     })
   }, [])
 
-  // A type picked (or none) anywhere is what the list of moles shows from then on, not a kind picked before
-  const selectClass = useCallback((className: string | null) => {
-    setSelected(className)
-    setKind(null)
-  }, [])
-
-  const selectKind = useCallback((next: WhackKind) => {
+  // 「每一只」里选全部大怪、全部小怪或全部类型（null）：选着的那一类不再选着
+  const selectKind = useCallback((next: WhackKind | null) => {
     setKind(next)
     setSelected(null)
   }, [])
 
   const pick = useCallback((window: TrendWindow | null, className?: string) => {
     setPicked(window)
-    if (window && className !== undefined) selectClass(className)
-  }, [selectClass])
+    if (window && className !== undefined) setSelected(className)
+  }, [])
 
   // An insight leads to the tab that shows it, narrowed to what it is about
   const follow = useCallback((action: InsightAction) => {
     if (action.tab === 'trend') {
-      if (action.className !== null) selectClass(action.className)
+      if (action.className !== null) setSelected(action.className)
       // The change it tells of is in how many taps a kill takes, type by type
       changeView({ group: 'class', metric: 'kill_taps' })
+    } else if (action.tab === 'events' && action.className === null) {
+      // 「看超时 / 被抢 / 不确定的那些」：数的是所有类型，列表也列所有类型
+      selectKind(null)
     } else {
-      selectClass(action.className)
+      setSelected(action.className)
     }
     if (action.tab === 'events') {
       setResult(action.result)
@@ -166,7 +170,7 @@ export function WhackStatsPanel({ onLive, onPurge }: {
       // The tabs sit under the overview: bring them to the top, with what they now show under them
       document.getElementById('ws-tabs')?.scrollIntoView({ behavior, block: 'start' })
     }
-  }, [changeView, open, selectClass])
+  }, [changeView, open, selectKind])
 
   // Arrow keys move between the tabs, as in any tab list
   const onTabKey = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -249,14 +253,14 @@ export function WhackStatsPanel({ onLive, onPurge }: {
           <div className="ws-tabpanel" role="tabpanel" id="ws-tabpanel" aria-labelledby={`ws-tab-${tab}`}>
             {tab === 'classes' && (
               <div className={`ws-fade-wrap${refreshing}`}>
-                <ClassTable stats={stats} effect={effect} selected={selected} onSelect={selectClass}
+                <ClassTable stats={stats} effect={effect} selected={selected} onSelect={setSelected}
                   onShowEvents={() => { setResult(null); setPicked(null); open('events') }}
                   onShowTrend={() => { changeView({ group: 'class' }); open('trend') }} />
               </div>
             )}
             {tab === 'trend' && (
               <TrendPanel sessionId={sessionId} effect={effect} tick={tick} view={trendView} onView={changeView}
-                selected={selected} onSelect={selectClass} picked={picked} onPick={pick}
+                selected={selected} onSelect={setSelected} picked={picked} onPick={pick}
                 onShowEvents={() => open('events')} onError={setBanner}
                 onPurge={onPurge && !tapping
                   ? piece => onPurge({ sessionId: piece.sessionId, fromS: piece.fromS, toS: piece.toS }) : undefined} />
@@ -266,7 +270,7 @@ export function WhackStatsPanel({ onLive, onPurge }: {
                 tick={tick} onError={setBanner} />
             )}
             {tab === 'events' && (
-              <EventsTab sessionId={sessionId} classes={stats?.classes ?? []} selected={selected} onSelect={selectClass}
+              <EventsTab sessionId={sessionId} classes={stats?.classes ?? []} selected={selected} onSelect={setSelected}
                 kind={kind} onKind={selectKind} result={result} onResult={setResult} picked={picked} onPick={setPicked} tick={tick} regions={regions}
                 reasons={stats?.reasons ?? []} onError={setBanner} />
             )}

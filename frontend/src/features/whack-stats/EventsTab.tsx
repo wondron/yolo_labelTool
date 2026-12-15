@@ -43,7 +43,8 @@ export function EventsTab({
   onSelect: (className: string | null) => void
   /** All moles of one kind, while no type is picked: told by where each was recorded, as the statistics tell them. */
   kind: WhackKind | null
-  onKind: (kind: WhackKind) => void
+  /** 选了全部大怪、全部小怪，或全部类型（null）。 */
+  onKind: (kind: WhackKind | null) => void
   result: WhackResult | null
   onResult: (result: WhackResult | null) => void
   /** A piece of the timeline picked on the trend. */
@@ -61,7 +62,7 @@ export function EventsTab({
   const [loaded, setLoaded] = useState(false)
   const [opened, setOpened] = useState<number | null>(null)
 
-  // A type picked is narrower than a kind; the page never keeps both
+  // 选着类型时只看类型（比大类窄）；大类留着，取消类型以后接着用
   const wholeKind = selected === null ? kind : null
 
   const load = useCallback(async (beforeId: number | null, signal?: AbortSignal) => {
@@ -96,7 +97,8 @@ export function EventsTab({
   function choose(value: string) {
     const pickedKind = KINDS.find(option => value === kindValue(option))
     if (pickedKind !== undefined) onKind(pickedKind)
-    else onSelect(value.startsWith('class:') ? value.slice('class:'.length) : null)
+    else if (value.startsWith('class:')) onSelect(value.slice('class:'.length))
+    else onKind(null) // 全部类型
   }
 
   return (

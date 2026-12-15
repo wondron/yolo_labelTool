@@ -7,6 +7,7 @@ import type {
   StartTrainRequestWire, TrainExportJobWire, VideoItemWire, WhackConfigPatchWire,
 } from '../src/shared/api'
 import { WHACK_CONFIG } from './whack-config'
+import { WHACK_EVENTS, WHACK_SESSIONS, WHACK_STATS } from './whack-stats'
 
 /** An 800×400 grey picture; size matters because boxes are fractions of it. */
 const PICTURE = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="#888"/></svg>`
@@ -24,6 +25,11 @@ export const TRAINED = {
 }
 
 const ESC = '\u001b'
+
+/** 打地鼠统计页所说的结果 → 记录里的 (outcome, effect_role)，和真后端的 RESULTS 一样（null：不看）。 */
+const WHACK_RESULTS: Readonly<Record<string, readonly [string, string | null]>> = {
+  killed: ['killed', 'kill_self'], stolen: ['killed', 'kill_other'], escaped: ['escaped', null], uncertain: ['uncertain', null],
+}
 
 interface StoredFrame {
   status: FrameStatusWire
@@ -130,6 +136,8 @@ export class FakeBackend {
   readonly whackConfigPuts: WhackConfigPatchWire[] = []
   /** 给了时，保存参数的请求等它放行才回（看请求还在路上时页面怎么样）。 */
   whackConfigHold: Promise<void> | null = null
+  /** 统计页「每一只」每次读记录时的条件，按先后。 */
+  readonly whackEventQueries: URLSearchParams[] = []
 
   addVideo(key: string, frameCount: number): void {
     this.videos.unshift({
@@ -513,6 +521,24 @@ export class FakeBackend {
         this.whackConfig.config = structuredClone(this.whackConfig.defaults)
       }
       await ok(this.whackConfig)
+    } else if (path === '/whack/sessions') {
+      await ok(WHACK_SESSIONS)
+    } else if (path === '/whack/stats') {
+      await ok(WHACK_STATS)
+    } else if (path === '/whack/events') {
+      // 和真后端一样筛：大类按记录时的位置（大怪的洞号是负的），结果按 (outcome, effect_role)；样本一页就是全部
+      const query = url.searchParams
+      this.whackEventQueries.push(query)
+      const kind = query.get('kind')
+      const className = query.get('class_name')
+      const result = query.get('outcome')
+      const [outcome, role] = result === null ? [null, null] : WHACK_RESULTS[result]
+      await ok({
+        events: WHACK_EVENTS.filter(event => (kind === null || (event.slot < 0) === (kind === 'boss'))
+          && (className === null || event.class_name === className)
+          && (outcome === null || event.outcome === outcome) && (role === null || event.effect_role === role)),
+        next_before_id: null,
+      })
     } else if (path === '/whack/status') {
       // Read on every page: the whack-a-mole loop as the backend answers it with no device connected
       await ok({
