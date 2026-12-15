@@ -642,6 +642,11 @@ export type WhackConfigWire = {
   /** At most this many frames of a session. */
   lowconf_max_frames: number
   /**
+   * 低置信度截图不看这些类型（类别名）：它们的框落在区间里不算拿不准，只有它们拿不准的画面不存，也不占间隔和张数的
+   * 名额；因为别的类型存下的画面里，它们的框照样是待确认的标注。
+   */
+  lowconf_skip_classes: string[]
+  /**
    * 不确定的画面：点击时，记成不确定、原因在 uncertain_reasons 里的动物，它的原始画面（不带框：第一帧没看到它的
    * 那一张、确认出现时的那一张，带特效的再加特效那一张）自动放进保存位置，每次点击一个视频，不带标注。
    * 和 keyframes 各管各的。
@@ -673,7 +678,8 @@ export type WhackConfigWire = {
 
 /**
  * PUT /api/whack/config：只传要改的；class_roles、class_life_ms、class_wait_ms 整张替换（没列出的类别用默认的
- * 作用、出场时长和出来后先等的时间）。uncertain_reasons 也整张替换（给空的就是哪种原因都不放）。
+ * 作用、出场时长和出来后先等的时间）。uncertain_reasons 也整张替换（给空的就是哪种原因都不放），lowconf_skip_classes
+ * 也是（给空的就是每一类都看）。
  */
 export type WhackConfigPatchWire = Partial<WhackConfigWire>
 

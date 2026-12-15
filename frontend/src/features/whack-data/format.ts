@@ -207,13 +207,17 @@ export function afterStartText(seconds: number): string {
   return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`
 }
 
-type LowconfRule = Pick<WhackConfig, 'lowconf' | 'lowconfMin' | 'lowconfMax' | 'lowconfGapS' | 'lowconfMaxFrames'>
+type LowconfRule = Pick<
+  WhackConfig, 'lowconf' | 'lowconfMin' | 'lowconfMax' | 'lowconfGapS' | 'lowconfMaxFrames' | 'lowconfSkipClasses'
+>
 
 /** Which frames 低置信度截图 keeps, in words. */
 export function lowconfRuleText(config: LowconfRule): string {
   if (!config.lowconf) return '现在是关闭的：点击时不存。'
+  const skip = config.lowconfSkipClasses
   return `点击时自动存：画面里有框的置信度不低于 ${config.lowconfMin.toFixed(2)}、低于 ${config.lowconfMax.toFixed(2)}；`
     + `两张至少隔 ${config.lowconfGapS} 秒，每次点击最多 ${count(config.lowconfMaxFrames)} 张，同一位置同一类 10 秒内只存一张。`
+    + (skip.length > 0 ? `${skip.map(name => `「${name}」`).join('')}拿不准不算。` : '')
 }
 
 type UncertainRule = Pick<WhackConfig, 'uncertainFrames' | 'uncertainMaxFrames' | 'uncertainReasons'>

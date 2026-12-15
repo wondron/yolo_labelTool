@@ -304,6 +304,12 @@
 .wk-reasons-more > summary small.wk-reasons-some { color: var(--primary); font-weight: 600; }
 .wk-reasons-caret { flex-shrink: 0; margin-left: -3px; color: #9aa3af; transition: transform .15s; }
 .wk-reasons-more[open] > summary .wk-reasons-caret { transform: rotate(90deg); }
+/* 低置信度截图：不看的类型。类名短，右栏里一行放三类，最长的「白熊龙龟结算」也放得下 */
+.wk-skip ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); column-gap: 8px; }
+.wk-skip li { min-width: 0; }
+.wk-skip li label { align-items: center; gap: 6px; }
+.wk-skip li input { margin: 0; }
+.wk-skip li label > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* The classes, by what they do: one line each, the role and (of an animal) how long it stays up */
 .wk-classes-none { padding-top: 12px; }

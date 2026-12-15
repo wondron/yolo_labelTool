@@ -162,6 +162,13 @@ export function uncertainReasonsOf(reasons: Iterable<unknown>): WhackUncertainRe
   return UNCERTAIN_REASONS.filter(reason => picked.has(reason))
 }
 
+/** 低置信度截图不看的类型：按给的顺序、不重复；不是名字的（空的、不是字符串的）不要。 */
+export function lowconfSkipOf(names: Iterable<unknown>): string[] {
+  const kept = new Set<string>()
+  for (const name of names) if (typeof name === 'string' && name !== '') kept.add(name)
+  return [...kept]
+}
+
 /** 被抢却没有证据类别的：奖励页挡住棋盘时不见了，出场时长又没到（奖励页期间我们点不了，是别人打掉的）。 */
 export const STOLEN_UNSEEN = '奖励页期间不见了，没到出场时长'
 
@@ -939,6 +946,11 @@ export interface WhackConfig {
   /** At most this many frames of a session. */
   lowconfMaxFrames: number
   /**
+   * 低置信度截图不看这些类型（类别名）：它们的框落在区间里不算拿不准，只有它们拿不准的画面不存，也不占间隔和张数的
+   * 名额。现在的模型里没有的名字也留着（换了模型以后可能又有了）。
+   */
+  lowconfSkipClasses: readonly string[]
+  /**
    * 不确定的画面：点击时，记成不确定、原因在 uncertainReasons 里的动物，它的原始画面（不带框）自动放进保存位置；
    * 和 keyframes 各管各的。
    */
@@ -969,7 +981,7 @@ export interface WhackConfig {
 export type WhackNumberKey = Exclude<
   keyof WhackConfig,
   'keyframes' | 'lowconf' | 'classRoles' | 'classLifeMs' | 'classWaitMs' | 'stakeAuto' | 'stakeLow' | 'stakeBoss'
-  | 'stakeDragon' | 'stakeMethod' | 'uncertainFrames' | 'uncertainReasons'
+  | 'stakeDragon' | 'stakeMethod' | 'uncertainFrames' | 'uncertainReasons' | 'lowconfSkipClasses'
 >
 
 export interface WhackClass {
@@ -1110,6 +1122,7 @@ export function toWhackConfig(value: unknown): WhackConfig | null {
     !body || !keyframes || !classRoles || !classLifeMs || !classWaitMs || typeof body.lowconf !== 'boolean'
     || typeof body.stake_auto !== 'boolean' || stakeLow === null || stakeBoss === null || stakeDragon === null
     || !stakeMethod || typeof body.uncertain_frames !== 'boolean' || !Array.isArray(body.uncertain_reasons)
+    || !Array.isArray(body.lowconf_skip_classes)
   ) {
     return null
   }
@@ -1120,7 +1133,8 @@ export function toWhackConfig(value: unknown): WhackConfig | null {
     numbers[key] = number
   }
   return {
-    ...(numbers as Record<WhackNumberKey, number>), keyframes, lowconf: body.lowconf, classRoles, classLifeMs,
+    ...(numbers as Record<WhackNumberKey, number>), keyframes, lowconf: body.lowconf,
+    lowconfSkipClasses: lowconfSkipOf(body.lowconf_skip_classes), classRoles, classLifeMs,
     classWaitMs, stakeAuto: body.stake_auto, stakeLow, stakeBoss, stakeDragon, stakeMethod,
     // 不认识的原因（比这个页面新的后端才有的）不要：页面上列不出来
     uncertainFrames: body.uncertain_frames, uncertainReasons: uncertainReasonsOf(body.uncertain_reasons),
@@ -1169,6 +1183,7 @@ export function toConfigPatch(patch: Partial<WhackConfig>): WhackConfigPatchWire
   }
   if (patch.keyframes !== undefined) body.keyframes = patch.keyframes
   if (patch.lowconf !== undefined) body.lowconf = patch.lowconf
+  if (patch.lowconfSkipClasses !== undefined) body.lowconf_skip_classes = lowconfSkipOf(patch.lowconfSkipClasses)
   if (patch.stakeAuto !== undefined) body.stake_auto = patch.stakeAuto
   if (patch.stakeLow !== undefined) body.stake_low = patch.stakeLow as WhackStakeValueWire
   if (patch.stakeBoss !== undefined) body.stake_boss = patch.stakeBoss as WhackStakeValueWire

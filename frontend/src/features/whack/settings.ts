@@ -1,5 +1,6 @@
 import {
-  FRACTION_KEYS, clampTunable, lifetimeText, parseLifetime, parseWait, uncertainReasonsOf, waitText, type WhackClass,
+  FRACTION_KEYS, clampTunable, lifetimeText, lowconfSkipOf, parseLifetime, parseWait, uncertainReasonsOf, waitText,
+  type WhackClass,
   type WhackClassRole, type WhackConfig, type WhackConfigState, type WhackKeyframeMode, type WhackNumberKey,
   type WhackStakeMethod, type WhackUncertainReason,
 } from '../../entities/whack'
@@ -206,6 +207,9 @@ export const PARAM_SECTIONS: Readonly<Record<ParamTab, readonly ParamSection[]>>
         + '每次点击存成一个视频「打地鼠低置信度 第几次 + 时间」，在数据页和标注工作台里都能看到。'
         + '模型在这一帧找到的框（低到下限的也算）作为待确认的标注，确认或改正后就能拿去训练。'
         + '同一个位置、同一类的框 10 秒内只存一张；保存位置里没有同名类别的框不写进标注。'
+        + '下面「这些类型拿不准也不存」勾上的类型，框落在区间里也不算拿不准：只有它们拿不准的画面不存，'
+        + '也不占间隔和张数的名额；因为别的类型存下的画面里，它们的框照样写进待确认的标注（一帧要标全，'
+        + '漏标的东西会被模型当成背景学）。'
         + '只影响存图：点哪只照旧只看「点击」页「检测」里的置信度下限。',
     },
     {
@@ -298,6 +302,8 @@ export interface SettingsEdits {
   keyframes: WhackKeyframeMode | null
   /** 低置信度截图 on or off; null while untouched. */
   lowconf: boolean | null
+  /** 低置信度截图：不看的类型，整张列表（按模型里的顺序，模型里没有的在后面）；没动过时为 null。 */
+  lowconfSkip: readonly string[] | null
   /** 不确定的画面：点击时放不放；没动过时为 null。 */
   uncertainFrames: boolean | null
   /** 不确定的画面：选了的原因，整张列表（按固定的顺序）；没动过时为 null。 */
@@ -318,12 +324,15 @@ export interface SettingsEdits {
 }
 
 export const NO_EDITS: SettingsEdits = {
-  texts: {}, keyframes: null, lowconf: null, uncertainFrames: null, uncertainReasons: null, stakeAuto: null,
-  stakeLow: null, stakeBoss: null, stakeDragon: null, stakeMethod: null, roles: {}, lives: {}, waits: {},
+  texts: {}, keyframes: null, lowconf: null, lowconfSkip: null, uncertainFrames: null, uncertainReasons: null,
+  stakeAuto: null, stakeLow: null, stakeBoss: null, stakeDragon: null, stakeMethod: null, roles: {}, lives: {}, waits: {},
 }
 
 /** 「不确定的画面」里不是数字的两项在页面上的 id：开关，和原因那一组。 */
 export const UNCERTAIN_FIELD_IDS = { on: 'wk-param-uncertain-frames', reasons: 'wk-param-uncertain-reasons' } as const
+
+/** 「低置信度截图」里不看的类型那一组在页面上的 id。 */
+export const LOWCONF_SKIP_FIELD_ID = 'wk-param-lowconf-skip'
 
 /** The ids of the settings of 自动倍率 that are picked, not typed. */
 export const STAKE_FIELD_IDS = {
@@ -399,6 +408,37 @@ export function withKeyframes(edits: SettingsEdits, mode: WhackKeyframeMode, sta
 
 export function withLowconf(edits: SettingsEdits, on: boolean, state: WhackConfigState): SettingsEdits {
   return { ...edits, lowconf: on === state.config.lowconf ? null : on }
+}
+
+/** 两张类别名的列表是不是同一些（不管顺序）。 */
+function sameNames(a: readonly string[], b: readonly string[]): boolean {
+  const left = new Set(a)
+  const right = new Set(b)
+  return left.size === right.size && [...left].every(name => right.has(name))
+}
+
+/** 低置信度截图：现在勾着的不看的类型（没动过就是保存的）。 */
+export function pickedLowconfSkip(edits: SettingsEdits, state: WhackConfigState): readonly string[] {
+  return edits.lowconfSkip ?? state.config.lowconfSkipClasses
+}
+
+/**
+ * 低置信度截图：不看这些类型（整张列表）。按模型里的顺序、不重复，现在的模型里没有的（换模型之前勾的）留着、排在后面；
+ * 和保存的是同一些就不算改动。
+ */
+export function withLowconfSkip(edits: SettingsEdits, names: readonly string[], state: WhackConfigState): SettingsEdits {
+  const picked = lowconfSkipOf(names)
+  const known = state.classes.map(entry => entry.name).filter(name => picked.includes(name))
+  const next = [...known, ...picked.filter(name => !known.includes(name))]
+  return { ...edits, lowconfSkip: sameNames(next, state.config.lowconfSkipClasses) ? null : next }
+}
+
+/** 低置信度截图：勾上或去掉一类。 */
+export function withLowconfSkipClass(
+  edits: SettingsEdits, name: string, on: boolean, state: WhackConfigState,
+): SettingsEdits {
+  const now = pickedLowconfSkip(edits, state)
+  return withLowconfSkip(edits, on ? [...now, name] : now.filter(entry => entry !== name), state)
 }
 
 /** 不确定的画面：点击时放不放；和保存的一样就不算改动。 */
@@ -544,6 +584,10 @@ export function markTabs(edits: SettingsEdits, state: WhackConfigState): Record<
   if (edits.keyframes !== null && edits.keyframes !== state.config.keyframes) marks.picture.changed += 1
   if (edits.lowconf !== null && edits.lowconf !== state.config.lowconf) marks.picture.changed += 1
   if (lowconfBandProblem(edits, state) !== null) marks.picture.invalid += 1
+  // 不看的类型那一组算一项：改了几类都是一张列表
+  if (edits.lowconfSkip !== null && !sameNames(edits.lowconfSkip, state.config.lowconfSkipClasses)) {
+    marks.picture.changed += 1
+  }
   if (edits.uncertainFrames !== null && edits.uncertainFrames !== state.config.uncertainFrames) marks.picture.changed += 1
   // 原因那一组算一项：改了几种都是一张列表
   if (edits.uncertainReasons !== null && !sameReasons(edits.uncertainReasons, state.config.uncertainReasons)) {
@@ -617,6 +661,9 @@ export function buildPatch(edits: SettingsEdits, state: WhackConfigState): Parti
   }
   if (edits.keyframes !== null && edits.keyframes !== state.config.keyframes) patch.keyframes = edits.keyframes
   if (edits.lowconf !== null && edits.lowconf !== state.config.lowconf) patch.lowconf = edits.lowconf
+  if (edits.lowconfSkip !== null && !sameNames(edits.lowconfSkip, state.config.lowconfSkipClasses)) {
+    patch.lowconfSkipClasses = [...edits.lowconfSkip]
+  }
   if (edits.uncertainFrames !== null && edits.uncertainFrames !== state.config.uncertainFrames) {
     patch.uncertainFrames = edits.uncertainFrames
   }
@@ -714,6 +761,8 @@ export function editsAfterSave(
       (key, text) => typedNumber(key as WhackNumberKey, text, after).kind === 'same') as SettingsEdits['texts'],
     keyframes: keptChoice(now.keyframes, sent.keyframes, was.keyframes, is.keyframes),
     lowconf: keptChoice(now.lowconf, sent.lowconf, was.lowconf, is.lowconf),
+    lowconfSkip: keptChoice<readonly string[]>(now.lowconfSkip, sent.lowconfSkip, was.lowconfSkipClasses,
+      is.lowconfSkipClasses, sameNames),
     uncertainFrames: keptChoice(now.uncertainFrames, sent.uncertainFrames, was.uncertainFrames, is.uncertainFrames),
     uncertainReasons: keptChoice<readonly WhackUncertainReason[]>(now.uncertainReasons, sent.uncertainReasons,
       was.uncertainReasons, is.uncertainReasons, sameReasons),

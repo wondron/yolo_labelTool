@@ -1146,7 +1146,7 @@ class WhackEngine:
             if (session is None or self._run is not run or not run.holes_match
                     or (job is not None and job.t_start is not None and job.flow.leaves_board)):
                 return
-            unsure = self.unsure.pick(session.id, frame.t, found, config)
+            unsure = self.unsure.pick(session.id, frame.t, found, config, names=run.names)
             if not unsure:
                 return
             hard = HardFrame(session_id=session.id, session_t0=session.t_start, t=frame.t, width=frame.width,

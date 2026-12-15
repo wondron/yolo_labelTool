@@ -3,7 +3,8 @@
 点击期间，循环还会向模型要求低至 lowconf_min 的框；跟踪器、预览和
 流程仍然只得到它们之前得到的内容，因此对它们没有任何变化。带有置信度从
 lowconf_min 到（不含）lowconf_max 的框的帧，是模型可能判断错误的帧：它几乎看不到的动物、
-它在两个类型之间犹豫的动物、它只读出一半的特效。UnsurePicker 保留这样的帧，除非
+它在两个类型之间犹豫的动物、它只读出一半的特效。类型在 lowconf_skip_classes 里的框不算（只有它们不确定的帧
+不保留，也不占下面的间隔和张数）。UnsurePicker 保留这样的帧，除非
 
     - 在它之前不到 lowconf_gap_s 秒保留过一帧，
     - 它的每个不确定的框，都在不到 SAME_SPOT_S 秒之前保留的某一帧中同类框所在的位置
@@ -12,7 +13,7 @@ lowconf_min 到（不含）lowconf_max 的框的帧，是模型可能判断错�
 
 HardFrameKeeper 在它自己的线程中通过它的 sink 逐个写入保留的帧：作为该场次的一个视频写入
 保存位置（app.services.keep_hard_frames），原始画面加上模型找到的低至 lowconf_min 的每个框
-作为建议，像 自动标注 的那些一样等待确认或修正。当
+作为建议（lowconf_skip_classes 里的类型也写：一帧要标全），像 自动标注 的那些一样等待确认或修正。当
 磁盘跟不上时，发现已有 QUEUE 个其他帧在等待的帧会被丢弃并计数：循环从不等待。
 """
 
@@ -95,14 +96,17 @@ class UnsurePicker:
         self._last: float | None = None
         self._spots: list[_Spot] = []
 
-    def pick(self, session_id: int, t: float, found: Sequence[Detection], config: WhackConfig) -> list[Detection]:
+    def pick(self, session_id: int, t: float, found: Sequence[Detection], config: WhackConfig, *,
+             names: Mapping[int, str] | None = None) -> list[Detection]:
         """要保留的一帧中不确定的框；不是要保留的帧时为空。与前一帧不属于同一
-        场次的帧会让计数重新开始。"""
+        场次的帧会让计数重新开始。names：模型的类别，靠它认出 lowconf_skip_classes 里的类型（不给时都算）。"""
         if session_id != self.session_id:
             self.session_id, self.kept, self._last, self._spots = session_id, 0, None, []
         if not config.lowconf or self.kept >= config.lowconf_max_frames:
             return []
-        unsure = [item for item in found if config.lowconf_min <= item.confidence < config.lowconf_max]
+        skip = config.lowconf_skip_classes
+        unsure = [item for item in found if config.lowconf_min <= item.confidence < config.lowconf_max
+                  and not (skip and names and names.get(item.class_id) in skip)]
         if not unsure or (self._last is not None and t - self._last < config.lowconf_gap_s):
             return []
         self._spots = [spot for spot in self._spots if t - spot.t < SAME_SPOT_S]

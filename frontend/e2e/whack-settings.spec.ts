@@ -87,6 +87,64 @@ test('「画面」页：两个开关的名字分得清；不确定的画面的�
   await expect(frameGap).toBeChecked()
 })
 
+test('「画面」页：低置信度截图可以按类型不看，按作用分组折叠着；键盘停在上面的数字里时也勾得上', async ({ page }) => {
+  backend.whackConfig.classes = [
+    { id: 0, name: '老鼠', role: 'mole', life_ms: 10600 },
+    { id: 8, name: '白熊', role: 'boss', life_ms: 51300 },
+    { id: 15, name: '小怪打掉', role: 'kill_self', life_ms: 0 },
+    { id: 31, name: '奖励结算', role: 'bonus', life_ms: 0 },
+    { id: 32, name: '白熊龙龟结算', role: 'ignore', life_ms: 0 },
+  ]
+  await params(page, '画面')
+  const skip = page.locator('#wk-param-lowconf-skip')
+  const head = skip.locator('.wk-reasons-head')
+  const effects = skip.locator('details', { has: page.locator('summary', { hasText: '特效和奖励' }) })
+  const knocked = page.getByRole('checkbox', { name: '小怪打掉' })
+  await expect(head).toContainText('每一类都看')
+  await expect(skip.locator('summary')).toHaveText([
+    /^小怪（1 类）\s*都没勾$/, /^大怪（1 类）\s*都没勾$/, /^特效和奖励（2 类）\s*都没勾$/, /^不点的（1 类）\s*都没勾$/,
+  ])
+  await expect(knocked).toBeHidden()
+  await effects.locator('summary').click()
+
+  // 键盘停在上面的数字里（它的说明展开着）：按下勾选框时说明不收起，勾选框不会从鼠标底下挪走
+  await field(page, '每次点击最多存').focus()
+  await expect(page.locator('#wk-param-lowconfMaxFrames-help')).toBeVisible()
+  await press(page, skip.locator('label', { hasText: '小怪打掉' }))
+  await expect(knocked).toBeChecked()
+  await expect(head).toContainText('不看 1 类')
+  await expect(effects.locator('summary')).toContainText('勾了 1 类')
+  await expect(page.locator('.wk-params-count')).toHaveText('1 项未保存')
+
+  await saveButton(page).click()
+  await expect.poll(() => backend.whackConfigPuts).toEqual([{ lowconf_skip_classes: ['小怪打掉'] }])
+  // 再翻到这一页：有勾上的那一组先展开着，别的还折着
+  await page.getByRole('tab', { name: '点击', exact: true }).click()
+  await page.getByRole('tab', { name: '画面', exact: true }).click()
+  await expect(knocked).toBeVisible()
+  await expect(knocked).toBeChecked()
+  await expect(page.getByRole('checkbox', { name: '老鼠' })).toBeHidden()
+})
+
+test('「画面」页：现在的模型里没有的类型照样列出来，去掉勾后保存前还能勾回去', async ({ page }) => {
+  backend.whackConfig.classes = [{ id: 0, name: '老鼠', role: 'mole', life_ms: 10600 }]
+  backend.whackConfig.config.lowconf_skip_classes = ['换了模型才有的']
+  await params(page, '画面')
+  const head = page.locator('#wk-param-lowconf-skip .wk-reasons-head')
+  const gone = page.getByRole('checkbox', { name: '换了模型才有的' })
+  await expect(head).toContainText('不看 1 类')
+  await expect(gone).toBeChecked()
+  await gone.uncheck()
+  await expect(head).toContainText('每一类都看')
+  await gone.check()
+  await expect(head).toContainText('不看 1 类')
+  await expect(page.locator('.wk-params-count')).toHaveCount(0)
+  await gone.uncheck()
+  await saveButton(page).click()
+  await expect.poll(() => backend.whackConfigPuts).toEqual([{ lowconf_skip_classes: [] }])
+  await expect(gone).toHaveCount(0)
+})
+
 test('保存的请求还没回来时又改的，保存完还在，可以接着保存', async ({ page }) => {
   let release = () => {}
   backend.whackConfigHold = new Promise(resolve => { release = resolve })

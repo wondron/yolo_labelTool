@@ -183,10 +183,16 @@ describe('低置信度截图', () => {
   })
 
   it('says which frames are kept', () => {
-    const rule = { lowconf: true, lowconfMin: 0.15, lowconfMax: 0.5, lowconfGapS: 2, lowconfMaxFrames: 500 }
+    const rule = {
+      lowconf: true, lowconfMin: 0.15, lowconfMax: 0.5, lowconfGapS: 2, lowconfMaxFrames: 500, lowconfSkipClasses: [],
+    }
     expect(lowconfRuleText(rule)).toContain('不低于 0.15、低于 0.50')
     expect(lowconfRuleText(rule)).toContain('至少隔 2 秒，每次点击最多 500 张')
+    expect(lowconfRuleText(rule)).not.toContain('不算')
     expect(lowconfRuleText({ ...rule, lowconf: false })).toBe('现在是关闭的：点击时不存。')
+    // 不看的类型写在最后
+    expect(lowconfRuleText({ ...rule, lowconfSkipClasses: ['小怪打掉', '白熊龙龟结算'] }))
+      .toMatch(/10 秒内只存一张。「小怪打掉」「白熊龙龟结算」拿不准不算。$/)
   })
 })
 

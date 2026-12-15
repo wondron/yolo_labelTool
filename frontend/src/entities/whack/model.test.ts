@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { WhackConfigWire, WhackStakeWire, WhackStatusWire } from '../../shared/api'
 import {
   DRAGON_SLOT, REASON_LABELS, UNCERTAIN_REASONS, balanceStopText, bonusNote, bonusSource, bossNet, moneyText,
-  sessionGain, signedWhole, uncertainReasonsOf,
+  sessionGain, signedWhole, uncertainReasonsOf, lowconfSkipOf,
   clampTunable, evidenceNote, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, payoutCell,
   parseWait, payoutSource, payoutText, reasonLabel, resultOf, waitText,
   slotLabel, statusTitle,
@@ -88,6 +88,7 @@ const CONFIG: WhackConfigWire = {
   reward_wait_ms: 3000, plain_payout: 85, life_tolerance_ms: 1000, dragon_stay_ms: 5000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
   scene_change_ms: 400, keyframes: 'all', preview_fps: 12, clip_seconds: 10, clip_fps: 10,
   lowconf: true, lowconf_min: 0.15, lowconf_max: 0.5, lowconf_gap_s: 2, lowconf_max_frames: 500,
+  lowconf_skip_classes: ['小怪打掉'],
   uncertain_frames: true, uncertain_max_frames: 100,
   uncertain_reasons: ['vanished_early', 'type_unclear', 'stood_up', 'boss_unresolved'],
   stake_auto: false, stake_low: 100, stake_boss: 1000, stake_dragon: 10000, stake_bankroll: 500,
@@ -336,6 +337,17 @@ describe('whack config', () => {
     })).toBeNull()
   })
 
+  it('读低置信度截图不看的类型：按给的顺序、不重复，不是名字的不要', () => {
+    expect(state.config.lowconfSkipClasses).toEqual(['小怪打掉'])
+    const body = (patch: object) => ({ ok: true, config: { ...CONFIG, ...patch }, defaults: CONFIG, limits: {}, classes: [] })
+    expect(toWhackConfigState(body({ lowconf_skip_classes: [] }))!.config.lowconfSkipClasses).toEqual([])
+    expect(toWhackConfigState(body({ lowconf_skip_classes: ['老鼠', '小怪打掉', '老鼠', '', 7, null] }))!
+      .config.lowconfSkipClasses).toEqual(['老鼠', '小怪打掉'])
+    expect(toWhackConfigState(body({ lowconf_skip_classes: '老鼠' }))).toBeNull()
+    expect(toWhackConfigState(body({ lowconf_skip_classes: undefined }))).toBeNull()
+    expect(lowconfSkipOf(['白熊龙龟结算', '白熊龙龟结算', '小怪打掉'])).toEqual(['白熊龙龟结算', '小怪打掉'])
+  })
+
   it('读「不确定的画面」的开关、上限和选了的原因', () => {
     expect([state.config.uncertainFrames, state.config.uncertainMaxFrames, state.config.uncertainReasons])
       .toEqual([true, 100, ['vanished_early', 'type_unclear', 'stood_up', 'boss_unresolved']])
@@ -384,6 +396,10 @@ describe('whack config', () => {
     expect(toConfigPatch({ uncertainFrames: false, uncertainMaxFrames: 20, uncertainReasons: ['left', 'vanished_early'] }))
       .toEqual({ uncertain_frames: false, uncertain_max_frames: 20, uncertain_reasons: ['vanished_early', 'left'] })
     expect(toConfigPatch({ uncertainReasons: [] })).toEqual({ uncertain_reasons: [] })
+    // 低置信度截图不看的类型：整张发，不重复；空的是每一类都看
+    expect(toConfigPatch({ lowconfSkipClasses: ['小怪打掉', '老鼠', '小怪打掉'] }))
+      .toEqual({ lowconf_skip_classes: ['小怪打掉', '老鼠'] })
+    expect(toConfigPatch({ lowconfSkipClasses: [] })).toEqual({ lowconf_skip_classes: [] })
     expect(state.config.clipSeconds).toBe(10)
   })
 

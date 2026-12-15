@@ -81,6 +81,23 @@ class PickerCase(unittest.TestCase):
         self.assertEqual(self.picker.pick(1, 10.0, [detection(KEY, KEY_BOX, 0.3)],
                                           dataclasses.replace(CONFIG, lowconf=False)), [])
 
+    def test_classes_left_out(self) -> None:
+        config = dataclasses.replace(CONFIG, lowconf_skip_classes=("钥匙奖励", "换了模型才有的"))
+        key, mouse = detection(KEY, KEY_BOX, 0.3), detection(MOUSE, ELSEWHERE, 0.3)
+        # 只有不看的类型拿不准：不存，也不占间隔和张数
+        self.assertEqual(self.picker.pick(1, 10.0, [key], config, names=NAMES), [])
+        self.assertEqual((self.picker.kept, self.picker.full(dataclasses.replace(config, lowconf_max_frames=1))),
+                         (0, False))
+        # 还有别的拿不准：存，不确定的只算别的
+        self.assertEqual(self.picker.pick(1, 10.1, [key, mouse], config, names=NAMES), [mouse])
+        self.assertEqual(self.picker.kept, 1)
+        # 不看的没被记成「这个位置存过」：又看它以后，同一处的它照样存一张
+        self.assertEqual(self.picker.pick(1, 12.5, [key], CONFIG, names=NAMES), [key])
+        # 模型里没有名字的类别、不给类别时，都照常算
+        unknown = detection(99, NEAR_KEY_BOX, 0.3)
+        self.assertEqual(self.picker.pick(2, 20.0, [key, unknown], config, names=NAMES), [unknown])
+        self.assertEqual(self.picker.pick(3, 30.0, [key], config), [key])
+
 
 class KeeperCase(unittest.TestCase):
     def keeper(self, sink) -> HardFrameKeeper:
@@ -198,6 +215,33 @@ class ConfigCase(AppCase):
         self.assertEqual((config.lowconf, config.lowconf_min, config.lowconf_max, config.lowconf_gap_s),
                          (True, 0.15, 0.5, 7))
         self.assertFalse(config_from_json({"lowconf": False}).lowconf)
+
+    def test_classes_left_out(self) -> None:
+        body = self.client.get("/api/whack/config").json()
+        self.assertEqual((body["config"]["lowconf_skip_classes"], body["defaults"]["lowconf_skip_classes"]), ([], []))
+        # 整张替换：重复的只留一个；现在的模型里没有的也留着（换了模型以后可能又有了）
+        response = self.put({"lowconf_skip_classes": ["小怪打掉", "老鼠", "小怪打掉", "换了模型才有的"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["config"]["lowconf_skip_classes"], ["小怪打掉", "老鼠", "换了模型才有的"])
+        for wrong in ("小怪打掉", [""], ["长" * 101], [7], [None], [f"类{n}" for n in range(101)]):
+            self.assertFails(self.put({"lowconf_skip_classes": wrong}), 422, "VALIDATION_ERROR")
+        # 存进了数据目录的 config.json：重启之后还是这样；别的设置改了不动它
+        stored = self.client.app.state.runtime.whack._files.load_config()
+        self.assertEqual(stored.lowconf_skip_classes, ("小怪打掉", "老鼠", "换了模型才有的"))
+        self.assertEqual(self.put({"lowconf": False}).json()["config"]["lowconf_skip_classes"],
+                         ["小怪打掉", "老鼠", "换了模型才有的"])
+        self.assertEqual(self.put({"lowconf_skip_classes": []}).json()["config"]["lowconf_skip_classes"], [])
+        # 恢复默认：都看
+        self.put({"lowconf_skip_classes": ["老鼠"]})
+        self.assertEqual(self.client.delete("/api/whack/config").json()["config"]["lowconf_skip_classes"], [])
+
+    def test_stored_classes_left_out(self) -> None:
+        config = config_from_json({"lowconf_skip_classes": ["小怪打掉", "", "老鼠", "长" * 101, "小怪打掉"]})
+        self.assertEqual(config.lowconf_skip_classes, ("小怪打掉", "老鼠"))
+        # 读不懂的照默认；旧的配置文件里没有这一项
+        for data in ({"lowconf_skip_classes": "小怪打掉"}, {"lowconf_skip_classes": ["小怪打掉", 3]},
+                     {"lowconf_skip_classes": None}, {"lowconf": False}):
+            self.assertEqual(config_from_json(data).lowconf_skip_classes, ())
 
 
 class KeepCase(AppCase):
@@ -379,6 +423,24 @@ class EngineCase(WhackCase):
         self.assertEqual(set(detector.asked), {self.FLOOR})
         self.assertEqual(self.status()["lowconf"]["saved"], 0)
         self.assertEqual(self.client.get("/api/videos").json()["videos"], [])
+
+    def test_classes_left_out(self) -> None:
+        self.fast()
+        self.client.put("/api/whack/config", json={"lowconf_skip_classes": ["钥匙奖励"]})
+        game = FakeGame(script=[])
+        detector = UnsureDetector(game, [detection(KEY, KEY_BOX, 0.2)])
+        self.connect(game, detector)
+        session = self.client.post("/api/whack/start").json()["session"]["id"]
+        self.wait_for(lambda status: 0.15 in detector.asked)  # 照样向模型要不太确定的框
+        time.sleep(0.5)
+        self.assertTrue(self.engine.hard.flush())
+        self.assertEqual(self.status()["lowconf"]["saved"], 0)
+        self.assertEqual(self.client.get("/api/videos").json()["videos"], [])
+        # 点击中改了立即生效：又看它了，就存
+        self.client.put("/api/whack/config", json={"lowconf_skip_classes": []})
+        lowconf = self.wait_for(lambda status: status["lowconf"]["saved"] >= 1)["lowconf"]
+        self.assertEqual(lowconf["session_id"], session)
+        self.client.post("/api/whack/stop")
 
 
 if __name__ == "__main__":

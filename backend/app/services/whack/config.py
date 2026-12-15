@@ -110,6 +110,10 @@ UNCERTAIN_REASONS: tuple[str, ...] = (
 # （2026-12-13 我定的：当时库里 2077 条不确定里，这四种占 38%）
 DEFAULT_UNCERTAIN_REASONS: tuple[str, ...] = ("vanished_early", "type_unclear", "stood_up", "boss_unresolved")
 
+# 低置信度截图里不看的类型（lowconf_skip_classes）：最多这么多个，每个名字最长这么多字（和 class_roles 的类别名一样）
+MAX_LOWCONF_SKIP = 100
+MAX_SKIP_NAME = 100
+
 # 每个数字的 (最低, 最高)；API 和 JSON 文件都对照同一张表检查
 LIMITS: dict[str, tuple[float, float]] = {
     "confidence": (0.01, 0.99),
@@ -234,6 +238,10 @@ class WhackConfig:
     lowconf_max: float = 0.50
     lowconf_gap_s: int = 2
     lowconf_max_frames: int = 500
+    # 低置信度截图不看这些类型（按名字）：它们的框落在区间里不算拿不准，只有它们拿不准的画面不存，也不占间隔和张数的
+    # 名额；因为别的类型存下的画面里，它们的框照样写成待确认的标注（一帧要标全）。默认都看（2026-12-15 加的：当时
+    # 保存位置里待确认的 865 张里，有 352 张只是因为「小怪打掉」拿不准才存的）
+    lowconf_skip_classes: tuple[str, ...] = ()
     # 不确定的画面：点击期间，记成不确定、原因在 uncertain_reasons 里的动物，它的原始画面（不带框）进入保存位置，
     # 以便标注和训练：每个场次一个视频，一个场次最多 uncertain_max_frames 张（app.services.keep_uncertain_frames）。
     # 和关键帧截图（keyframes）各管各的。「把记录里的放进来」也只放原因选了的，不看开关和上限
@@ -311,6 +319,16 @@ def uncertain_reasons_of(reasons: Iterable[str]) -> tuple[str, ...]:
     """选了的原因，按 UNCERTAIN_REASONS 的顺序、不重复；不认识的不要。"""
     picked = set(reasons)
     return tuple(reason for reason in UNCERTAIN_REASONS if reason in picked)
+
+
+def skip_name_ok(name: Any) -> bool:
+    return isinstance(name, str) and 0 < len(name) <= MAX_SKIP_NAME
+
+
+def lowconf_skip_of(names: Iterable[str]) -> tuple[str, ...]:
+    """低置信度截图不看的类型：按给的顺序、不重复，最多 MAX_LOWCONF_SKIP 个；空的和太长的名字不要。不管现在的模型
+    有没有这一类（换了模型以后可能又有了）。"""
+    return tuple(dict.fromkeys(name for name in names if skip_name_ok(name)))[:MAX_LOWCONF_SKIP]
 
 
 def with_default_roles(roles: dict[str, ClassRole]) -> dict[str, ClassRole]:
@@ -396,6 +414,14 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
                 changes["uncertain_reasons"] = uncertain_reasons_of(value)
             else:
                 logger.warning("ignoring uncertain_reasons=%r in the whack config", value)
+        elif item.name == "lowconf_skip_classes":
+            if isinstance(value, list) and all(isinstance(name, str) for name in value):
+                names = lowconf_skip_of(value)
+                if len(names) != len(set(value)):
+                    logger.warning("ignoring some of lowconf_skip_classes=%r in the whack config", value)
+                changes["lowconf_skip_classes"] = names
+            else:
+                logger.warning("ignoring lowconf_skip_classes=%r in the whack config", value)
         elif item.name in ("lowconf", "stake_auto", "uncertain_frames"):
             if isinstance(value, bool):
                 changes[item.name] = value

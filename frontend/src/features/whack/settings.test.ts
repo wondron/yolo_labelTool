@@ -10,6 +10,7 @@ import {
   withKeyframes, lowconfBandProblem, withLife,
   withLowconf, withRole, withStakeAuto, withStakeBoss, withStakeDragon, withStakeLow, withStakeMethod, withText,
   withWait, pickedUncertainReasons, withUncertainFrames, withUncertainReason, withUncertainReasons,
+  pickedLowconfSkip, withLowconfSkip, withLowconfSkipClass,
   withoutUnreadable, type ParamField, type SettingsEdits,
 } from './settings'
 
@@ -20,7 +21,8 @@ function config(patch: Partial<WhackConfig> = {}): WhackConfig {
   return {
     ...numbers, confidence: 0.35, effectConfidence: 0.3, tapIntervalMs: 150, holeIntervalMs: 350, pressMs: 40,
     lowconfMin: 0.15, lowconfMax: 0.5, stakeBankroll: 500,
-    keyframes: 'all', lowconf: true, stakeAuto: false, stakeLow: 100, stakeBoss: 1000, stakeDragon: 100,
+    keyframes: 'all', lowconf: true, lowconfSkipClasses: [], stakeAuto: false, stakeLow: 100, stakeBoss: 1000,
+    stakeDragon: 100,
     stakeMethod: 'arrows',
     uncertainFrames: true, uncertainMaxFrames: 100,
     uncertainReasons: ['vanished_early', 'type_unclear', 'stood_up', 'boss_unresolved'],
@@ -360,6 +362,55 @@ describe('不确定的画面', () => {
     expect(markTabs(edits({ texts: { uncertainMaxFrames: '' } }), STATE).picture).toEqual({ changed: 0, invalid: 1 })
     expect(buildPatch(edits({ texts: { uncertainMaxFrames: '99999' } }), STATE)).toEqual({ uncertainMaxFrames: 5000 })
     expect(buildPatch(edits({ texts: { uncertainMaxFrames: '0' } }), STATE)).toEqual({ uncertainMaxFrames: 1 })
+  })
+})
+
+describe('低置信度截图不看的类型', () => {
+  it('勾上、去掉一类：整张列表按模型里的顺序，勾回保存的那些就不算改动', () => {
+    expect(pickedLowconfSkip(NO_EDITS, STATE)).toEqual([])
+    const one = withLowconfSkipClass(NO_EDITS, '小怪打掉', true, STATE)
+    expect(one.lowconfSkip).toEqual(['小怪打掉'])
+    // 后勾的老鼠在模型里排在前面
+    const two = withLowconfSkipClass(one, '老鼠', true, STATE)
+    expect(two.lowconfSkip).toEqual(['老鼠', '小怪打掉'])
+    expect(pickedLowconfSkip(two, STATE)).toBe(two.lowconfSkip)
+    // 勾了已经勾着的、去掉没勾的：什么都不变
+    expect(withLowconfSkipClass(two, '老鼠', true, STATE)).toEqual(two)
+    expect(withLowconfSkipClass(NO_EDITS, '老鼠', false, STATE)).toEqual(NO_EDITS)
+    // 一步步去掉，回到保存的（都不勾）
+    expect(withLowconfSkipClass(withLowconfSkipClass(two, '小怪打掉', false, STATE), '老鼠', false, STATE))
+      .toEqual(NO_EDITS)
+  })
+
+  it('改了几类都只算一项，在「画面」页；整张发出去，和保存的是同一些就不发', () => {
+    const picked = withLowconfSkip(NO_EDITS, ['小怪打掉', '龙'], STATE)
+    expect(markTabs(picked, STATE).picture).toEqual({ changed: 1, invalid: 0 })
+    expect(firstInvalid(picked, STATE)).toBeNull()
+    expect(buildPatch(picked, STATE)).toEqual({ lowconfSkipClasses: ['小怪打掉', '龙'] })
+    const saved: WhackConfigState = { ...STATE, config: { ...STATE.config, lowconfSkipClasses: ['龙', '小怪打掉'] } }
+    // 顺序不一样也是同一些
+    expect(withLowconfSkip(NO_EDITS, ['小怪打掉', '龙'], saved)).toEqual(NO_EDITS)
+    expect(buildPatch(edits({ lowconfSkip: ['小怪打掉', '龙'] }), saved)).toEqual({})
+    expect(markTabs(edits({ lowconfSkip: ['小怪打掉', '龙'] }), saved).picture).toEqual({ changed: 0, invalid: 0 })
+    // 全去掉也要发：空的就是每一类都看
+    expect(buildPatch(withLowconfSkip(NO_EDITS, [], saved), saved)).toEqual({ lowconfSkipClasses: [] })
+  })
+
+  it('现在的模型里没有的留着，排在后面；去掉勾就不留了', () => {
+    const saved: WhackConfigState = { ...STATE, config: { ...STATE.config, lowconfSkipClasses: ['换了模型才有的'] } }
+    const more = withLowconfSkipClass(NO_EDITS, '小狗', true, saved)
+    expect(more.lowconfSkip).toEqual(['小狗', '换了模型才有的'])
+    expect(withLowconfSkipClass(more, '换了模型才有的', false, saved).lowconfSkip).toEqual(['小狗'])
+  })
+
+  it('在路上时又勾的留着，对着新保存的算', () => {
+    const sent = withLowconfSkipClass(NO_EDITS, '小怪打掉', true, STATE)
+    const after = { ...STATE, config: { ...STATE.config, lowconfSkipClasses: pickedLowconfSkip(sent, STATE) } }
+    expect(editsAfterSave(sent, sent, STATE, after)).toEqual(NO_EDITS)
+    const now = withLowconfSkipClass(sent, '龙', true, STATE)
+    expect(editsAfterSave(now, sent, STATE, after).lowconfSkip).toEqual(['小怪打掉', '龙'])
+    // 勾上又去掉：和新保存的一样
+    expect(editsAfterSave(withLowconfSkipClass(now, '龙', false, STATE), sent, STATE, after)).toEqual(NO_EDITS)
   })
 })
 

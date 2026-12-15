@@ -69,6 +69,7 @@ from app.services.whack.config import (
     boss_regions_problem,
     config_problem,
     default_boss_regions,
+    lowconf_skip_of,
     uncertain_reasons_of,
     with_default_lifetimes,
     with_default_roles,
@@ -192,7 +193,8 @@ def get_config(state: StateDep) -> WhackConfigResponse:
 @router.put("/api/whack/config", response_model=WhackConfigResponse, summary="Change some tunables",
             description="只传要改的项；立即生效（点击中也可以改），并存到数据目录的 config.json。"
                         "class_roles、class_life_ms、class_wait_ms 整个替换，没列出的类别用默认的作用、出场时长和"
-                        "大怪出来后先等的时间。uncertain_reasons 也整个替换（给空的就是哪种原因都不放）。"
+                        "大怪出来后先等的时间。uncertain_reasons 也整个替换（给空的就是哪种原因都不放），"
+                        "lowconf_skip_classes 也是（给空的就是每一类都看；重复的只留一个）。"
                         "低置信度截图的下限 lowconf_min 要小于上限 lowconf_max，自动倍率打大怪的倍率 stake_boss "
                         "不能低于平时的 stake_low，否则 VALIDATION_ERROR（422）。点击中关掉自动倍率（stake_auto）时"
                         "先把倍率调回 stake_low。",
@@ -208,6 +210,8 @@ def put_config(state: StateDep, body: WhackConfigPatch) -> WhackConfigResponse:
         changes["class_wait_ms"] = with_default_waits(changes["class_wait_ms"])
     if "uncertain_reasons" in changes:
         changes["uncertain_reasons"] = uncertain_reasons_of(changes["uncertain_reasons"])
+    if "lowconf_skip_classes" in changes:
+        changes["lowconf_skip_classes"] = lowconf_skip_of(changes["lowconf_skip_classes"])
     current = state.whack.config
     for name, value in changes.items():
         if isinstance(getattr(current, name), float) and not isinstance(value, float):

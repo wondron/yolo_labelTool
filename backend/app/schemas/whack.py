@@ -6,7 +6,14 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.videos import VideoItem
-from app.services.whack.config import LIMITS, MAX_BOSS_WAIT_MS, MAX_LIFETIME_MS, UNCERTAIN_REASONS
+from app.services.whack.config import (
+    LIMITS,
+    MAX_BOSS_WAIT_MS,
+    MAX_LIFETIME_MS,
+    MAX_LOWCONF_SKIP,
+    MAX_SKIP_NAME,
+    UNCERTAIN_REASONS,
+)
 from app.services.whack.flows import (
     FLOW_LIMITS,
     ID_PATTERN,
@@ -97,6 +104,9 @@ class WhackConfigItem(BaseModel):
     lowconf_max: float = Field(description="低置信度截图：并且低于这个；要大于 lowconf_min")
     lowconf_gap_s: int = Field(description="低置信度截图：两张之间至少隔几秒")
     lowconf_max_frames: int = Field(description="低置信度截图：每次点击最多存几张")
+    lowconf_skip_classes: list[str] = Field(
+        description="低置信度截图不看这些类型（类别名）：它们的框落在区间里不算拿不准，只有它们拿不准的画面不存，"
+                    "也不占 lowconf_gap_s 和 lowconf_max_frames 的名额；因为别的类型存下的画面里，它们的框照样是待确认的标注")
     uncertain_frames: bool = Field(description="不确定的画面：点击时，记成不确定、原因在 uncertain_reasons 里的动物，它的原始画面"
                                                "（不带框：第一帧没看到它的那一张、确认出现时的那一张，带特效的再加特效那一张）"
                                                "自动放进保存位置，每次点击一个视频，不带标注；和 keyframes 各管各的")
@@ -122,7 +132,8 @@ class WhackConfigItem(BaseModel):
 
 class WhackConfigPatch(BaseModel):
     """只包含要改动的内容；给出 class_roles、class_life_ms 和 class_wait_ms 时，它们会替换整张映射（它们
-    没有列出的类别得到默认的作用、存活时长和等待时间；除此之外未列出的都是存活时长未知、不用等的地鼠）。"""
+    没有列出的类别得到默认的作用、存活时长和等待时间；除此之外未列出的都是存活时长未知、不用等的地鼠）。
+    uncertain_reasons、lowconf_skip_classes 也整张替换。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -168,6 +179,8 @@ class WhackConfigPatch(BaseModel):
     lowconf_max: _limited("lowconf_max", float) = None
     lowconf_gap_s: _limited("lowconf_gap_s", int) = None
     lowconf_max_frames: _limited("lowconf_max_frames", int) = None
+    lowconf_skip_classes: Annotated[list[Annotated[str, Field(min_length=1, max_length=MAX_SKIP_NAME)]],
+                                    Field(max_length=MAX_LOWCONF_SKIP)] | None = None
     uncertain_frames: bool | None = None
     uncertain_max_frames: _limited("uncertain_max_frames", int) = None
     uncertain_reasons: list[UncertainReasonWire] | None = None
