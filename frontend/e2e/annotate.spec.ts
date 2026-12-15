@@ -32,7 +32,7 @@ async function drag(page: Page, from: [number, number], to: [number, number]) {
 }
 
 test('画框、改类别、移动、撤销，都按比例坐标自动保存', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await settled(page, 0)
   await drag(page, [0.25, 0.25], [0.5, 0.75])
   await settled(page, 0)
@@ -55,7 +55,7 @@ test('画框、改类别、移动、撤销，都按比例坐标自动保存', as
 })
 
 test('在选中的框里按住 Shift 拖动，画一个新框', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await settled(page, 0)
   await drag(page, [0.1, 0.1], [0.9, 0.9])
   await page.keyboard.down('Shift')
@@ -68,7 +68,7 @@ test('在选中的框里按住 Shift 拖动，画一个新框', async ({ page })
 })
 
 test('快速连按：换帧后立刻复制上一帧，连按两次无目标只标一帧', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await settled(page, 0)
   await drag(page, [0.2, 0.2], [0.4, 0.4])
   await page.keyboard.press('w')
@@ -94,7 +94,7 @@ test('快速连按：换帧后立刻复制上一帧，连按两次无目标只�
 })
 
 test('别处改过的标注不会被覆盖，重新加载后继续', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await settled(page, 0)
   const other = { class_id: 1, x1: 0.1, y1: 0.1, x2: 0.3, y2: 0.3 }
   Object.assign(backend.frame('kitchen', 0), { boxes: [other], status: 'done', version: 7 })
@@ -110,7 +110,7 @@ test('别处改过的标注不会被覆盖，重新加载后继续', async ({ pa
 })
 
 test('后端断开时保留修改，恢复后补存', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await settled(page, 0)
   backend.offline = true
   await drag(page, [0.5, 0.5], [0.8, 0.8])
@@ -123,7 +123,7 @@ test('后端断开时保留修改，恢复后补存', async ({ page }) => {
 
 test('模型标的框：S 确认，改了就算确认，撤销变回待确认', async ({ page }) => {
   for (const index of [0, 1, 2, 3]) backend.suggest('kitchen', index)
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await settled(page, 0)
   await expect(page.locator('.an-label')).toHaveText('锅 87%')
   await expect(page.locator('rect.is-suggested')).toHaveCount(1)
@@ -150,7 +150,7 @@ test('模型标的框：S 确认，改了就算确认，撤销变回待确认', 
 
 test('模型标错了：N 直接改成无目标，X 跳过时不留下没确认的框', async ({ page }) => {
   for (const index of [0, 1, 2]) backend.suggest('kitchen', index)
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await settled(page, 0)
   await page.waitForTimeout(300)
   await page.keyboard.press('n')
@@ -165,7 +165,7 @@ test('模型标错了：N 直接改成无目标，X 跳过时不留下没确认�
 
 test('模型标注这一帧：替换已有的标注，成为待确认；撤销恢复原来的', async ({ page }) => {
   backend.detected = [{ class_id: 1, x1: 0.5, y1: 0.5, x2: 0.75, y2: 0.75, confidence: 0.9 }]
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await settled(page, 0)
   await drag(page, [0.1, 0.1], [0.3, 0.3])
   await settled(page, 0)
@@ -193,7 +193,7 @@ test('模型标注这一帧：替换已有的标注，成为待确认；撤销�
 
 test('模型标注这一帧失败时说明原因，标注不变', async ({ page }) => {
   backend.detectFailure = { status: 404, code: 'MODEL_NOT_FOUND', detail: `没有这个模型文件：${MODEL_PATH}` }
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await settled(page, 0)
   await page.keyboard.press('a')
   await expect(page.getByRole('alert')).toContainText(`没有这个模型文件：${MODEL_PATH}`)
@@ -209,7 +209,7 @@ test('模型标注这一帧失败时说明原因，标注不变', async ({ page 
 test('正在看的帧被模型标出来时自动显示；人正在改的不受影响', async ({ page }) => {
   backend.job = { status: 'running', device: 'GPU', video_keys: ['kitchen'], total: 5, done: 0, labelled: 0, boxes: 0, error: null }
   backend.paused = true
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await settled(page, 0)
   await expect(page.getByText('已标注 0 · 共 5 帧，正在自动标注')).toBeVisible()
   await expect(page.getByRole('button', { name: /^待确认/ })).toHaveCount(0)
@@ -249,7 +249,7 @@ test('刷新后回到同一帧；没有类别时提示先添加', async ({ page 
 })
 
 test('删除图片：删掉当前帧就到下一张，多选时按住 Shift 选一段一起删', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await settled(page, 0)
   await drag(page, [0.25, 0.25], [0.5, 0.75]) // a change not saved yet goes with the frame
   await page.getByRole('button', { name: '删除当前图片', exact: true }).click()
@@ -279,7 +279,7 @@ test('删除图片：删掉当前帧就到下一张，多选时按住 Shift 选�
 })
 
 test('Shift+Delete 不弹框直接删掉当前帧；连按两下、按住不放都只删一张', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await settled(page, 0)
   await drag(page, [0.25, 0.25], [0.5, 0.75]) // 还没保存的框跟着这一帧一起不要
   await page.waitForTimeout(300)

@@ -9,7 +9,7 @@ test.beforeEach(async ({ page }) => {
 })
 
 test('一次多选视频，逐个上传，不支持的文件说明原因', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await page.getByRole('button', { name: '导入视频' }).click()
   const video = (name: string) => ({ name, mimeType: 'video/mp4', buffer: Buffer.from('video') })
   await page.getByLabel('选择要导入的视频').setInputFiles([video('第一段.mp4'), video('第二段.mov'), video('说明.txt')])
@@ -56,9 +56,20 @@ test('生成数据集：选择视频和划分方式，给出警告和训练命�
 
 test('后端没有启动时说明怎么启动，启动后自动恢复', async ({ page }) => {
   backend.offline = true
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await expect(page.getByRole('alert')).toContainText('python main.py')
   backend.offline = false
   await expect(page.getByText('还没有可以标注的帧')).toBeVisible()
   await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('打开网页先是「打地鼠」页；以前只带视频和帧号的地址照旧打开标注工作台', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: '打地鼠', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(page).toHaveURL(/\/\?view=whack$/)
+
+  // 以前标注工作台的地址不写 view
+  await page.goto('/?video=kitchen&frame=3')
+  await expect(page.getByRole('button', { name: '标注工作台', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(page).toHaveURL(/\/\?view=annotate&video=kitchen&frame=3$/)
 })

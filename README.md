@@ -22,6 +22,8 @@ npm.cmd install
 npm.cmd run dev         # http://localhost:5174，/api 自动转发到 8330
 ```
 
+打开网页先是「打地鼠」页，别的页在左边切换；刷新后还在原来那一页。
+
 端口特意和 Image-Embedding（8320 / 5173）错开，两个项目可以同时开。
 
 没有登录鉴权，所以前后端都只监听本机。要给局域网用，改 `backend/app/core/config/constant.py` 的 `DEFAULT_HOST` 和 `frontend/vite.config.ts` 的 `host`，并自行限制谁能访问。

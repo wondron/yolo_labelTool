@@ -48,6 +48,9 @@ const GROUP_STARTS: Partial<Record<View, string>> = { import: '数据管理', wh
 /** Pages that were renamed: an old address still opens the page that replaced it. */
 const RENAMED: Readonly<Record<string, View>> = { 'detect-tap': 'whack' }
 
+/** 打开网页时（地址里没写 view）先看的页面。 */
+const HOME: View = 'whack'
+
 const SHORTCUTS: readonly { keys: readonly string[]; action: string }[] = [
   { keys: ['拖动'], action: '画框；在选中的框里拖动是移动，拖边角是改大小' },
   { keys: ['Shift', '拖动'], action: '在选中的框里面再画一个框' },
@@ -69,8 +72,10 @@ const SHORTCUTS: readonly { keys: readonly string[]; action: string }[] = [
 
 function readAddress(): { view: View; place: FramePlace } {
   const params = new URLSearchParams(window.location.search)
-  const asked = params.get('view') ?? ''
-  const view = NAVIGATION.find(entry => entry.key === asked)?.key ?? RENAMED[asked] ?? 'annotate'
+  const asked = params.get('view')
+  // 以前标注工作台的地址不写 view，只带视频和帧号：这样的地址（收藏的、刷新开着的页）照旧打开标注工作台
+  const older = asked === null && (params.has('video') || params.has('frame'))
+  const view = NAVIGATION.find(entry => entry.key === asked)?.key ?? RENAMED[asked ?? ''] ?? (older ? 'annotate' : HOME)
   const frame = params.get('frame') ?? ''
   return { view, place: { videoKey: params.get('video'), index: /^\d+$/.test(frame) ? Number(frame) : null } }
 }
@@ -95,12 +100,11 @@ export default function App() {
 
   // A reload comes back to the same page and frame
   useEffect(() => {
-    const params = new URLSearchParams()
-    if (view !== 'annotate') params.set('view', view)
+    // 每一页都写上 view：不写的地址留给刚打开网页的时候和以前标注工作台的地址（见 readAddress）
+    const params = new URLSearchParams({ view })
     if (place.videoKey) params.set('video', place.videoKey)
     if (place.index !== null) params.set('frame', String(place.index))
-    const search = params.toString()
-    window.history.replaceState(null, '', `${window.location.pathname}${search ? `?${search}` : ''}`)
+    window.history.replaceState(null, '', `${window.location.pathname}?${params}`)
   }, [view, place])
 
   const setPlace = useCallback((next: FramePlace) => setAddress(current => ({ ...current, place: next })), [])

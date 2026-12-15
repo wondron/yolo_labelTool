@@ -52,7 +52,7 @@ async function checked(page: Page) {
 }
 
 test('用模型检查已标注的帧：对不上的按差得多少列出来，按种类、类别、视频筛选，放大看，再去标注工作台改', async ({ page }) => {
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await page.getByRole('button', { name: '标注质检', exact: true }).click()
   await expect(page.getByLabel('YOLO26 模型文件（ONNX 格式）')).toHaveValue(MODEL_PATH)
   await expect(start(page)).toHaveText('开始检查（5 帧）')

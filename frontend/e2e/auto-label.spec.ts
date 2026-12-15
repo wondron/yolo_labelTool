@@ -16,7 +16,7 @@ const row = (page: Page, name: string) => page.locator('.al-videos li', { hasTex
 test('读取模型、对应类别、标注，然后逐帧确认', async ({ page }) => {
   backend.addVideo('second', 3)
   Object.assign(backend.frame('kitchen', 4), { status: 'done' })
-  await page.goto('/')
+  await page.goto('/?view=annotate')
   await page.getByRole('button', { name: '自动标注' }).click()
   await expect(page.getByText('能识别 3 个类别')).toBeVisible()
   await expect(page.locator('.al-name')).toHaveText('person') // the same name as the class Person
