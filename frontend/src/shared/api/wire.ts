@@ -1560,6 +1560,28 @@ export type WhackDataChangeResponseWire = WhackDataResponseWire & {
   discarded: number
 }
 
+/** POST /api/whack/data/keyframes/delete：只删这几次的关键帧，记录留着。 */
+export interface WhackKeyframesDeleteRequestWire {
+  session_ids: number[]
+}
+
+/** 删了多少关键帧。 */
+export interface WhackKeyframesDeletedWire {
+  /** 真的删了东西的场次。 */
+  session_ids: number[]
+  /** 不再带关键帧的动物（记录都还在）。 */
+  moles: number
+  keyframes: number
+  /** 腾出的磁盘空间（字节）。 */
+  bytes: number
+  /** 有人正在读、没删掉的张数。 */
+  left_behind: number
+}
+
+export type WhackKeyframesDeleteResponseWire = WhackDataResponseWire & {
+  deleted: WhackKeyframesDeletedWire
+}
+
 /** POST /api/whack/data/uncertain-frames：从记录里把不确定的画面放进保存位置。 */
 export interface WhackUncertainFramesResponseWire {
   ok: true

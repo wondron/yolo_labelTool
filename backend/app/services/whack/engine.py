@@ -1940,6 +1940,18 @@ class WhackEngine:
         with self._quiet(records=False):
             return self.cleanup.discard(name)
 
+    def drop_keyframes(self, session_ids: Sequence[int]) -> dict[str, Any]:
+        """彻底删除这些场次的关键帧，记录不动（见 Cleanup.drop_keyframes）：删了多少。场次进行中也可以，
+        只是不能删正在进行的那一场的：它的关键帧还在一张张地存。"""
+        wanted = sorted(set(session_ids))
+        with self._quiet(records=False):
+            with self._lock:
+                running = self._session.id if self._session is not None else None
+            if running is not None and running in wanted:
+                raise errors.whack_busy(f"第 {running} 次还在进行，它的关键帧还在存，不能删：先停止，或者不选它")
+            # 刚结束的那一场迟到的结果：由 drop_keyframes 先让写入线程不再为它们存关键帧，再等已经交出的写完
+            return self.cleanup.drop_keyframes(wanted)
+
     def records_overview(self) -> dict[str, Any]:
         """给页面的记录和回收站，以及它们现在能否被更改。"""
         overview = self.cleanup.overview()

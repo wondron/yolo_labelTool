@@ -1,7 +1,7 @@
 import type {
   WhackDataBusyWire, WhackDataChangeResponseWire, WhackDataPartWire, WhackDataPreviewResponseWire,
   WhackDataResponseWire, WhackDataScopeWire, WhackDataSelectionWire, WhackDataSessionRowWire, WhackDataTotalsWire,
-  WhackTrashEntryWire, WhackUncertainFramesResponseWire,
+  WhackKeyframesDeletedWire, WhackKeyframesDeleteResponseWire, WhackTrashEntryWire, WhackUncertainFramesResponseWire,
 } from '../../shared/api'
 import { asCount, asFiniteNumber, asOneOf, asText, untrusted } from '../../shared/lib'
 import { listOf, toWhackSessionRow, type WhackSessionRow } from './model'
@@ -203,6 +203,36 @@ export function toWhackDataChange(value: unknown): WhackDataChange | null {
   const entry = body.entry === null || body.entry === undefined ? null : toWhackTrashEntry(body.entry)
   if (body.entry !== null && body.entry !== undefined && entry === null) return null
   return { ...data, entry, discarded: asCount(body.discarded) ?? 0 }
+}
+
+/** 只删关键帧删了多少：记录都还在。 */
+export interface WhackKeyframesDeleted {
+  /** 真的删了东西的场次。 */
+  sessionIds: readonly number[]
+  /** 不再带关键帧的动物。 */
+  moles: number
+  keyframes: number
+  /** 腾出的磁盘空间。 */
+  bytes: number
+  /** 有人正在读、没删掉的张数：留在原处，再删一次就行。 */
+  leftBehind: number
+}
+
+/** 删完关键帧以后的记录，和删了多少。 */
+export interface WhackKeyframesChange extends WhackData {
+  deleted: WhackKeyframesDeleted
+}
+
+export function toWhackKeyframesChange(value: unknown): WhackKeyframesChange | null {
+  const data = toWhackData(value)
+  const deleted = untrusted<WhackKeyframesDeletedWire>(untrusted<WhackKeyframesDeleteResponseWire>(value)?.deleted)
+  const sessionIds = listOf(deleted?.session_ids, asCount)
+  const moles = asCount(deleted?.moles)
+  const keyframes = asCount(deleted?.keyframes)
+  const bytes = asCount(deleted?.bytes)
+  const leftBehind = asCount(deleted?.left_behind)
+  if (!data || !sessionIds || moles === null || keyframes === null || bytes === null || leftBehind === null) return null
+  return { ...data, deleted: { sessionIds, moles, keyframes, bytes, leftBehind } }
 }
 
 /** 从记录里把不确定的画面放进保存位置：放了几张，没放的各是为什么。 */

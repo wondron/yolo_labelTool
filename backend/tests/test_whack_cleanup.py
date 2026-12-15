@@ -1,7 +1,8 @@
-"""数据管理：把记录从 whack.db 移入回收站、移回，以及彻底丢弃。"""
+"""数据管理：把记录从 whack.db 移入回收站、移回，以及彻底丢弃；只删关键帧。"""
 
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -9,6 +10,7 @@ import unittest
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 from app.core import errors
 from app.core.enums import MoleOutcome
@@ -526,6 +528,129 @@ class IdsCase(CleanupCase):
         self.store.record(settled(session, "老鼠", 2, at=140.0), keyframes=False)
         self.assertTrue(self.store.flush())
         self.assertEqual([event["id"] for event in self.store.events()], [3, 1])
+
+
+class KeyframesCase(CleanupCase):
+    """只删关键帧：图片和指向它们的路径没了，记录一样不少，也不进回收站。"""
+
+    def folder(self, session: int) -> Path:
+        return self.directory / "keyframes" / str(session)
+
+    def rows_but_pictures(self) -> dict[str, list[tuple]]:
+        """数据库的每一行，动物的三个关键帧路径不算。"""
+        tables = self.tables()
+        with closing(sqlite3.connect(self.store.path)) as connection:
+            names = [row[1] for row in connection.execute("PRAGMA table_info(mole_events)")]
+        paths = {index for index, name in enumerate(names) if name.startswith("keyframe_")}
+        self.assertEqual(len(paths), 3)
+        tables["mole_events"] = [tuple(value for index, value in enumerate(row) if index not in paths)
+                                 for row in tables["mole_events"]]
+        return tables
+
+    def test_the_pictures_go_and_the_records_stay(self) -> None:
+        first = self.session(100.0, [(10, 3), (20, 2), (300, 4)], bonuses=(15.0,), balances=(1.0, 250.0))
+        second = self.session(1000.0, [(5, 1), (50, 2)])
+        self.store.record(settled(first, "小狗", 0, MoleOutcome.UNCERTAIN, reason="vanished_early", at=150.0),
+                          keyframes=True)
+        self.assertTrue(self.store.flush())
+        self.assertEqual(len(self.store.uncertain_keyframes()), 1)
+        before, stats = self.rows_but_pictures(), self.store.stats()
+        size = sum(path.stat().st_size for path in self.folder(first).iterdir())
+
+        done = self.cleanup.drop_keyframes([first, 99])  # 99：没有这一次
+        self.assertEqual(done, {"session_ids": [first], "moles": 4, "keyframes": 11, "bytes": size, "left_behind": 0})
+        self.assertEqual(self.rows_but_pictures(), before)  # 记录一样不少，统计也一样
+        self.assertEqual(self.store.stats(), stats)
+        self.assertFalse(self.folder(first).exists())
+        self.assertEqual({path.split("/")[0] for path in self.pictures()}, {str(second)})
+        self.assertEqual([event["keyframes"] for event in self.store.events(session_id=first)],
+                         [{"appear": None, "last": None, "effect": None}] * 4)
+        self.assertEqual(len(self.store.events(session_id=second, with_keyframes=True)), 2)
+        self.assertEqual(self.store.uncertain_keyframes(), [])  # 也不能再从记录里放进保存位置
+        self.assertFails("KEYFRAME_NOT_FOUND", self.store.keyframe, first, "1_appear.jpg")
+        overview = self.cleanup.overview()
+        self.assertEqual({row["id"]: row["keyframes"] for row in overview["sessions"]}, {first: 0, second: 6})
+        self.assertEqual(overview["trash"], [])  # 不进回收站
+        self.assertFalse((self.directory / "trash").exists())
+
+        # 已经没有了：再删一次什么也不做
+        self.assertFails("VALIDATION_ERROR", self.cleanup.drop_keyframes, [first])
+        self.assertEqual(self.rows_but_pictures(), before)
+
+    def test_nothing_to_delete(self) -> None:
+        self.assertFails("VALIDATION_ERROR", self.cleanup.drop_keyframes, [1])
+        self.assertFalse(self.directory.exists())  # 还没有记录：什么也没产生
+        plain = self.session(100.0, [(10, 3)], keyframes=False)
+        before = self.tables()
+        for ids in ([], [plain], [plain, 99], [99]):
+            with self.subTest(ids=ids):
+                self.assertFails("VALIDATION_ERROR", self.cleanup.drop_keyframes, ids)
+        self.assertEqual(self.tables(), before)
+
+    def test_pictures_the_records_do_not_know_go_too(self) -> None:
+        """场次的关键帧文件夹整个清空：库里没记着的图片（比如以前清理时正被占用、留下来的）也删掉。"""
+        session = self.session(100.0, [(10, 3)])
+        stray = self.folder(session) / "7_last.jpg"
+        stray.write_bytes(b"\xff\xd8 not ours")
+        done = self.cleanup.drop_keyframes([session])
+        self.assertEqual((done["moles"], done["keyframes"], done["left_behind"]), (1, 4, 0))
+        self.assertFalse(self.folder(session).exists())
+
+    def test_a_picture_in_use_stays_behind(self) -> None:
+        session = self.session(100.0, [(10, 3), (20, 2)])
+        busy = self.folder(session) / "2_last.jpg"
+        size = busy.stat().st_size
+        remove = os.remove
+
+        def held(path) -> None:
+            if Path(path) == busy:
+                raise PermissionError(13, "另一个程序正在使用此文件", str(path))
+            remove(path)
+
+        with mock.patch("app.services.whack.cleanup.os.remove", side_effect=held):
+            done = self.cleanup.drop_keyframes([session])
+        self.assertEqual((done["moles"], done["keyframes"], done["left_behind"]), (2, 5, 1))
+        self.assertEqual(self.pictures(), [f"{session}/2_last.jpg"])  # 留在原处
+        self.assertEqual([event["keyframes"]["last"] for event in self.store.events()], [None, None])  # 路径照样清空
+        self.assertEqual(self.cleanup.overview()["sessions"][0]["keyframes"], 1)  # 页面上看得到它还在
+        # 不再被占用时，再删一次就删掉了
+        self.assertEqual(self.cleanup.drop_keyframes([session]),
+                         {"session_ids": [session], "moles": 0, "keyframes": 1, "bytes": size, "left_behind": 0})
+        self.assertFalse(self.folder(session).exists())
+
+    def test_the_trash_keeps_its_pictures(self) -> None:
+        """回收站里那一段的关键帧不动：恢复以后，那几只又带着它们的图片回来，别的还是没有。"""
+        session = self.session(100.0, [(10, 3), (130, 2), (200, 5), (400, 1)])
+        entry = self.cleanup.purge(self.stretch(session, 120, 300))  # 第 2、3 只进回收站
+        self.assertEqual(self.cleanup.drop_keyframes([session])["moles"], 2)
+        self.assertEqual(self.pictures(), [])
+        [listed] = self.cleanup.entries()
+        self.assertEqual(listed["keyframes"], 6)
+        self.cleanup.restore(entry["name"])
+        self.assertEqual([(event["id"], event["keyframes"]["appear"] is not None) for event in self.store.events()],
+                         [(4, False), (3, True), (2, True), (1, False)])
+        self.assertEqual(self.pictures(), [f"{session}/{mole}_{kind}.jpg" for mole in (2, 3)
+                                           for kind in ("appear", "effect", "last")])
+        self.assertEqual(self.store.keyframe(session, "2_appear.jpg").name, "2_appear.jpg")
+
+    def test_late_records_come_without_pictures(self) -> None:
+        """刚结束的那一次还会交出迟到的结果（在等奖励的大怪）：删了它的关键帧以后照常记下，只是不再存图片；
+        选了它、但没有可删的也一样。还没开始的那一次不受影响，开始以后照常存。"""
+        first = self.session(100.0, [(10, 3)])
+        second = self.session(1000.0, [(5, 1)], keyframes=False)
+        self.cleanup.drop_keyframes([first, second + 1])  # second + 1：还没开始
+        self.assertFails("VALIDATION_ERROR", self.cleanup.drop_keyframes, [second])
+        third = self.session(2000.0, [(5, 1)])
+        self.assertEqual(third, second + 1)
+        for session, t_start in ((first, 100.0), (second, 1000.0), (third, 2000.0)):
+            self.store.record(settled(session, "老鼠", 2, at=t_start + 30.0), keyframes=True)
+        self.assertTrue(self.store.flush())
+        self.assertIsNone(self.store.error)
+        self.assertEqual([len(self.store.events(session_id=session)) for session in (first, second, third)],
+                         [2, 2, 2])  # 记录一样不少
+        self.assertEqual([len(self.store.events(session_id=session, with_keyframes=True))
+                          for session in (first, second, third)], [0, 0, 2])
+        self.assertEqual({path.split("/")[0] for path in self.pictures()}, {str(third)})
 
 
 if __name__ == "__main__":

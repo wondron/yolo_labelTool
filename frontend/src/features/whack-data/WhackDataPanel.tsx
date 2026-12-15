@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
-  CalendarClock, Database, HardDrive, Info, LoaderCircle, RefreshCw, Trash2, TriangleAlert, Undo2,
+  CalendarClock, Database, HardDrive, ImageOff, Info, LoaderCircle, RefreshCw, Trash2, TriangleAlert, Undo2,
 } from 'lucide-react'
 import { Dialog } from '../../components/Dialog'
 import { MessageBanner } from '../../components/MessageBanner'
 import {
-  discardWhackTrash, getWhackData, isWhackTapping, restoreWhackTrash, type WhackData, type WhackDataBusy,
-  type WhackDataChange, type WhackDataSession, type WhackTrashEntry,
+  deleteWhackKeyframes, discardWhackTrash, getWhackData, isWhackTapping, restoreWhackTrash, type WhackData,
+  type WhackDataBusy, type WhackDataChange, type WhackDataSession, type WhackTrashEntry,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { formatBytes } from '../../shared/lib'
@@ -15,7 +15,7 @@ import { OutcomeBar, OutcomeLegend, count, durationText } from '../whack-stats'
 import { useWorkbench } from '../workbench'
 import {
   busyText, countedSeconds, entrySessions, entrySizeText, entryTitle, momentText, outcomesOfSession, picturesText,
-  recordsPhrase, recordsText, spanText, toInputEnd, toInputValue, windowRange,
+  recordsPhrase, recordsText, sessionsText, spanText, toInputEnd, toInputValue, windowRange,
 } from './format'
 import { KeyframeGallery } from './KeyframeGallery'
 import { LowconfPanel } from './LowconfPanel'
@@ -125,7 +125,8 @@ function SessionRow({ session, checked, frozen, why, onCheck, onRange, onWhole }
  * 打地鼠数据, on three tabs. 记录: every session with what it holds and takes on the disk, and the trash.
  * Records leave by whole sessions or by a stretch of time, always into the trash first: from there they come
  * back as they were, or go for good, which alone frees the disk. Nothing is taken out or brought back while a
- * session is being played. 自动截图: the keyframes of every mole. 低置信度截图: the frames the model was unsure
+ * session is being played. 也可以只删几次的关键帧：记录留着，图片直接删掉、不进回收站，点击中也行（正在进行的
+ * 那一次除外）。 自动截图: the keyframes of every mole. 低置信度截图: the frames the model was unsure
  * of, in the save directory, to be annotated and trained on.
  */
 export function WhackDataPanel({ onLive, onSettings, onAnnotate, onReview, request = null, onRequestTaken }: {
@@ -158,6 +159,10 @@ export function WhackDataPanel({ onLive, onSettings, onAnnotate, onReview, reque
   const [discardError, setDiscardError] = useState<string | null>(null)
   /** The entry being brought back. */
   const [restoring, setRestoring] = useState<string | null>(null)
+  /** 要只删关键帧的那几次（确认框开着时）。 */
+  const [dropping, setDropping] = useState<readonly WhackDataSession[] | null>(null)
+  const [dropBusy, setDropBusy] = useState(false)
+  const [dropError, setDropError] = useState<string | null>(null)
   const allRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -187,6 +192,9 @@ export function WhackDataPanel({ onLive, onSettings, onAnnotate, onReview, reque
   // Only what is still there counts as picked; the oldest first, as people count them
   const chosen = selectable.filter(session => selected.has(session.id)).map(session => session.id).sort((a, b) => a - b)
   const allChosen = selectable.length > 0 && chosen.length === selectable.length
+  // 选中的里面带着关键帧的：只删关键帧时删它们的；最早的在前
+  const withPictures = selectable.filter(session => selected.has(session.id) && session.keyframes > 0)
+    .sort((a, b) => a.id - b.id)
 
   useEffect(() => {
     if (allRef.current) allRef.current.indeterminate = chosen.length > 0 && !allChosen
@@ -236,6 +244,13 @@ export function WhackDataPanel({ onLive, onSettings, onAnnotate, onReview, reque
   const why = busy !== null ? busyText(busy) : restoring !== null ? '正在恢复，请稍候' : undefined
   // Throwing away does not touch the records: only another tidying holds it up
   const discardLocked = busy === 'tidying' || restoring !== null
+  // 只删关键帧也不改记录：点击中也可以（正在进行的那一次本来就选不了），只有别的整理会拦住它
+  const dropLocked = discardLocked
+  const chosenPictures = withPictures.reduce((sum, session) => sum + session.keyframes, 0)
+  const dropTitle = dropLocked ? why
+    : chosen.length === 0 ? '先勾选要删关键帧的那几次' : chosenPictures === 0 ? '选中的几次没有关键帧' : undefined
+  const dropFiles = (dropping ?? []).reduce((sum, session) => sum + session.keyframes, 0)
+  const dropBytes = (dropping ?? []).reduce((sum, session) => sum + session.keyframeBytes, 0)
 
   function purged(change: WhackDataChange) {
     adopt(change)
@@ -285,6 +300,26 @@ export function WhackDataPanel({ onLive, onSettings, onAnnotate, onReview, reque
       setTick(value => value + 1) // part of it may be gone
     } finally {
       setDiscardBusy(false)
+    }
+  }
+
+  async function dropKeyframes(targets: readonly WhackDataSession[]) {
+    setDropBusy(true)
+    setDropError(null)
+    try {
+      const change = await deleteWhackKeyframes(targets.map(session => session.id))
+      adopt(change)
+      setDropping(null)
+      setSelected(new Set())
+      setBanner(null)
+      const { keyframes, bytes, leftBehind } = change.deleted
+      const left = leftBehind > 0 ? `有 ${count(leftBehind)} 张正被占用，没删掉，过一会儿再删一次就行。` : ''
+      setNotice({ text: `已删除 ${count(keyframes)} 张关键帧，腾出 ${formatBytes(bytes)}；记录都还在。${left}`, undo: null })
+    } catch (cause) {
+      setDropError(errorMessage(cause))
+      setTick(value => value + 1) // 可能删掉了一部分
+    } finally {
+      setDropBusy(false)
     }
   }
 
@@ -393,7 +428,9 @@ export function WhackDataPanel({ onLive, onSettings, onAnnotate, onReview, reque
                 <div className="mg-panel-heading">
                   <div>
                     <h2>每一次的记录</h2>
-                    <p className="ws-subtitle">勾选几次整场清理，或只清理某一次里的一段时间；清理的都先进回收站</p>
+                    <p className="ws-subtitle">
+                      勾选几次整场清理，或只清理某一次里的一段时间；清理的都先进回收站。也可以只删勾选的那几次的关键帧，记录留着
+                    </p>
                   </div>
                   <div className="wd-heading-actions">
                     <button type="button" className="mg-btn mg-small mg-primary" disabled={frozen || chosen.length === 0}
@@ -403,6 +440,10 @@ export function WhackDataPanel({ onLive, onSettings, onAnnotate, onReview, reque
                     <button type="button" className="mg-btn mg-small mg-secondary" disabled={frozen || sessions.length === 0}
                       title={why} onClick={() => setPurging({ kind: 'all' })}>
                       清空全部…
+                    </button>
+                    <button type="button" className="mg-btn mg-small mg-secondary" disabled={dropLocked || chosenPictures === 0}
+                      title={dropTitle} onClick={() => { setDropError(null); setDropping(withPictures) }}>
+                      <ImageOff size={14} />只删关键帧{chosenPictures > 0 ? `（${count(chosenPictures)} 张）` : ''}…
                     </button>
                   </div>
                 </div>
@@ -515,6 +556,7 @@ export function WhackDataPanel({ onLive, onSettings, onAnnotate, onReview, reque
                 <p>
                   {'按时间段清理的是那段时间里第一次出现的动物和打在它们身上的点击，那段时间也不再计入点击时长。'}
                   {'恢复以后和清理前一样；正在点击时不能清理或恢复，先停下再来。'}
+                  {'只删关键帧时记录都留着、统计不变，图片删了不能恢复；点击中也能删，正在进行的那一次除外。'}
                 </p>
               </div>
             </>
@@ -550,6 +592,33 @@ export function WhackDataPanel({ onLive, onSettings, onAnnotate, onReview, reque
               <button type="button" className="mg-btn mg-danger" disabled={discardBusy}
                 onClick={() => void discard(discarding)}>
                 {discardBusy && <LoaderCircle size={14} className="spin" />}{discardBusy ? '正在删除…' : '彻底删除'}
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+      {dropping && (
+        <Dialog title="只删关键帧" dismissDisabled={dropBusy} onClose={() => setDropping(null)}>
+          <div className="dialog-content wd-dialog">
+            <p>
+              {`确定删除${sessionsText(dropping.map(session => session.id))}的 `}
+              <strong>{count(dropFiles)} 张关键帧</strong>
+              {`吗？会从硬盘上删掉，腾出 ${formatBytes(dropBytes)}，不进回收站，`}
+              <strong>不能恢复</strong>。
+            </p>
+            <p className="wd-hint">
+              {'记录都留着：每一只的类型、结果、每一下点击、倍数和余额曲线照常在，统计不变。'}
+              {'只是以后看这些动物时没有画面，「自动截图」里也不再有它们，也不能再从记录里把它们放进「不确定的画面」。'}
+            </p>
+            {dropError && <p className="mg-field-error" role="alert">{dropError}</p>}
+            <div className="dialog-actions">
+              <button type="button" className="mg-btn mg-secondary" data-dialog-initial-focus disabled={dropBusy}
+                onClick={() => setDropping(null)}>
+                取消
+              </button>
+              <button type="button" className="mg-btn mg-danger" disabled={dropBusy || dropLocked}
+                onClick={() => void dropKeyframes(dropping)}>
+                {dropBusy && <LoaderCircle size={14} className="spin" />}{dropBusy ? '正在删除…' : '删除关键帧'}
               </button>
             </div>
           </div>

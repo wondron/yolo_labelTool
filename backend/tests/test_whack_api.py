@@ -971,6 +971,48 @@ class DataCase(WhackCase):
         self.assertEqual(again, session + 1)
         self.client.post("/api/whack/stop")
 
+    def test_keyframes_go_and_the_records_stay(self) -> None:
+        """只删关键帧：图片没了、腾出空间，记录、统计一样不少，不进回收站。"""
+        session = self.play()
+        [row] = self.data()["sessions"]
+        events = self.events(session)
+        stats = self.client.get("/api/whack/stats").json()
+        picture = events[0]["keyframes"]["appear"]
+        self.assertGreater(row["keyframes"], 0)
+
+        response = self.client.post("/api/whack/data/keyframes/delete", json={"session_ids": [session]})
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        with_pictures = sum(any(event["keyframes"].values()) for event in events)
+        self.assertEqual(body["deleted"], {"session_ids": [session], "moles": with_pictures,
+                                           "keyframes": row["keyframes"], "bytes": row["keyframe_bytes"], "left_behind": 0})
+        [after] = body["sessions"]
+        self.assertEqual(after, {**row, "keyframes": 0, "keyframe_bytes": 0})
+        self.assertEqual((body["busy"], body["trash"], body["totals"]["keyframes"]), (None, [], 0))
+        nothing = {"appear": None, "last": None, "effect": None}
+        self.assertEqual(self.events(session), [{**event, "keyframes": nothing} for event in events])
+        self.assertEqual(self.client.get("/api/whack/stats").json(), stats)
+        self.assertFails(self.client.get(picture), 404, "KEYFRAME_NOT_FOUND")
+        self.assertEqual(self.client.get("/api/whack/events", params={"keyframes": True}).json()["events"], [])
+        # 已经没有了
+        self.assertFails(self.client.post("/api/whack/data/keyframes/delete", json={"session_ids": [session]}),
+                         422, "VALIDATION_ERROR")
+
+    def test_keyframes_while_tapping(self) -> None:
+        """点击中也能删别的场次的关键帧；正在进行的那一次的不能删。"""
+        first = self.play()
+        second = self.client.post("/api/whack/start").json()["session"]["id"]
+        self.assertFails(self.client.post("/api/whack/data/keyframes/delete", json={"session_ids": [first, second]}),
+                         409, "WHACK_BUSY")
+        self.assertGreater(self.data()["sessions"][-1]["keyframes"], 0)  # 什么也没删
+        response = self.client.post("/api/whack/data/keyframes/delete", json={"session_ids": [first]})
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual((body["busy"], body["deleted"]["session_ids"]), ("tapping", [first]))
+        self.assertEqual([(row["id"], row["running"], row["keyframes"]) for row in body["sessions"]],
+                         [(second, True, 0), (first, False, 0)])
+        self.assertEqual(self.client.post("/api/whack/stop").status_code, 200)
+
     def test_no_session_starts_while_records_are_tidied(self) -> None:
         self.connect(FakeGame(script=[]))
         with self.engine._quiet():
@@ -978,6 +1020,8 @@ class DataCase(WhackCase):
             self.assertFails(self.client.post("/api/whack/start"), 409, "WHACK_BUSY")
             self.assertFails(self.client.post("/api/whack/data/purge", json={"scope": "all"}), 409, "WHACK_BUSY")
             self.assertFails(self.client.delete("/api/whack/data/trash"), 409, "WHACK_BUSY")
+            self.assertFails(self.client.post("/api/whack/data/keyframes/delete", json={"session_ids": [1]}),
+                             409, "WHACK_BUSY")
         self.assertIsNone(self.data()["busy"])
         with self.engine._quiet(records=False):  # 清空回收站不会拖住任何场次
             self.assertEqual(self.client.post("/api/whack/start").status_code, 200)
@@ -990,6 +1034,10 @@ class DataCase(WhackCase):
             for what in ("preview", "purge"):
                 with self.subTest(body=body, what=what):
                     self.assertFails(self.client.post(f"/api/whack/data/{what}", json=body), 422, "VALIDATION_ERROR")
+        for body in ({}, {"session_ids": []}, {"session_ids": [0]}, {"session_ids": ["a"]},
+                     {"session_ids": [1], "scope": "all"}, {"session_ids": [12345]}):  # 最后一个：没有这一次
+            with self.subTest(body=body, what="keyframes"):
+                self.assertFails(self.client.post("/api/whack/data/keyframes/delete", json=body), 422, "VALIDATION_ERROR")
         for name in ("20260101-000000", "a.b", "数据"):
             with self.subTest(name=name):
                 self.assertFails(self.client.post(f"/api/whack/data/trash/{name}/restore"), 404, "WHACK_TRASH_NOT_FOUND")

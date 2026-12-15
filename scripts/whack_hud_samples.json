@@ -1,5 +1,5 @@
 {
-  "about": "Frames whose numbers were read off by hand, for scripts/whack_hud_digits.py. image: below --root (the images folder of the save directory, not in the repository); box: stake, balance, seat0 …, panel0 … of the layout; text: the digits that stand there, without commas. keyframe instead of image: a keyframe of the click records, below --keyframes (backend/output/whack/keyframes, not in the repository either). 过 1 亿的余额照游戏写的样子写，如 1.0345亿。",
+  "about": "Frames whose numbers were read off by hand, for scripts/whack_hud_digits.py. image: below --root (the images folder of the save directory, not in the repository); box: stake, balance, seat0 …, panel0 … of the layout; text: the digits that stand there, without commas. keyframe 而不是 image：点击记录的关键帧，先从 backend/output/whack/keyframes 复制到 --keyframes（backend/output/whack-hud-samples）下的同名位置，同样不在仓库里；「打地鼠数据」页只删关键帧、彻底删除记录都不会动这份副本。 过 1 亿的余额照游戏写的样子写，如 1.0345亿。",
   "samples": [
     {"image": "打地鼠_2026-12-09_02_39_31_b6639624/打地鼠_2026-12-09_02_39_31_b6639624_000050.jpg", "box": "stake", "text": "100"},
     {"image": "打地鼠_2026-12-09_02_39_31_b6639624/打地鼠_2026-12-09_02_39_31_b6639624_000044.jpg", "box": "stake", "text": "1000"},

@@ -15,7 +15,8 @@ script fails when one of them comes out wrong.
 
 余额过 1 亿后游戏写成「1.0345亿」：这样的样本（text 写成 "1.0345亿"）只截最后的「亿」字，存成 digits.json 里
 名为「亿」的一张图；它的数位和别的余额一样，只在读回来时核对。样本可以是保存位置里的图片（image，在 --root
-下），也可以是点击记录的关键帧（keyframe，在 --keyframes 下）。
+下），也可以是点击记录的关键帧（keyframe，在 --keyframes 下）。用作样本的关键帧要先从 backend/output/whack/keyframes
+复制到 --keyframes 下的同名位置：「打地鼠数据」页能只删关键帧，也能彻底删除记录，复制出来的不受影响。
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from app.services.whack.hud import DEFAULT_HUD, DIGITS_FILE, GLYPH, YI, Digits, 
 
 DEFAULT_SAMPLES = Path(__file__).with_name("whack_hud_samples.json")
 DEFAULT_ROOT = REPO_ROOT / "backend" / "data" / "images"
-DEFAULT_KEYFRAMES = REPO_ROOT / "backend" / "output" / "whack" / "keyframes"
+DEFAULT_KEYFRAMES = REPO_ROOT / "backend" / "output" / "whack-hud-samples"  # 关键帧样本的副本，按「第几次/文件名」放
 ALIKE = 0.90  # two pictures of a digit this much alike (correlation), and about as wide, become one
 ALIKE_ASPECT = 0.06
 
@@ -46,7 +47,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--samples", type=Path, default=DEFAULT_SAMPLES, help="The list of frames and what they show")
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="Where the frames of the list are")
     parser.add_argument("--keyframes", type=Path, default=DEFAULT_KEYFRAMES,
-                        help="点击记录的关键帧在哪里（列表里写 keyframe 而不是 image 的样本）")
+                        help="用作样本的关键帧复制在哪里（列表里写 keyframe 而不是 image 的样本）")
     parser.add_argument("--hud", type=Path, default=None, help="A hud.json: the layout the frames were taken with")
     parser.add_argument("--out", type=Path, default=DIGITS_FILE)
     parser.add_argument("--dry-run", action="store_true", help="Check the samples, write nothing")

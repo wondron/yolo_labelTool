@@ -50,6 +50,8 @@ from app.schemas.whack import (
     WhackFlowsResponse,
     WhackHolesItem,
     WhackHolesResponse,
+    WhackKeyframesDeleteRequest,
+    WhackKeyframesDeleteResponse,
     WhackOperateRequest,
     WhackSessionsResponse,
     WhackStakeRequest,
@@ -525,6 +527,18 @@ def post_data_restore(state: StateDep, name: str) -> WhackDataChangeResponse:
                responses=error_statuses(404, 409, 500))
 def delete_data_trash_entry(state: StateDep, name: str) -> WhackDataChangeResponse:
     return _data_changed(state, discarded=state.whack.discard_records(name))
+
+
+@router.post("/api/whack/data/keyframes/delete", response_model=WhackKeyframesDeleteResponse,
+             summary="Delete the keyframes of some sessions, keeping their records",
+             description="彻底删除这几次的关键帧（数据目录 keyframes/ 下的图片），不进回收站、不能恢复，磁盘空间马上腾出来。"
+                         "记录本身不动：每一只的类型、结果、每一下点击、倍数和余额曲线都还在，统计照常，只是看它们时"
+                         "没有画面了，也不能再从记录里把它们放进保存位置。回收站里的关键帧不动。点击进行中也可以，"
+                         "正在进行的那一次除外（WHACK_BUSY）；这几次都没有关键帧时返回 VALIDATION_ERROR。",
+             responses=error_statuses(409, 422, 500))
+def post_data_keyframes_delete(state: StateDep, body: WhackKeyframesDeleteRequest) -> WhackKeyframesDeleteResponse:
+    deleted = state.whack.drop_keyframes(body.session_ids)
+    return WhackKeyframesDeleteResponse.model_validate({**state.whack.records_overview(), "deleted": deleted})
 
 
 @router.post("/api/whack/data/uncertain-frames", response_model=WhackUncertainFramesResponse,

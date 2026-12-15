@@ -23,6 +23,11 @@
 
 这些操作一次只运行一个，并且在场次进行期间既不移出也不移回：
 两者都由引擎负责。
+
+另外可以只删关键帧（drop_keyframes）：记录全部留着，只是不再带图片。这个不进回收站，删了就没了；
+写入线程先不再为这几场存关键帧（刚结束的那一场还会交出迟到的结果），数据库里指向这些图片的路径再清空，
+图片最后删，所以中途出错最多剩下几张没删的图片，不会有指向不存在图片的记录。正在进行的那一场的关键帧
+不能删，别的场次在点击时也可以删（由引擎负责）。
 """
 
 from __future__ import annotations
@@ -297,6 +302,39 @@ def _scan(folder: Path) -> tuple[int, int]:
         except OSError:
             continue
     return files, size
+
+
+def _empty(folder: Path) -> tuple[int, int, int]:
+    """删掉一个文件夹里的文件，再删掉这个文件夹（还有删不掉的东西时留着它）：删掉的张数、它们的字节数，
+    以及有人正在读、删不掉的张数。文件夹不存在时都是 0。"""
+    try:
+        with os.scandir(folder) as entries:
+            names = [entry.name for entry in entries if entry.is_file(follow_symlinks=False)]
+    except FileNotFoundError:
+        return 0, 0, 0
+    removed = size = left = 0
+    for name in names:
+        path = folder / name
+        for attempt in range(_MOVE_TRIES):
+            try:
+                bytes_ = path.stat().st_size
+                os.remove(path)
+            except FileNotFoundError:
+                break  # 别处刚删掉了
+            except OSError as exc:
+                if attempt + 1 == _MOVE_TRIES:
+                    logger.warning("%s stays where it is: %s", path, exc)
+                    left += 1
+                else:
+                    time.sleep(0.05)
+            else:
+                removed, size = removed + 1, size + bytes_
+                break
+    try:
+        folder.rmdir()
+    except OSError:
+        pass  # 还有删不掉的文件
+    return removed, size, left
 
 
 def _move_file(source: Path, target: Path) -> int:
@@ -794,3 +832,49 @@ class Cleanup:
                 logger.info("the trash entry %s is gone for good", folder.name)
             self._drop_empty_trash()
         return len(folders)
+
+    # -- 只删关键帧 ----------------------------------------------------------------------------
+
+    def drop_keyframes(self, session_ids: Iterable[int]) -> dict[str, Any]:
+        """彻底删除这些场次的关键帧，记录本身不动，也不进回收站。不存在的场次（包括还没开始的）不管，回收站里的
+        图片不动。先让写入线程不再为它们存关键帧（刚结束的那一场还会交出迟到的结果：在等奖励的大怪；没有可删
+        的也照样标记，要的就是这几次没有关键帧），等已经交出的写完，再在一个事务里清空数据库中指向它们的路径，
+        最后删掉每个场次关键帧文件夹里的文件（库里没记着的也删）：删完不会又冒出新的，也不会有记录指向删掉的
+        图片。返回真的删了东西的场次、不再带关键帧的动物数、删掉的张数和字节数，以及有人正在读、没删掉的张数
+        （它们留在原处，再删一次就行）。这些场次都没有关键帧时为 VALIDATION_ERROR，已经交出的迟迟写不完时为
+        WHACK_BUSY。"""
+        wanted = set(session_ids)
+        nothing = errors.validation_error("选中的场次没有关键帧，没有可以删的")
+        if not wanted or not self.store.ensure_schema():
+            raise nothing
+        with _failing("删除关键帧"):
+            with closing(self._live()) as live:
+                ids = sorted(wanted.intersection(row[0] for row in live.execute("SELECT id FROM sessions")))
+        if not ids:
+            raise nothing
+        self.store.forget_keyframes(ids)
+        if not self.store.flush():
+            raise errors.whack_busy("还有记录没写完，请稍后再试")
+        with _failing("删除关键帧"):
+            with closing(self._live()) as live, _writing(live):
+                live.execute("CREATE TEMP TABLE wanted (session_id INTEGER PRIMARY KEY)")
+                live.executemany("INSERT INTO temp.wanted VALUES (?)", [(sid,) for sid in ids])
+                kept = ("session_id IN (SELECT session_id FROM temp.wanted) AND (keyframe_appear IS NOT NULL"
+                        " OR keyframe_last IS NOT NULL OR keyframe_effect IS NOT NULL)")
+                touched = {row[0] for row in live.execute(f"SELECT DISTINCT session_id FROM mole_events WHERE {kept}")}
+                moles = live.execute("UPDATE mole_events SET keyframe_appear = NULL, keyframe_last = NULL,"
+                                     f" keyframe_effect = NULL WHERE {kept}").rowcount
+            # 路径已经清空：接下来只是删文件
+            removed = size = left = 0
+            for sid in ids:
+                gone, freed, stuck = _empty(self.directory / KEYFRAME_DIR / str(sid))
+                self._sizes.pop(sid, None)
+                removed, size, left = removed + gone, size + freed, left + stuck
+                if gone or stuck:
+                    touched.add(sid)
+        if not moles and not removed and not left:
+            raise nothing
+        done = {"session_ids": sorted(touched), "moles": moles, "keyframes": removed, "bytes": size, "left_behind": left}
+        logger.info("the keyframes of sessions %s are gone for good: %d pictures, %d bytes, %d moles without them"
+                    " now, %d left behind", done["session_ids"], removed, size, moles, left)
+        return done

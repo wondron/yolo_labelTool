@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackDataResponseWire, WhackDataSessionRowWire, WhackTrashEntryWire } from '../../shared/api'
 import {
-  toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, toWhackTrashEntry, toWhackUncertainImport,
+  toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, toWhackKeyframesChange, toWhackTrashEntry,
+  toWhackUncertainImport,
 } from './data'
 
 function session(patch: Partial<WhackDataSessionRowWire> = {}): WhackDataSessionRowWire {
@@ -80,6 +81,22 @@ describe('数据管理', () => {
     expect([emptied.entry, emptied.discarded, emptied.trash]).toEqual([null, 2, []])
     expect(toWhackDataChange({ ...data(), entry: { name: 'x' }, discarded: 0 })).toBeNull()
     expect(toWhackDataChange({ ...data({ sessions: undefined as never }), entry: null, discarded: 0 })).toBeNull()
+  })
+
+  it('只删关键帧以后：记录和删了多少', () => {
+    const after = data({ sessions: [session({ keyframes: 0, keyframe_bytes: 0 })] })
+    const done = toWhackKeyframesChange({
+      ...after, deleted: { session_ids: [14], moles: 280, keyframes: 900, bytes: 152_000_000, left_behind: 2 },
+    })!
+    expect(done.deleted).toEqual({ sessionIds: [14], moles: 280, keyframes: 900, bytes: 152_000_000, leftBehind: 2 })
+    expect([done.sessions[0].keyframes, done.sessions[0].moles, done.trash.length]).toEqual([0, 300, 1])
+    // 不合约定的都不认
+    const deleted = { session_ids: [14], moles: 280, keyframes: 900, bytes: 152_000_000, left_behind: 0 }
+    expect(toWhackKeyframesChange(after)).toBeNull()
+    expect(toWhackKeyframesChange({ ...after, deleted: { ...deleted, left_behind: undefined } })).toBeNull()
+    expect(toWhackKeyframesChange({ ...after, deleted: { ...deleted, bytes: -1 } })).toBeNull()
+    expect(toWhackKeyframesChange({ ...after, deleted: { ...deleted, session_ids: ['14'] } })).toBeNull()
+    expect(toWhackKeyframesChange({ ...data({ totals: undefined as never }), deleted })).toBeNull()
   })
 
   it('maps what a selection would take out', () => {

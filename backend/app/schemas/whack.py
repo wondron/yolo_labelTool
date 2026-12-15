@@ -1025,6 +1025,29 @@ class WhackDataChangeResponse(WhackDataResponse):
     discarded: int = Field(description="彻底删除了几条")
 
 
+class WhackKeyframesDeleteRequest(BaseModel):
+    """要删关键帧的场次：只删图片，记录留着。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_ids: list[Annotated[int, Field(ge=1)]] = Field(min_length=1, max_length=100_000,
+                                                           description="要删关键帧的场次；正在进行的那一次不能选")
+
+
+class WhackKeyframesDeleted(BaseModel):
+    """删了多少关键帧。"""
+
+    session_ids: list[int] = Field(description="真的删了东西的场次")
+    moles: int = Field(description="不再带关键帧的动物（它们的记录都还在）")
+    keyframes: int = Field(description="删掉的图片张数")
+    bytes: int = Field(description="腾出的磁盘空间（字节）")
+    left_behind: int = Field(description="有人正在读、没删掉的张数：留在原处，再删一次就行")
+
+
+class WhackKeyframesDeleteResponse(WhackDataResponse):
+    deleted: WhackKeyframesDeleted
+
+
 class WhackUncertainFramesResponse(BaseModel):
     ok: bool = True
     videos: int = Field(description="放进了画面的视频（每次点击一个）")

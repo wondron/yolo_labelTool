@@ -586,6 +586,8 @@ class WhackStore:
         self._schema_ready = False
         # 被整个移出的场次（数据管理）：它的迟到结果没有可归属的场次，会被丢弃
         self._gone: frozenset[int] = frozenset()
+        # 关键帧被删掉了的场次（数据管理）：它的迟到结果照常写入，只是不再存关键帧
+        self._bare: frozenset[int] = frozenset()
         # 在数据库之外（回收站）保存的最大场次 id、地鼠 id 和随机奖励 id：新的也要越过它们
         self.id_floor: Callable[[], tuple[int, int, int]] | None = None
         # 要拿去标注的动物（record 的 to_label）的原始画面交给它（由应用接线）；None：不交
@@ -660,6 +662,11 @@ class WhackStore:
     def recall_sessions(self, session_ids: Iterable[int]) -> None:
         """这些场次回来了。"""
         self._gone = self._gone - frozenset(session_ids)
+
+    def forget_keyframes(self, session_ids: Iterable[int]) -> None:
+        """这些场次的关键帧要删掉了：循环仍为它们交出的动物（刚结束的那一场在等奖励的大怪）照常写入，
+        只是不再存关键帧。场次编号不重用，所以不用撤回。"""
+        self._bare = self._bare | frozenset(session_ids)
 
     def begin_session(self, info: SessionInfo, t_start: float) -> int:
         with self._lock:
@@ -841,7 +848,7 @@ class WhackStore:
     def _keyframes(self, item: _Mole) -> dict[str, str | None]:
         settled = item.settled
         paths: dict[str, str | None] = {"appear": None, "last": None, "effect": None}
-        if not item.keyframes:
+        if not item.keyframes or settled.session_id in self._bare:
             return paths
         folder = self.directory / KEYFRAME_DIR / str(settled.session_id)
         images = {

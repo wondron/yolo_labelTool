@@ -4,17 +4,19 @@ export {
   calibrateWhackHoles, saveWhackClip, getWhackStats, getWhackTrend, getWhackSessions, getWhackBalance, getWhackEvents,
   getWhackEvent,
   getWhackFlows, putWhackFlows, runWhackFlow, cancelWhackFlow, operateWhack, setWhackStake,
-  getWhackData, previewWhackPurge, purgeWhackData, restoreWhackTrash, discardWhackTrash, putWhackUncertainFrames,
-  whackPreviewUrl, whackKeyframeUrl, whackKeyframeThumbUrl, whackSocketUrl, type WhackEventsQuery, type WhackTrendQuery,
+  getWhackData, previewWhackPurge, purgeWhackData, restoreWhackTrash, discardWhackTrash, deleteWhackKeyframes,
+  putWhackUncertainFrames, whackPreviewUrl, whackKeyframeUrl, whackKeyframeThumbUrl, whackSocketUrl,
+  type WhackEventsQuery, type WhackTrendQuery,
 } from './api'
 export {
   toWhackBalance, balanceGain, type WhackBalanceSource, type WhackBalancePoint, type WhackBalanceCurve,
 } from './balance'
 export {
   toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, toWhackTrashEntry, toWhackUncertainImport,
+  toWhackKeyframesChange,
   type WhackDataScope, type WhackDataBusy, type WhackTrashScope, type WhackDataSelection, type WhackDataSession,
   type WhackTrashEntry, type WhackDataTotals, type WhackData, type WhackDataChange, type WhackDataPart,
-  type WhackDataPreview, type WhackUncertainImport,
+  type WhackDataPreview, type WhackUncertainImport, type WhackKeyframesDeleted, type WhackKeyframesChange,
 } from './data'
 export {
   CONDITION_KINDS, COMPARISONS, STEP_KINDS, CONDITION_KIND_LABELS, COMPARISON_LABELS, STEP_KIND_LABELS,

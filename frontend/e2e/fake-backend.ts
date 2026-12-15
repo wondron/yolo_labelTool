@@ -4,9 +4,10 @@ import type {
   ChangeLabelCheckFrameRequestWire, DeleteFramesRequestWire, DetectFrameRequestWire, FrameStatusWire, LabelCheckClassWire,
   LabelCheckDifferenceWire, LabelCheckFrameWire, LabelCheckJobWire,
   SaveAnnotationRequestWire, StartAutoLabelRequestWire, StartExportRequestWire, StartLabelCheckRequestWire,
-  StartTrainRequestWire, TrainExportJobWire, VideoItemWire, WhackConfigPatchWire,
+  StartTrainRequestWire, TrainExportJobWire, VideoItemWire, WhackConfigPatchWire, WhackKeyframesDeleteRequestWire,
 } from '../src/shared/api'
 import { WHACK_CONFIG } from './whack-config'
+import { whackData } from './whack-data'
 import { WHACK_EVENTS, WHACK_SESSIONS, WHACK_STATS } from './whack-stats'
 
 /** An 800×400 grey picture; size matters because boxes are fractions of it. */
@@ -138,6 +139,10 @@ export class FakeBackend {
   whackConfigHold: Promise<void> | null = null
   /** 统计页「每一只」每次读记录时的条件，按先后。 */
   readonly whackEventQueries: URLSearchParams[] = []
+  /** 「打地鼠数据」页的记录；只删关键帧时跟着变。 */
+  whackData = whackData()
+  /** 每次只删关键帧时给的场次，按先后。 */
+  readonly whackKeyframeDeletes: number[][] = []
 
   addVideo(key: string, frameCount: number): void {
     this.videos.unshift({
@@ -539,6 +544,22 @@ export class FakeBackend {
           && (outcome === null || event.outcome === outcome) && (role === null || event.effect_role === role)),
         next_before_id: null,
       })
+    } else if (path === '/whack/data' && method === 'GET') {
+      await ok(this.whackData)
+    } else if (path === '/whack/data/keyframes/delete' && method === 'POST') {
+      // 和真后端一样：只动这几次的关键帧，记录留着
+      const { session_ids: ids } = request.postDataJSON() as WhackKeyframesDeleteRequestWire
+      this.whackKeyframeDeletes.push(ids)
+      const hit = this.whackData.sessions.filter(entry => ids.includes(entry.id) && entry.keyframes > 0)
+      const deleted = {
+        session_ids: hit.map(entry => entry.id).sort((a, b) => a - b), moles: hit.length * 10,
+        keyframes: hit.reduce((sum, entry) => sum + entry.keyframes, 0),
+        bytes: hit.reduce((sum, entry) => sum + entry.keyframe_bytes, 0), left_behind: 0,
+      }
+      for (const entry of hit) Object.assign(entry, { keyframes: 0, keyframe_bytes: 0 })
+      this.whackData.totals.keyframes -= deleted.keyframes
+      this.whackData.totals.keyframe_bytes -= deleted.bytes
+      await ok({ ...this.whackData, deleted })
     } else if (path === '/whack/status') {
       // Read on every page: the whack-a-mole loop as the backend answers it with no device connected
       await ok({
