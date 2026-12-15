@@ -2843,8 +2843,10 @@ class DragonHeadCase(_Lifetimes):
         self.assertEqual(([target.uid for target in self.tracker.targets()], feed.settled), ([uid], []))
 
     def test_a_head_gone_without_a_settlement_is_judged_by_its_stay(self) -> None:
-        """没等到结算就不见了：出场时长（默认 50 s）没到的不计入，到了的算超时。"""
-        for stay, outcome in ((20.0, (MoleOutcome.UNCERTAIN, VANISHED_EARLY)), (49.5, (MoleOutcome.ESCAPED, None))):
+        """没等到结算就不见了：出场时长（默认 102.2 s）没到的不计入，到了的算超时。49.5 s 时不见的以前（默认 50 s）
+        算超时，现在不计入。"""
+        for stay, outcome in ((20.0, (MoleOutcome.UNCERTAIN, VANISHED_EARLY)),
+                              (49.5, (MoleOutcome.UNCERTAIN, VANISHED_EARLY)), (101.7, (MoleOutcome.ESCAPED, None))):
             with self.subTest(stay=stay):
                 self.setUp()
                 feed = self.feed

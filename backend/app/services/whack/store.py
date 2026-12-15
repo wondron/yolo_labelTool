@@ -121,7 +121,7 @@ CREATE TABLE IF NOT EXISTS mole_events (
     keyframe_last TEXT,
     keyframe_effect TEXT,
     created_at TEXT NOT NULL,
-    reward INTEGER,                      -- 大怪：结算页上读到的赢得的金币；NULL：没有结算页，或没读出来
+    reward INTEGER,                      -- 大怪：结算页上读到的赢得的金币（龙头加上结算页上的三块宝藏）；NULL：没有结算页，或没读出来
     reward_stake INTEGER,                -- 大怪：打倒它时的倍率；NULL：没读到
     payout REAL,                         -- 大怪：倍数 = reward ÷ reward_stake；reward 为空而它有值：按默认倍数记的
                                          -- （小怪的倍数固定，不存：读的时候按 config.SMALL_PAYOUTS 给出）

@@ -59,7 +59,16 @@ from app.core.enums import ClassRole, MoleOutcome, WhackState
 from app.services.whack.calibrate import cluster_holes
 from app.services.whack.cleanup import Cleanup, Selection
 from app.services.whack.clip import ClipBuffer, ClipFrame
-from app.services.whack.config import DEFAULT_HOLES, NO_SETTLEMENT, ConfigFiles, Holes, WhackConfig, small_payout
+from app.services.whack.config import (
+    DEFAULT_HOLES,
+    DRAGON_HEAD,
+    DRAGON_TREASURES,
+    NO_SETTLEMENT,
+    ConfigFiles,
+    Holes,
+    WhackConfig,
+    small_payout,
+)
 from app.services.whack.flows import SURE_S, Flow, FlowStep, FlowWatcher, Sighting, Table, Trigger, met
 from app.services.whack.hud import (
     BACK,
@@ -849,7 +858,8 @@ class WhackEngine:
 
     def _pay(self, run: _Run, watch: PayoutWatch) -> None:
         """持锁：一只大怪的奖励页（或一次随机奖励的宝库开奖、一块「白熊龙龟结算」）结束了。牌子上停住过的数里
-        最大的那个就是赢的；除以那时的倍率是倍数。"""
+        最大的那个就是赢的；龙头还要加上结算页上的三块宝藏（倍率的 DRAGON_TREASURES 倍；倍率不知道时加不了，
+        只记牌子上的）。除以那时的倍率是倍数。"""
         paid = run.paid.pop(watch.uid, None)
         if paid is None:
             return
@@ -859,6 +869,9 @@ class WhackEngine:
             logger.info("the %s of %s (%s %d) was not read: %d readings, none of them held",
                         "plaque" if paid.plaque else "settlement", paid.class_name, what, paid.record_id, watch.reads)
             return
+        plaque = amount
+        if not paid.bonus and paid.class_name == DRAGON_HEAD and paid.stake:
+            amount += DRAGON_TREASURES * paid.stake  # 牌子上方的三块宝藏：一起到账，牌子上没算进去
         try:
             if paid.bonus:
                 payout = bonus_payout_of(amount, paid.stake)
@@ -880,8 +893,9 @@ class WhackEngine:
                 if not paid.bonus:
                     item["reward_stake"] = paid.stake
                 break
-        logger.info("%s (%s %d) paid %d at stake %s: payout %s", paid.class_name, what, paid.record_id, amount,
-                    paid.stake, payout)
+        treasures = f" (the plaque {plaque} + the treasures {amount - plaque})" if amount != plaque else ""
+        logger.info("%s (%s %d) paid %d at stake %s: payout %s%s", paid.class_name, what, paid.record_id, amount,
+                    paid.stake, payout, treasures)
 
     # -- 线程 --------------------------------------------------------------------------
 

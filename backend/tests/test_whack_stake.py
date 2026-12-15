@@ -739,7 +739,7 @@ class PayoutCase(StakeCase):
 
 class DragonCase(StakeCase):
     """龙头，端到端：「龙」的横幅 → 龙头出来 → 先等 → 按打龙头的倍率点 → 打掉后直接是「奖励结算」→ 牌子上的数
-    除以那时的倍率，记到它的记录上。模型认识「龙头」（DRAGON_NAMES）。"""
+    加上结算页上的三块宝藏（倍率的 100 倍），除以那时的倍率，记到它的记录上。模型认识「龙头」（DRAGON_NAMES）。"""
 
     def dragon(self, *, hits: int = 6, at: float = 2.0, amount: int = 9_500, **table) -> FakeGame:
         """0.3 s 一只老鼠，1.0 s 横幅，at 秒龙头出来（要挨 hits 下），打掉后结算牌子上是 amount。"""
@@ -756,7 +756,8 @@ class DragonCase(StakeCase):
 
     def test_a_dragon_head_is_tapped_after_its_wait_and_paid_by_its_settlement(self) -> None:
         """自动倍率关着，游戏里本来就是打龙头的倍率 100：不用调。出来后先等（这里 0.6 s）；打掉后结算牌子上的
-        9,500 除以倍率 100 是 95 倍。它和大怪一样记：槽位 -100，算进大怪的下数和倍数。"""
+        9,500 加上三块宝藏 10,000（倍率的 100 倍）是 19,500，除以倍率 100 是 195 倍。它和大怪一样记：槽位 -100，
+        算进大怪的下数和倍数。"""
         game = self.dragon()
         response = self.client.put("/api/whack/config", json={**FAST_CONFIG, "class_wait_ms": {"龙头": 600}})
         self.assertEqual(response.status_code, 200, response.text)
@@ -771,9 +772,9 @@ class DragonCase(StakeCase):
         [recent] = [item for item in status["recent"] if item["class_name"] == "龙头"]
         self.assertEqual((recent["slot"], recent["outcome"], recent["effect_role"], recent["effect_class"]),
                          (DRAGON_SLOT, "killed", "kill_self", "奖励结算"))
-        self.assertEqual((recent["reward"], recent["reward_stake"], recent["payout"]), (9_500, 100, 95.0))
+        self.assertEqual((recent["reward"], recent["reward_stake"], recent["payout"]), (19_500, 100, 195.0))
         self.assertEqual({name: status["session"][name] for name in ("boss_taps", "boss_kills", "boss_paid", "boss_payout")},
-                         {"boss_taps": 6, "boss_kills": 1, "boss_paid": 1, "boss_payout": 95.0})
+                         {"boss_taps": 6, "boss_kills": 1, "boss_paid": 1, "boss_payout": 195.0})
         taps = self.on_head(game)
         self.assertEqual(len(taps), 6)
         self.assertGreaterEqual(taps[0], 2.0 + 0.6 - 1e-6)  # 出来后先等
@@ -782,13 +783,13 @@ class DragonCase(StakeCase):
         [head] = [event for event in self.events(session) if event["class_name"] == "龙头"]
         self.assertEqual((head["slot"], head["outcome"], head["effect_role"], head["effect_class"], head["clicks"]),
                          (DRAGON_SLOT, "killed", "kill_self", "奖励结算", 6))
-        self.assertEqual((head["reward"], head["reward_stake"], head["payout"]), (9_500, 100, 95.0))
+        self.assertEqual((head["reward"], head["reward_stake"], head["payout"]), (19_500, 100, 195.0))
         bosses = self.client.get("/api/whack/events", params={"session_id": session, "kind": "boss"}).json()["events"]
         self.assertEqual([event["class_name"] for event in bosses], ["龙头"])  # 在记录里算大怪
         stats = self.client.get("/api/whack/stats", params={"session_id": session}).json()
         by_name = {item["class_name"]: item["payout"] for item in stats["classes"]}
-        self.assertEqual(by_name["龙头"], {"samples": 1, "read": 1, "left_out": 0, "mean": 95.0, "median": 95.0,
-                                         "min": 95.0, "max": 95.0})
+        self.assertEqual(by_name["龙头"], {"samples": 1, "read": 1, "left_out": 0, "mean": 195.0, "median": 195.0,
+                                         "min": 195.0, "max": 195.0})
 
     def test_a_dragon_head_out_before_tapping_starts_counts_when_we_knock_it_out(self) -> None:
         """龙头出来以后、还在先等的时候才开始点击（12-13 第 45 场那只）：照常从它出来算先等，打掉后记成打掉、
@@ -803,8 +804,8 @@ class DragonCase(StakeCase):
         status = self.wait_for(lambda status: any(item["reward"] is not None for item in status["recent"]), timeout=15)
         [recent] = [item for item in status["recent"] if item["class_name"] == "龙头"]
         self.assertEqual((recent["outcome"], recent["reason"], recent["effect_role"], recent["payout"]),
-                         ("killed", None, "kill_self", 95.0))
-        self.assertEqual((status["session"]["boss_kills"], status["session"]["boss_payout"]), (1, 95.0))
+                         ("killed", None, "kill_self", 195.0))
+        self.assertEqual((status["session"]["boss_kills"], status["session"]["boss_payout"]), (1, 195.0))
         self.assertGreaterEqual(self.on_head(game)[0], 2.0 + 1.5 - 1e-6)  # 从它出来算先等
         self.client.post("/api/whack/stop")
         [event] = [event for event in self.events(session) if event["class_name"] == "龙头"]
@@ -821,7 +822,7 @@ class DragonCase(StakeCase):
         self.assertEqual((status["stake"]["wanted"], status["stake"]["others"]), (100, 1))
         status = self.wait_for(lambda status: any(item["reward"] is not None for item in status["recent"]), timeout=20)
         [recent] = [item for item in status["recent"] if item["class_name"] == "龙头"]
-        self.assertEqual((recent["reward"], recent["reward_stake"], recent["payout"]), (9_500, 100, 95.0))
+        self.assertEqual((recent["reward"], recent["reward_stake"], recent["payout"]), (19_500, 100, 195.0))
         self.assertEqual([stake for class_id, stake in game.costs if class_id == DRAGON_HEAD], [100] * 8)
         self.assertEqual({stake for class_id, stake in game.costs if class_id == MOUSE}, {1000})
         status = self.wait_for(lambda status: status["stake"]["current"] == 1000 and status["stake"]["changing"] is None
@@ -830,8 +831,9 @@ class DragonCase(StakeCase):
         self.assertEqual(status["stake"]["why"], "others")
 
     def test_a_dragon_stake_above_the_low_one_needs_the_balance(self) -> None:
-        """打龙头的倍率比平时的高：和大怪的倍率一样要余额够（这里 500 倍），够就调上去只点它，不够就留在平时的。"""
-        for balance, played in ((843_000, 1000), (300_000, 100)):
+        """打龙头的倍率比平时的高：和大怪的倍率一样要余额够（这里 500 倍），够就调上去只点它，不够就留在平时的。
+        三块宝藏按打倒它时的倍率算：牌子上都是 9,500，倍率 1,000 时赢 9,500 + 100,000，倍率 100 时 9,500 + 10,000。"""
+        for rounds, (balance, played, won) in enumerate(((843_000, 1000, 109_500), (300_000, 100, 19_500)), 1):
             with self.subTest(balance=balance):
                 game = self.dragon(hits=6, at=2.6, balance=balance)
                 self.auto(stake_dragon=1000, class_wait_ms={"龙头": 1200})
@@ -842,6 +844,13 @@ class DragonCase(StakeCase):
                 self.assertEqual(status["stake"]["wanted"], played)
                 self.wait_for(lambda status: any(kill.class_id == DRAGON_HEAD for kill in game.kills), timeout=20)
                 self.assertEqual([stake for class_id, stake in game.costs if class_id == DRAGON_HEAD], [played] * 6)
+                # 最近判定里留着前几轮的龙头：等这一轮的结算读完，看最新的那只
+                status = self.wait_for(lambda status: rounds == sum(item["class_name"] == "龙头" and item["reward"]
+                                                                    is not None for item in status["recent"]), timeout=20)
+                recent = max((item for item in status["recent"] if item["class_name"] == "龙头"),
+                             key=lambda item: item["id"])
+                self.assertEqual((recent["reward"], recent["reward_stake"], recent["payout"]),
+                                 (won, played, won / played))
                 self.client.post("/api/whack/disconnect")
                 self.wait_for(lambda status: status["state"] == "idle")
 
@@ -865,7 +874,7 @@ class DragonCase(StakeCase):
                                and status["stake"]["why"] == "off", timeout=15)
         self.assertEqual((status["stake"]["wanted"], status["stake"]["taps"]), (None, None))
         [recent] = [item for item in status["recent"] if item["class_name"] == "龙头"]
-        self.assertEqual((recent["reward"], recent["reward_stake"], recent["payout"]), (9_500, 100, 95.0))
+        self.assertEqual((recent["reward"], recent["reward_stake"], recent["payout"]), (19_500, 100, 195.0))
         self.assertEqual([stake for class_id, stake in game.costs if class_id == DRAGON_HEAD], [100] * 8)
         self.assertEqual({stake for class_id, stake in game.costs if class_id == MOUSE}, {1000})
         self.assertEqual((game.table.taps, game.table.stake), (["down", "up"], 1000))
