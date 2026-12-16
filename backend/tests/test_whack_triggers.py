@@ -23,6 +23,18 @@ NAP = {  # 动作：什么都不点，等一下（只看它执行了几次）
 }
 
 
+def _middle(rect: tuple[float, float, float, float]) -> tuple[float, float]:
+    return (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
+
+
+TOP = {  # 动作：像用户的「20W倍」，点倍率打开面板，等一下，点面板上的 200,000
+    "id": "top", "name": "20W倍", "leaves_board": False, "frame_width": FRAME[0], "frame_height": FRAME[1],
+    "steps": [{"kind": "tap", "x": _middle(TABLE_HUD.stake)[0], "y": _middle(TABLE_HUD.stake)[1]},
+              {"kind": "wait", "ms": 200},
+              {"kind": "tap", "x": _middle(TABLE_HUD.panel[-1])[0], "y": _middle(TABLE_HUD.panel[-1])[1]}],
+}
+
+
 def when(name: str, flow: str, *conditions: dict, hold_ms: int = 200, cooldown_ms: int = 60000, **more) -> dict:
     return {"id": name, "flow_id": flow, "conditions": list(conditions), "hold_ms": hold_ms, "cooldown_ms": cooldown_ms,
             **more}
@@ -117,6 +129,25 @@ class TableTriggerCase(StakeCase):
         status = self.status()
         self.assertEqual((game.table.taps, game.table.stake, len(status["flow_runs"])), (["up"], 1000, 1))
         self.assertEqual((status["triggers"][0]["holds"], status["triggers"][0]["rest_s"]), (False, 0.0))
+
+    def test_a_flow_that_sets_the_stake_is_not_followed_by_taps_at_the_stake_it_left(self) -> None:
+        """动作改了倍率（像开场的「20W倍」：点倍率打开面板，点 200,000），游戏写出的倍率要 0.4 s 才跟上：这段时间
+        画面上还是旧的 100，不能把它当成现在的倍率去点小怪。12-14 第 67–69 场就这样按 20 万点了约 5 下小怪，记录里
+        写成 1,000。要等画面写出 200,000、调回平时的 100 之后再点。"""
+        game = self.game([Spawn(0.3, 0, MOUSE, 999, lifetime=LONG), Spawn(0.3, 4, MOUSE, 999, lifetime=LONG)], lag=0.4)
+        self.auto(stake_method="panel")
+        self.put_flows([TOP], [when("alone", "top", {"kind": "alone"}, hold_ms=300, cooldown_ms=0, once=True)])
+        self.connect(game)
+        self.begin()
+        [run] = self.done()["flow_runs"]
+        self.assertEqual((run["flow_id"], run["status"]), ("top", "done"))
+        self.wait_for(lambda status: game.table.stake == 100 and status["stake"]["current"] == 100
+                      and status["stake"]["changing"] is None and status["stake"]["sure"], timeout=15)
+        time.sleep(0.5)
+        self.assertIn("200000", game.table.taps)  # 动作确实把游戏调到了 200,000
+        self.assertEqual({stake for _, stake in game.costs}, {100})  # 小怪一下都没有按 200,000 点
+        log = [(entry["before"], entry["target"], entry["status"]) for entry in reversed(self.stake()["log"])]
+        self.assertEqual(log, [(200_000, 100, "done")])
 
     def test_once_while_we_are_alone(self) -> None:
         """「只有自己 → 执行」只执行一次：一直只有自己就不再执行（冷却是 0 也一样）；来了人、又走了，

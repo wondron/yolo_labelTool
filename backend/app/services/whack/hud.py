@@ -494,6 +494,8 @@ class HudState:
     _balance_frames: int = 0
     _short_since: float | None = None  # 从何时起读到的余额数位比我们依据的那个少
     _t_balance_read: float = -math.inf  # 最后一次读到余额（不管是多少）的时间
+    # 确认的余额那一帧之后发出的点击：(发出的时间, 倍率)。余额读到它们之前，按它们都扣了钱算（balance_left）
+    _spent: list[tuple[float, int]] = field(default_factory=list)
     _seats: list[_Seat] = field(default_factory=list)  # 布局的每个座位一个，从第一帧起
     _read: bool = False  # 自什么都不知道以来读取过一帧
     _steady_since: float | None = None  # 从何时起每一帧都显示控件
@@ -510,6 +512,7 @@ class HudState:
         self._candidate, self._candidate_frames, self._hold, self._expect_until = None, 0, None, -math.inf
         self._balance_candidate, self._balance_frames, self._short_since = None, 0, None
         self._t_balance_read = -math.inf
+        self._spent = []
         self._seats, self._read, self._steady_since = [], False, None
 
     def forget(self) -> None:
@@ -588,6 +591,7 @@ class HudState:
             self._short_since = None
         if self._balance_frames >= _BALANCE_FRAMES:
             self.balance, self.t_balance, self._short_since = shown, t, None
+            self._spent = [entry for entry in self._spent if entry[0] > t]  # 这一帧之前发出的，已经在它里面了
 
     def stake_at(self, t: float) -> int | None:
         """我们使用的倍率，以在 t 可以信赖的程度为准：未知、上次看到
@@ -628,6 +632,24 @@ class HudState:
         """余额，除非它是太久之前读到的而不可信赖。"""
         return self.balance if t - self.t_balance <= _BALANCE_FRESH_S else None
 
+    def spend(self, t: float, stake: int | None) -> None:
+        """在 t 发出了一次按 stake 收钱的点击（倍率不知道时什么都不记）。比 _BALANCE_FRESH_S 还早的不再留：那时确认的
+        余额早已不作数（balance_at 是 None），留着只会让余额一直读不出来时这张单子越来越长。"""
+        if stake is None:
+            return
+        if self._spent and self._spent[0][0] < t - _BALANCE_FRESH_S:
+            self._spent = [entry for entry in self._spent if entry[0] >= t - _BALANCE_FRESH_S]
+        self._spent.append((t, stake))
+
+    def balance_left(self, t: float) -> int | None:
+        """判断押得起多大的倍率用的余额：确认的余额（balance_at）减去之后发出的点击最多扣掉的。点得快时余额的数字
+        一直在变，读不出两帧一样的，确认的余额可能是好几下之前的；拿它去比，余额早不够了还会按高档点下去（12-14
+        第 69 场余额只剩 38.2 万时还按 10 万点了 6 下）。赢的钱要读到才算：宁可少算，不多押。"""
+        balance = self.balance_at(t)
+        if balance is None:
+            return None
+        return max(0, balance - sum(stake for when, stake in self._spent if when > self.t_balance))
+
 
 # -- 倍率应该是多少 --------------------------------------------------------------------
 
@@ -667,11 +689,12 @@ REASONS = (OFF, MISFIT, IDLE, OTHERS, UNSURE, QUIET, BOSS, POOR, DRAGON, BACK)
 def wanted(state: HudState, t: float, *, low: int, boss: int, bankroll: int, boss_up: bool,
            dragon: int | None = None) -> tuple[int, str]:
     """现在应使用的倍率，以及原因。dragon：龙头在场时打它的倍率（不在场为 None）。它先于别的规则，不看桌上
-    有没有别人；比低倍率高时和大怪的倍率一样要余额够，不够就退到够得着的一档。"""
+    有没有别人；比低倍率高时和大怪的倍率一样要余额够，不够就退到够得着的一档。余额够不够按 balance_left 算：
+    最后确认的余额减去之后点出去的。"""
     if dragon is not None:
         if dragon <= low:
             return dragon, DRAGON
-        return affordable(dragon, low, state.balance_at(t), bankroll, have=state.stake), DRAGON
+        return affordable(dragon, low, state.balance_left(t), bankroll, have=state.stake), DRAGON
     alone = state.alone(t)
     if alone is None:
         return low, UNSURE
@@ -679,7 +702,7 @@ def wanted(state: HudState, t: float, *, low: int, boss: int, bankroll: int, bos
         return low, OTHERS
     if not boss_up:
         return low, QUIET
-    best = affordable(boss, low, state.balance_at(t), bankroll, have=state.stake)
+    best = affordable(boss, low, state.balance_left(t), bankroll, have=state.stake)
     return best, BOSS if best > low or boss <= low else POOR
 
 

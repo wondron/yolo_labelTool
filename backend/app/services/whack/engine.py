@@ -1035,6 +1035,7 @@ class WhackEngine:
                                       balance=run.hud.balance_at(frame.t) if run.hud_fits else None)
                         if run.tracker.add_click(target.uid, click):
                             self._scheduler.record(target, now)
+                            run.hud.spend(now, have)  # 读到之后的余额之前，押得起多少按扣了这一下算
                             run.tap_busy = True
                             run.tap_stake = have
                             session.taps += 1
@@ -1272,11 +1273,13 @@ class WhackEngine:
         left = job.t_start is not None and job.flow.leaves_board
         if job.t_start is not None:
             # 它在屏幕上做了事。在另一个棋盘上桌上可能坐着别人；在这个棋盘上
-            # 它的一次点击可能落在了倍率控件上
+            # 它的一次点击可能落在了倍率控件上：倍率要重新读，而且点之前显示的那一档 _STAKE_SETTLE_S 之内照样不采信
+            # （它的每一下点击都这样记过，见 _touch）。不能只是忘掉倍率：那会把这一条也清掉，画面上还没跟上的旧档
+            # 就又被当真了
             if job.flow.leaves_board:
                 run.hud.reset()
             else:
-                run.hud.forget()
+                run.hud.touched(t, _STAKE_SETTLE_S)
         self._watcher.reset()
         if left:
             self._watcher.rearm()
@@ -1362,10 +1365,17 @@ class WhackEngine:
             self._touch(run, step, job.cancel)
 
     def _touch(self, run: _Run, step: FlowStep, abort: threading.Event) -> None:
-        """动作的一次点击或滑动，或手动完成的。"""
+        """动作的一次点击或滑动，或手动完成的。它可能落在倍率控件上（像「20W倍」那样点开面板选一档），所以和调倍率
+        时一样（_tap_control）：从发送之前起倍率就不再已知，点之前显示的那一档在这一下按完后 _STAKE_SETTLE_S 之内
+        不再采信。只是忘掉它不够：画面比游戏晚一点才跟上，点完之后的几帧还写着旧的那一档，会被重新读成现在的倍率，
+        按它去点小怪（12-14 第 67–69 场就这样按 20 万点了约 5 下小怪，记录里写的是 1,000）。"""
         width, height = self._screen(run)
+        busy_s = ((step.ms / 1000 if step.ms > 0 else self.config.press_ms / 1000) if step.kind == "tap"
+                  else step.ms / 1000)
+        with self._lock:
+            run.hud.touched(time.perf_counter(), _STAKE_SETTLE_S + busy_s)
         if step.kind == "tap":
-            press = step.ms / 1000 if step.ms > 0 else self.config.press_ms / 1000
+            press = busy_s
             timing = run.controller.tap(step.x * width, step.y * height, width=width, height=height, press_s=press,
                                         abort=abort)
             shown = [(step.x, step.y)]
@@ -1469,7 +1479,8 @@ class WhackEngine:
                 raise errors.whack_busy("正在切换倍率，请等它结束")
             if self._latest is None:
                 raise errors.whack_not_connected("还没有收到设备画面，请稍候再试")
-            run.hud.forget()  # 点击可能落在倍率控件上：要重新读取
+            # 点击可能落在倍率控件上：要重新读取，点之前显示的那一档一会儿之内不再采信（见 _touch）
+            run.hud.touched(time.perf_counter(), _STAKE_SETTLE_S)
         try:
             if step.kind == "back":
                 run.controller.back()
@@ -1482,7 +1493,7 @@ class WhackEngine:
             raise errors.whack_not_connected(f"手动操作失败：{exc.detail}") from exc
         finally:
             with self._lock:
-                run.hud.forget()  # …… 手指按下期间读到的内容不算
+                run.hud.touched(time.perf_counter(), _STAKE_SETTLE_S)  # …… 手指按下期间读到的内容不算
 
     # -- 自动倍率 (app.services.whack.hud) ------------------------------------------------------
 
@@ -1506,14 +1517,20 @@ class WhackEngine:
     def _dragon_wanted(self, run: _Run, t: float, config: WhackConfig) -> tuple[int | None, str]:
         """持锁，自动倍率关着：平时不动倍率，只有龙头按它自己的倍率（stake_dragon）打。龙头在场时调到它，
         调之前游戏里的倍率记在 stake_home；龙头走了调回 stake_home（BACK），调回去了就不再管。不在点击、读不了
-        控件、或者还从没读出过游戏里的倍率（调了不知道调回哪一档）时不管。"""
+        控件时不管。
+
+        龙头在场、游戏里现在是哪一档还说不准时（刚执行完点过控件的动作、控件被挡住、正在调倍率），先不记 stake_home，
+        也什么都不点（倍率未知时 tappable 什么都不给点），等读准了再记。不然会把画面上还没跟上的那一档当成它：12-14
+        第 55 场开场的「20W倍」刚点完，把还写着的 100 记成了它，龙头走后调回 100，而游戏里本来是 20 万；倍率说不准时
+        也会照点龙头。"""
         if self._session is None or not run.hud_fits:
             return None, OFF
         if run.tracker.dragon_up():
             if run.stake_home is None:
-                if run.hud.stake is None:
-                    return None, OFF
-                run.stake_home = run.hud.stake
+                known = run.hud.stake_at(t)
+                if known is None or run.flow is not None or run.stake_job is not None:
+                    return config.stake_dragon, DRAGON
+                run.stake_home = known
             # 「平时的倍率」是龙头出来之前游戏里的那一档：比它高的打龙头倍率同样要余额够
             return wanted(run.hud, t, low=run.stake_home, boss=config.stake_boss, bankroll=config.stake_bankroll,
                           boss_up=False, dragon=config.stake_dragon)

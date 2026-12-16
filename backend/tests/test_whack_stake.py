@@ -294,6 +294,25 @@ class AutoCase(StakeCase):
         self.assertEqual({tap["stake"] for tap in detail["taps"]}, {1000})  # 仍然记录在案，附带每次点击
 
 
+class BankrollCase(StakeCase):
+    def test_a_balance_that_cannot_be_read_any_more_is_counted_down_by_our_taps(self) -> None:
+        """升到大怪倍率以后余额读不出来了（点得快时数字一直在变，读不出两帧一样的）：判断押不押得起，要用最后读到的
+        余额减去之后点出去的，而不是一直拿那个旧数押下去。12-14 第 69 场余额只剩 38.2 万时还按 10 万点了 6 下。
+        这里 520,000、余额规则 50 倍：1 万要 50 万，已经在用时留到 40 万；每下扣 1 万，十几下以后就该退到 1,000。"""
+        game = self.game([Spawn(0.3, -3, BEAR, 999, lifetime=LONG)], balance=520_000, charge=True)
+        self.auto(stake_boss=10_000, stake_bankroll=50, stake_method="panel")
+        self.connect(game)
+        self.begin()
+        self.wait_for(lambda status: status["stake"]["current"] == 10_000 and status["stake"]["taps"] == "bosses")
+        game.table.balance_hidden = True
+        status = self.wait_for(lambda status: status["stake"]["current"] == 1000 and status["stake"]["changing"] is None,
+                               timeout=15)
+        self.assertEqual(status["stake"]["why"], "boss")
+        at_top = [stake for class_id, stake in game.costs if class_id == BEAR and stake == 10_000]
+        self.assertLessEqual(len(at_top), 15)
+        self.assertGreater(game.table.balance, 520_000 - 15 * 10_000 - 1000 * 20)
+
+
 class ByHandCase(StakeCase):
     def set(self, stake: int, method: str | None = None) -> dict:
         """已下令并已结束：那时的状态，日志中第一条是它的结果。"""
@@ -878,6 +897,26 @@ class DragonCase(StakeCase):
         self.assertEqual([stake for class_id, stake in game.costs if class_id == DRAGON_HEAD], [100] * 8)
         self.assertEqual({stake for class_id, stake in game.costs if class_id == MOUSE}, {1000})
         self.assertEqual((game.table.taps, game.table.stake), (["down", "up"], 1000))
+        log = [(entry["origin"], entry["before"], entry["after"], entry["status"])
+               for entry in reversed(status["stake"]["log"])]
+        self.assertEqual(log, [("auto", 1000, 100, "done"), ("auto", 100, 1000, "done")])
+
+    def test_with_the_automatic_stake_off_the_dragon_head_waits_until_the_stake_is_read(self) -> None:
+        """自动倍率关着，龙头出来时游戏里是哪一档还读不出来（这里是控件被挡住；12-14 第 55 场是开场的「20W倍」刚
+        点过、画面还没跟上）：不按说不准的倍率点它，也不把说不准的那一档记成龙头走后调回哪一档。读出是 1,000 以后，
+        调到 100 打它，打掉后调回 1,000。"""
+        game = self.dragon(hits=6, at=2.6, stake=1000, hidden=True)
+        self.by_hand(game)
+        self.wait_for(lambda status: any(slot["slot"] == DRAGON_SLOT and slot["state"] != "empty"
+                                         for slot in status["slots"]))
+        time.sleep(1.0)  # 早就过了先等的 0.3 s
+        self.assertEqual(self.on_head(game), [])
+        game.table.hidden = False
+        self.wait_for(lambda status: any(item["reward"] is not None for item in status["recent"]), timeout=20)
+        self.assertEqual([stake for class_id, stake in game.costs if class_id == DRAGON_HEAD], [100] * 6)
+        status = self.wait_for(lambda status: status["stake"]["current"] == 1000 and status["stake"]["changing"] is None
+                               and status["stake"]["why"] == "off", timeout=15)
+        self.assertEqual(game.table.stake, 1000)
         log = [(entry["origin"], entry["before"], entry["after"], entry["status"])
                for entry in reversed(status["stake"]["log"])]
         self.assertEqual(log, [("auto", 1000, 100, "done"), ("auto", 100, 1000, "done")])

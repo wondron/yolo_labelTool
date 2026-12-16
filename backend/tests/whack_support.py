@@ -220,6 +220,8 @@ class Table:
     charge: bool = False  # 落在动物上的点击从余额里扣掉一个倍率
     seats: list[int | None] = field(default_factory=lambda: [None, None])  # 每个座位上玩家的倍率
     hidden: bool = False  # 控件什么都不显示（别的东西在前面），也不接受点击
+    # 余额不画出来，照样扣钱：像点得快时余额的数字一直在变，读不出两帧一样的（12-14 第 69 场那样）
+    balance_hidden: bool = False
     arrows_dead: bool = False  # 点击箭头没有任何变化
     panel_dead: bool = False  # 点击倍率不会打开面板
     panel_stays: bool = False  # 选择倍率之后面板保持打开：点击倍率会关闭它
@@ -283,7 +285,7 @@ class Table:
         bright = 40 if dim else 255
         hud = self.hud
         draw_number(image, hud.stake, f"{self.written(now):,}", bright=bright)
-        if self.balance is not None:
+        if self.balance is not None and not self.balance_hidden:
             draw_number(image, hud.balance, f"{self.balance:,}", bright=bright)
         for rect, stake in zip(hud.seats, self.seats, strict=False):
             if stake is not None:

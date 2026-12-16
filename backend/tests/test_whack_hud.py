@@ -438,6 +438,29 @@ class StateCase(unittest.TestCase):
         t = feed(state, t + 1 / FPS, 0.6, shows(balance=99_996_200))
         self.assertEqual(state.balance, 99_996_200)
 
+    def test_the_balance_left_counts_the_taps_after_it(self) -> None:
+        """押得起多少，按确认的余额减去之后发出的点击算；新确认一个余额，之前发出的就算在它里面了。"""
+        state = HudState()
+        t = feed(state, 0.0, 0.2, shows(10_000, balance=520_000))
+        state.spend(t - 0.05, 10_000)  # 这一帧之前发出的：读到它的那一帧里已经扣了
+        for index in range(13):
+            state.spend(t + 0.1 * (index + 1), 10_000)
+        state.spend(t + 1.5, None)  # 倍率不知道的不记
+        later = t + 2.0
+        feed(state, t + 1 / FPS, 2.0, shows(10_000, balance=None))  # 之后余额读不出来
+        self.assertEqual((state.balance_at(later), state.balance_left(later)), (520_000, 390_000))
+        t = feed(state, later + 1 / FPS, 0.2, shows(10_000, balance=400_000))  # 又读到了
+        state.spend(t + 0.1, 10_000)
+        self.assertEqual(state.balance_left(t + 0.2), 390_000)
+        self.assertIsNone(state.balance_left(t + 100.0))  # 太久之前确认的：说明不了押得起多少
+
+    def test_taps_long_before_are_not_kept(self) -> None:
+        """余额一直读不出来时，单子只留最近 _BALANCE_FRESH_S 的：更早的反正已经不作数。"""
+        state = HudState()
+        for index in range(3000):
+            state.spend(index * 0.1, 100)
+        self.assertLessEqual(len(state._spent), 601)
+
     def test_reset(self) -> None:
         state = HudState()
         t = feed(state, 0.0, 2.5, shows(1000, seats=(100, None)))
@@ -496,6 +519,19 @@ class RuleCase(unittest.TestCase):
         # 大怪倍率不高于低倍率：没有可提高的，也没有缺少的
         state, t = self.ready(shows(balance=None))
         self.assertEqual(wanted(state, t, boss_up=True, low=1000, boss=1000, bankroll=500), (1000, BOSS))
+
+    def test_the_stake_to_play_at_counts_the_taps_since_the_balance_was_read(self) -> None:
+        """确认的余额够、之后点出去的让它不够了：按不够算（已经在用的那档留到八成，再往下就退）。"""
+        rules = {"low": 100, "boss": 1000, "bankroll": 500}
+        state, t = self.ready(shows(stake=1000, balance=520_000))
+        self.assertEqual(wanted(state, t, boss_up=True, **rules), (1000, BOSS))
+        for index in range(119):
+            state.spend(t + 0.01 * (index + 1), 1000)
+        self.assertEqual(wanted(state, t + 2.0, boss_up=True, **rules), (1000, BOSS))  # 401,000：还在八成以上
+        state.spend(t + 1.5, 1000)
+        state.spend(t + 1.6, 1000)
+        self.assertEqual(wanted(state, t + 2.0, boss_up=True, **rules), (100, POOR))  # 399,000：不够了
+        self.assertEqual(wanted(state, t + 2.0, boss_up=False, dragon=1000, **rules), (100, DRAGON))
 
     def test_what_may_be_tapped(self) -> None:
         self.assertEqual(tappable(None, 100, 100), NOTHING)  # 未读取：不点击
