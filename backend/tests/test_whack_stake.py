@@ -240,7 +240,8 @@ class AutoCase(StakeCase):
         self.assertEqual(game.costs, [(BEAR, 100)] * 8)
 
     def test_a_smaller_share_of_the_balance_allows_more(self) -> None:
-        game = self.game([Spawn(2.6, -3, BEAR, 999, lifetime=LONG)], balance=300_000)
+        """余额规则 30 倍：1 万要 30 万。余额 32 万：点出去还没扣在画面上的那几下也算进去，照样够。"""
+        game = self.game([Spawn(2.6, -3, BEAR, 999, lifetime=LONG)], balance=320_000)
         self.auto(stake_boss=10_000, stake_bankroll=30)
         self.connect(game)
         self.begin()

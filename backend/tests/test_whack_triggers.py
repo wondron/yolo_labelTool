@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import time
 
+from app.services.whack.tracker import DRAGON_SLOT
 from tests.test_whack_api import DOOR
 from tests.test_whack_stake import LONG, StakeCase
-from tests.whack_support import BEAR, FRAME, MOUSE, TABLE_HUD, Spawn
+from tests.whack_support import BEAR, DRAGON_HEAD, DRAGON_NAMES, FAST_CONFIG, FRAME, MOUSE, TABLE_HUD, GameDetector, Spawn
 
 ROOM = {  # 动作：点一下门，去另一个房间
     "id": "room", "name": "换房间", "leaves_board": True, "frame_width": FRAME[0], "frame_height": FRAME[1],
@@ -148,6 +149,31 @@ class TableTriggerCase(StakeCase):
         self.assertEqual({stake for _, stake in game.costs}, {100})  # 小怪一下都没有按 200,000 点
         log = [(entry["before"], entry["target"], entry["status"]) for entry in reversed(self.stake()["log"])]
         self.assertEqual(log, [(200_000, 100, "done")])
+
+    def test_a_flow_that_sets_the_stake_while_the_dragon_head_is_up_is_where_the_stake_goes_back_to(self) -> None:
+        """自动倍率关着，开始点击时桌上已经有龙头（12-14 第 55 场那样）：程序先记下了游戏里当时的 1,000，接着开场的
+        「20W倍」把倍率调到 200,000。龙头照样按 100 打；停止点击（或龙头走了）时要调回动作改成的 200,000，而不是
+        动作之前的 1,000。"""
+        game = self.game([Spawn(1.3, DRAGON_SLOT, DRAGON_HEAD, 999, lifetime=LONG)], stake=1000)
+        game.banners = [0.2]
+        response = self.client.put("/api/whack/config", json={**FAST_CONFIG, "stake_auto": False, "stake_dragon": 100,
+                                                              "stake_method": "panel", "class_wait_ms": {"龙头": 300}})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.put_flows([TOP], [when("alone", "top", {"kind": "alone"}, hold_ms=300, cooldown_ms=0, once=True)])
+        self.connect(game, GameDetector(game, names=DRAGON_NAMES))
+        self.wait_for(lambda status: any(slot["slot"] == DRAGON_SLOT and slot["state"] != "empty"
+                                         for slot in status["slots"]))
+        self.begin()
+        [run] = self.done()["flow_runs"]
+        self.assertEqual((run["flow_id"], run["status"]), ("top", "done"))
+        self.wait_for(lambda status: (DRAGON_HEAD, 100) in game.costs and game.table.stake == 100, timeout=15)
+        self.client.post("/api/whack/stop")
+        status = self.wait_for(lambda status: status["stake"]["changing"] is None and status["session"] is None
+                               and status["stake"]["log"][0]["origin"] == "restore", timeout=15)
+        latest = status["stake"]["log"][0]
+        self.assertEqual((latest["before"], latest["target"], latest["status"]), (100, 200_000, "done"))
+        self.assertEqual(game.table.stake, 200_000)
+        self.assertEqual({stake for class_id, stake in game.costs if class_id == DRAGON_HEAD}, {100})
 
     def test_once_while_we_are_alone(self) -> None:
         """「只有自己 → 执行」只执行一次：一直只有自己就不再执行（冷却是 0 也一样）；来了人、又走了，

@@ -438,21 +438,75 @@ class StateCase(unittest.TestCase):
         t = feed(state, t + 1 / FPS, 0.6, shows(balance=99_996_200))
         self.assertEqual(state.balance, 99_996_200)
 
-    def test_the_balance_left_counts_the_taps_after_it(self) -> None:
-        """押得起多少，按确认的余额减去之后发出的点击算；新确认一个余额，之前发出的就算在它里面了。"""
+    def test_while_the_balance_cannot_be_read_every_tap_counts(self) -> None:
+        """余额读不出来（点得快时数字一直在变）：确认之后点出去的都按扣了钱算。"""
         state = HudState()
         t = feed(state, 0.0, 0.2, shows(10_000, balance=520_000))
-        state.spend(t - 0.05, 10_000)  # 这一帧之前发出的：读到它的那一帧里已经扣了
         for index in range(13):
             state.spend(t + 0.1 * (index + 1), 10_000)
         state.spend(t + 1.5, None)  # 倍率不知道的不记
-        later = t + 2.0
-        feed(state, t + 1 / FPS, 2.0, shows(10_000, balance=None))  # 之后余额读不出来
+        later = feed(state, t + 1 / FPS, 2.0, shows(10_000, balance=None))
         self.assertEqual((state.balance_at(later), state.balance_left(later)), (520_000, 390_000))
-        t = feed(state, later + 1 / FPS, 0.2, shows(10_000, balance=400_000))  # 又读到了
-        state.spend(t + 0.1, 10_000)
-        self.assertEqual(state.balance_left(t + 0.2), 390_000)
-        self.assertIsNone(state.balance_left(t + 100.0))  # 太久之前确认的：说明不了押得起多少
+        self.assertIsNone(state.balance_left(later + 100.0))  # 太久之前确认的：说明不了押得起多少
+
+    def test_the_same_balance_again_keeps_the_last_half_second_of_taps(self) -> None:
+        """画面上还是原来的数：半秒以内点出去的多半还没扣在画面上，照样算；更早的要是扣了钱早该扣了，算没扣钱的下。"""
+        state = HudState()
+        t = feed(state, 0.0, 0.2, shows(10_000, balance=520_000))
+        state.spend(t + 0.01, 10_000)
+        t2 = feed(state, t + 0.05, 0.3, shows(10_000, balance=520_000))
+        self.assertEqual(state.balance_left(t2), 510_000)
+        t3 = feed(state, t2 + 1 / FPS, 0.4, shows(10_000, balance=520_000))  # 点出去已经半秒多了，数还没变
+        self.assertEqual(state.balance_left(t3), 520_000)
+
+    def test_a_balance_that_went_down_settles_the_oldest_taps(self) -> None:
+        """数变少了多少，就按先后对掉单子上最早的那么多下；后面的照样算没扣。"""
+        state = HudState()
+        t = feed(state, 0.0, 0.2, shows(10_000, balance=520_000))
+        for index in range(3):
+            state.spend(t + 0.01 * (index + 1), 10_000)
+        t = feed(state, t + 0.05, 0.1, shows(10_000, balance=510_000))  # 扣了第一下
+        self.assertEqual(state.balance_left(t), 490_000)
+        t = feed(state, t + 1 / FPS, 0.1, shows(10_000, balance=490_000))  # 又扣了两下
+        self.assertEqual(state.balance_left(t), 490_000)
+        state.spend(t + 0.01, 10_000)
+        t = feed(state, t + 0.05, 0.1, shows(10_000, balance=1_490_000))  # 赢了钱：对不上，半秒内点的照样记着
+        self.assertEqual(state.balance_left(t), 1_480_000)
+
+    def test_taps_not_yet_on_the_screen_are_still_counted(self) -> None:
+        """余额读得出，画面却晚一点才扣（点击线程、按下、游戏和画面都有延迟）：点完之后的几帧还是原来的数，会被
+        重新确认，可刚点出去的还没扣在里面。审查时的模拟：余额 100 万、按 10 万点、余额规则 10 倍（在用时留到
+        80 万），应该点 3 下就退档；以前画面晚 0.15 s 点 6 下，晚 0.4 s 点 9 下。"""
+        rules = {"low": 1000, "boss": 100_000, "bankroll": 10}
+        for lag in (0.0, 0.15, 0.3, 0.45):
+            with self.subTest(lag=lag):
+                state = HudState()
+                taps: list[float] = []
+
+                def shown(t: float) -> int:  # 画面上的余额：lag 以前发出的点击都扣了
+                    return 1_000_000 - 100_000 * sum(1 for at in taps if at <= t - lag)
+
+                now = feed(state, 0.0, 2.5, shows(100_000, balance=1_000_000))
+                for _ in range(120):  # 4 秒，每帧看一次，每 0.1 s 最多点一下
+                    now += 1 / FPS
+                    state.update(now, shows(100_000, balance=shown(now)))
+                    if taps and now - taps[-1] < 0.1 - 1e-9:
+                        continue
+                    if wanted(state, now, boss_up=True, **rules)[0] == 100_000:
+                        state.spend(now, 100_000)
+                        taps.append(now)
+                self.assertEqual(len(taps), 3)
+
+    def test_a_tap_while_the_stake_is_not_known_yet_holds_the_one_shown(self) -> None:
+        """还没采信任何倍率（刚连上、换了桌）时就点了控件：画面上正显示、还没采信的那一档也要扣住。不然画面晚一点
+        才跟上时，那一档两帧就被当真了（点过控件后只要 2 帧）。"""
+        state = HudState()
+        state.update(0.0, shows(1000))  # 只读到一帧：还没采信
+        state.touched(0.05, 0.54)
+        t = feed(state, 0.1, 0.4, shows(1000))  # 画面还没跟上
+        self.assertIsNone(state.stake_at(t))
+        t = feed(state, t + 1 / FPS, 0.1, shows(200_000))
+        self.assertEqual(state.stake_at(t), 200_000)
 
     def test_taps_long_before_are_not_kept(self) -> None:
         """余额一直读不出来时，单子只留最近 _BALANCE_FRESH_S 的：更早的反正已经不作数。"""

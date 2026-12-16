@@ -217,6 +217,7 @@ class _FlowJob:
     t_start: float | None = None  # None：仍在等待正在进行的点击
     step: int = 0  # 正在进行的步骤，从 0 开始
     steps_done: int = 0
+    stake_before: int | None = None  # 开始时游戏里的倍率（读准了的话）：做完后看它改没改倍率（_Run.home_recheck）
 
 
 class _StakeFailed(Exception):
@@ -302,6 +303,9 @@ class _Run:
     stake_may: str | None = None  # 在游戏显示的倍率下可以点击什么（hud.tappable）；None：任何东西
     # 自动倍率关着时，龙头出来那一刻游戏里的倍率：龙头走了调回它（_dragon_wanted）；None：没在管倍率
     stake_home: int | None = None
+    # 记着 stake_home 时执行了一个动作：动作开始时游戏里的倍率（没读准时是 stake_dragon）。动作做完、倍率重新读准后，
+    # 和它不一样，就是动作改了倍率（像开场的「20W倍」），stake_home 换成动作改成的那一档；None：不用核
+    home_recheck: int | None = None
     stake_error: str | None = None  # 上一次更改失败的原因；有一次成功后消失
     stake_failures: int = 0  # 连续失败的更改次数
     stake_retry_at: float = -math.inf
@@ -651,6 +655,7 @@ class WhackEngine:
             if run.stake_job is not None:  # 手动，或回到低倍率：由场次现在来处理
                 self._cancel_job(run.stake_job, "开始点击时取消了")
             run.stake_want, run.stake_want_since, run.stake_may, run.stake_home = None, -math.inf, None, None
+            run.home_recheck = None
             run.stake_error, run.stake_failures, run.stake_retry_at = None, 0, -math.inf
             config = self.config
             if config.stake_auto:
@@ -694,7 +699,7 @@ class WhackEngine:
             elif run is not None and tapping and run.stake_home is not None:
                 self._restore_stake(run, run.stake_home, exact=True)
             if run is not None:
-                run.stake_home = None
+                run.stake_home = run.home_recheck = None
 
     def _drop_order(self, run: _Run) -> None:
         """尚未接手的命令会被丢弃：点击不会发出，动作不会开始，倍率保持不变。"""
@@ -1280,6 +1285,8 @@ class WhackEngine:
                 run.hud.reset()
             else:
                 run.hud.touched(t, _STAKE_SETTLE_S)
+                if run.stake_home is not None:  # 自动倍率关着、为龙头管着倍率：看动作改没改它（_dragon_wanted）
+                    run.home_recheck = job.stake_before if job.stake_before is not None else self.config.stake_dragon
         self._watcher.reset()
         if left:
             self._watcher.rearm()
@@ -1312,6 +1319,7 @@ class WhackEngine:
                 return True
             t = time.perf_counter()
             job.t_start = t
+            job.stake_before = run.hud.stake_at(t) if run.hud_fits else None
             if flow.leaves_board:  # 棋盘上的动物不会再被看到
                 for settled in run.tracker.leave(t):
                     self._record(settled)
@@ -1522,9 +1530,20 @@ class WhackEngine:
         龙头在场、游戏里现在是哪一档还说不准时（刚执行完点过控件的动作、控件被挡住、正在调倍率），先不记 stake_home，
         也什么都不点（倍率未知时 tappable 什么都不给点），等读准了再记。不然会把画面上还没跟上的那一档当成它：12-14
         第 55 场开场的「20W倍」刚点完，把还写着的 100 记成了它，龙头走后调回 100，而游戏里本来是 20 万；倍率说不准时
-        也会照点龙头。"""
+        也会照点龙头。倍率一直读不出时，龙头在场的整段时间都不点：龙头在场时场上没有别的动物，按说不准的倍率去点它，
+        可能就是按 20 万在点。
+
+        记下 stake_home 之后执行了动作（像开始点击时龙头已经在场，接着开场的「20W倍」把倍率调到 20 万）：动作做完、
+        倍率读准以后，和动作开始时不一样，就以动作改成的那一档为准（home_recheck）。龙头还在，它就是龙头走后调回的
+        那一档；龙头已经走了，就不再调回去。"""
         if self._session is None or not run.hud_fits:
             return None, OFF
+        if run.home_recheck is not None and run.flow is None and run.stake_job is None:
+            known = run.hud.stake_at(t)
+            if known is not None:
+                before, run.home_recheck = run.home_recheck, None
+                if known != before and run.stake_home is not None:
+                    run.stake_home = known if run.tracker.dragon_up() else None
         if run.tracker.dragon_up():
             if run.stake_home is None:
                 known = run.hud.stake_at(t)
@@ -1535,7 +1554,7 @@ class WhackEngine:
             return wanted(run.hud, t, low=run.stake_home, boss=config.stake_boss, bankroll=config.stake_bankroll,
                           boss_up=False, dragon=config.stake_dragon)
         if run.stake_home is not None and run.hud.stake_at(t) == run.stake_home:
-            run.stake_home = None
+            run.stake_home = run.home_recheck = None
         if run.stake_home is None:
             return None, OFF
         return run.stake_home, BACK
@@ -1897,7 +1916,7 @@ class WhackEngine:
                         self._cancel_job(run.stake_job, "关掉了自动倍率")
                     self._restore_stake(run, before.stake_low)
                 if config.stake_auto:
-                    run.stake_home = None  # 自动倍率接手：龙头走了按它的规则调，不再调回龙头出来之前的
+                    run.stake_home = run.home_recheck = None  # 自动倍率接手：龙头走了按它的规则调，不再调回龙头出来之前的
             try:
                 self._files.save_config(config)
             except OSError as exc:

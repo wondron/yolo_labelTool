@@ -463,6 +463,9 @@ _BALANCE_FRAMES = 2  # 连续这么多帧显示同一个余额时它才算数（
 # 奖励数字「200」中间那个「0」）
 _BALANCE_SHRINK_S = 1.5
 _BALANCE_FRESH_S = 60.0  # 读到太久之前的余额，对现在能负担什么没有说明力
+# 点下去到画面上的余额扣掉要这么久（点击线程、按下、游戏、画面延迟）：确认一个变了的余额时，这么久以前发出的点击
+# 不管对没对上都算扣过了，更近的还不一定（balance_left）
+_BALANCE_LAG_S = 0.5
 _SEAT_IN_S = 0.3  # 卡片下的数字持续这么久：那里坐着人
 _SEAT_OUT_S = 2.0  # 这么久都没有，且期间控件一直可见：没人坐
 _STEADY_S = 0.3  # 控件不间断地可见这么久：座位显示的内容可以信赖
@@ -494,7 +497,7 @@ class HudState:
     _balance_frames: int = 0
     _short_since: float | None = None  # 从何时起读到的余额数位比我们依据的那个少
     _t_balance_read: float = -math.inf  # 最后一次读到余额（不管是多少）的时间
-    # 确认的余额那一帧之后发出的点击：(发出的时间, 倍率)。余额读到它们之前，按它们都扣了钱算（balance_left）
+    # 还没扣在确认的余额里的点击：(发出的时间, 倍率)。余额读到它们之前，按它们都扣了钱算（balance_left、_settle）
     _spent: list[tuple[float, int]] = field(default_factory=list)
     _seats: list[_Seat] = field(default_factory=list)  # 布局的每个座位一个，从第一帧起
     _read: bool = False  # 自什么都不知道以来读取过一帧
@@ -525,7 +528,10 @@ class HudState:
         之前那里显示的那个在 settle_s 过去之前不被采信，因为点击
         之后紧接着的帧可能仍然显示它，尽管点击已经生效。（在重新读取之前
         又点击了一次：第一次点击之前那里显示的那个。）"""
-        stood = self.stake if self.stake is not None else (self._hold[0] if self._hold is not None else None)
+        # 倍率还不知道（刚连上、换了桌，还没读够帧）时，扣住画面上正显示、还没采信的那一档：不然点完控件后它只要
+        # 2 帧就被当真（_expect_until 之内），而画面可能还没跟上
+        stood = (self.stake if self.stake is not None else self._hold[0] if self._hold is not None
+                 else self.shown if self.shown is not None else self._candidate)
         self._hold = (stood, t + settle_s) if stood is not None else None
         self.stake, self._candidate, self._candidate_frames = None, None, 0
         self._expect_until = t + _EXPECT_S
@@ -590,8 +596,28 @@ class HudState:
         else:
             self._short_since = None
         if self._balance_frames >= _BALANCE_FRAMES:
+            if shown != self.balance:
+                self._settle(t, self.balance - shown if self.balance is not None else 0)
+            else:
+                # 同一个数重新确认：_BALANCE_LAG_S 以内点出去的，画面上多半还没扣，照样记着；更早的要是扣了钱，画面上
+                # 早就扣了，是没扣钱的那些下（出场 0.35 s 内的、打中后多点的），不再算
+                self._spent = [entry for entry in self._spent if entry[0] > t - _BALANCE_LAG_S]
             self.balance, self.t_balance, self._short_since = shown, t, None
-            self._spent = [entry for entry in self._spent if entry[0] > t]  # 这一帧之前发出的，已经在它里面了
+
+    def _settle(self, t: float, drop: int) -> None:
+        """在 t 确认了一个变了的余额，比之前少了 drop（赢了钱时是负数）。这么多钱按先后对掉单子上最早的点击：它们已经
+        扣在里面了。对不上的里面，_BALANCE_LAG_S 以前发出的也算扣过了（有的下本来就不扣钱）；更近的照样记着，画面上
+        可能还没扣。宁可少算，不多押。"""
+        kept: list[tuple[float, int]] = []
+        matching = True
+        for when, stake in self._spent:
+            if matching and drop >= stake:
+                drop -= stake
+                continue
+            matching = False
+            if when > t - _BALANCE_LAG_S:
+                kept.append((when, stake))
+        self._spent = kept
 
     def stake_at(self, t: float) -> int | None:
         """我们使用的倍率，以在 t 可以信赖的程度为准：未知、上次看到
@@ -642,13 +668,13 @@ class HudState:
         self._spent.append((t, stake))
 
     def balance_left(self, t: float) -> int | None:
-        """判断押得起多大的倍率用的余额：确认的余额（balance_at）减去之后发出的点击最多扣掉的。点得快时余额的数字
-        一直在变，读不出两帧一样的，确认的余额可能是好几下之前的；拿它去比，余额早不够了还会按高档点下去（12-14
-        第 69 场余额只剩 38.2 万时还按 10 万点了 6 下）。赢的钱要读到才算：宁可少算，不多押。"""
+        """判断押得起多大的倍率用的余额：确认的余额（balance_at）减去单子上还没扣在里面的点击。点得快时余额的数字
+        一直在变，读不出两帧一样的；读得出时画面也晚一点才扣。拿确认的余额直接比，余额早不够了还会按高档点下去
+        （12-14 第 69 场余额只剩 38.2 万时还按 10 万点了 6 下）。赢的钱要读到才算：宁可少算，不多押。"""
         balance = self.balance_at(t)
         if balance is None:
             return None
-        return max(0, balance - sum(stake for when, stake in self._spent if when > self.t_balance))
+        return max(0, balance - sum(stake for _, stake in self._spent))
 
 
 # -- 倍率应该是多少 --------------------------------------------------------------------
