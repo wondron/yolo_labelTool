@@ -1,16 +1,16 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LoaderCircle, X } from 'lucide-react'
 import {
   KINDS, KIND_LABELS, RESULTS, RESULT_LABELS, evidenceNote, getWhackEvents, payoutCell, payoutSource, reasonLabel,
-  slotLabel, type WhackClassStats, type WhackEvent, type WhackKind, type WhackRegion, type WhackResult,
+  slotLabel, type WhackClassStats, type WhackEvent, type WhackEventsQuery, type WhackKind, type WhackRegion,
+  type WhackResult,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { EventDialog } from './EventDialog'
 import { count, payoutTone, sharePercent } from './format'
+import { NOT_READ, PAGE, readTop, refreshed, withOlder, type Listing } from './listing'
 import { OUTCOME_COLORS, groupsOf } from './outcome'
 import type { TrendWindow } from './trend'
-
-const PAGE = 50
 
 function eventNote(event: WhackEvent): string {
   if (event.result === 'uncertain') return reasonLabel(event.reason)
@@ -56,37 +56,88 @@ export function EventsTab({
   reasons: readonly { reason: string; count: number }[]
   onError: (message: string) => void
 }) {
-  const [events, setEvents] = useState<WhackEvent[]>([])
-  const [nextBeforeId, setNextBeforeId] = useState<number | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [loaded, setLoaded] = useState(false)
+  const [listing, setListing] = useState<Listing>(NOT_READ)
+  /** 和 listing 是同一份，发请求、请求回来时读它：总是最新的 */
+  const listingRef = useRef<Listing>(NOT_READ)
+  /** 换了筛选，正在从头读一页 */
+  const [replacing, setReplacing] = useState(false)
+  /** 正在读的「再看」那一页 */
+  const moreRef = useRef<AbortController | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [opened, setOpened] = useState<number | null>(null)
 
   // 选着类型时只看类型（比大类窄）；大类留着，取消类型以后接着用
   const wholeKind = selected === null ? kind : null
+  const listedSession = picked?.sessionId ?? sessionId
+  const fromS = picked?.fromS ?? null
+  const toS = picked?.toS ?? null
+  const query = useMemo<WhackEventsQuery>(() => ({
+    sessionId: listedSession, className: selected, kind: wholeKind, result, fromS, toS,
+  }), [listedSession, selected, wholeKind, result, fromS, toS])
+  const key = JSON.stringify(query)
 
-  const load = useCallback(async (beforeId: number | null, signal?: AbortSignal) => {
-    setLoading(true)
-    try {
-      const page = await getWhackEvents({
-        sessionId: picked?.sessionId ?? sessionId, className: selected, kind: wholeKind, result, beforeId,
-        limit: PAGE, fromS: picked?.fromS ?? null, toS: picked?.toS ?? null,
-      }, signal)
-      setEvents(current => beforeId === null ? [...page.events] : [...current, ...page.events])
-      setNextBeforeId(page.nextBeforeId)
-      setLoaded(true)
-    } catch (error) {
-      if (!isAbort(error)) onError(errorMessage(error))
-    } finally {
-      if (!signal?.aborted) setLoading(false)
-    }
-  }, [sessionId, selected, wholeKind, result, picked, onError])
+  const commit = useCallback((change: (current: Listing) => Listing) => {
+    listingRef.current = change(listingRef.current)
+    setListing(listingRef.current)
+  }, [])
 
+  // 第一次读、换了筛选：从头列一页。只是 tick 变了是刷新（点击中每几秒一次）：已经列出来的照旧，
+  // 最上面这些重读一遍，新判定的接在最上面
   useEffect(() => {
     const controller = new AbortController()
-    void load(null, controller.signal)
+    const { signal } = controller
+    const shown = listingRef.current
+    const fresh = shown.key !== key
+    setReplacing(fresh)
+    if (fresh) {
+      // 原来那张表的「再看」不要了
+      moreRef.current?.abort()
+      moreRef.current = null
+      setLoadingMore(false)
+    }
+    // 点过「再看」时一直读到原来最新的那只，和下面列着的接上
+    const downTo = !fresh && shown.more ? shown.events[0]?.id ?? null : null
+    void (async () => {
+      try {
+        const top = await readTop(getWhackEvents, query, downTo, signal)
+        if (signal.aborted) return
+        commit(current => fresh ? { key, ...top, more: false } : refreshed(current, top))
+      } catch (error) {
+        if (!isAbort(error)) onError(errorMessage(error))
+      } finally {
+        if (fresh && !signal.aborted) setReplacing(false)
+      }
+    })()
     return () => controller.abort()
-  }, [load, tick])
+  }, [query, key, tick, commit, onError])
+
+  // 离开时还在读的「再看」不要了
+  useEffect(() => () => moreRef.current?.abort(), [])
+
+  function showMore() {
+    const shown = listingRef.current
+    if (shown.key !== key || shown.nextBeforeId === null || moreRef.current !== null) return
+    const controller = new AbortController()
+    moreRef.current = controller
+    setLoadingMore(true)
+    // 从现在起刷新时已经列出来的都留着：这一页还在路上时刷新回来，也不会把它要接上的那些去掉
+    commit(current => ({ ...current, more: true }))
+    getWhackEvents({ ...query, beforeId: shown.nextBeforeId, limit: PAGE }, controller.signal)
+      .then(page => {
+        if (!controller.signal.aborted) commit(current => current.key === shown.key ? withOlder(current, page) : current)
+      }, error => {
+        if (!isAbort(error)) onError(errorMessage(error))
+      })
+      .finally(() => {
+        if (moreRef.current !== controller) return
+        moreRef.current = null
+        setLoadingMore(false)
+      })
+  }
+
+  const { events, nextBeforeId } = listing
+  // 列着的还是换筛选以前的：变淡，等这次的读回来
+  const stale = listing.key !== key
 
   const groups = groupsOf(classes)
   // A type picked elsewhere that this range does not have still shows as picked; so does a kind it has no type of
@@ -149,13 +200,13 @@ export function EventsTab({
               <span className="ws-window-note">这一段里出现的；时间列是判定的时刻，可能稍晚于这一段</span>
             </span>
           )}
-          {loading && <LoaderCircle size={14} className="ws-spin" aria-label="正在读取" />}
+          {replacing && <LoaderCircle size={14} className="ws-spin" aria-label="正在读取" />}
         </div>
 
         {events.length === 0 ? (
-          <p className="ws-panel-body ws-muted">{!loaded || loading ? '正在读取…' : '没有符合条件的记录。'}</p>
+          <p className="ws-panel-body ws-muted">{stale ? '正在读取…' : '没有符合条件的记录。'}</p>
         ) : (
-          <div className={`mg-table-scroll${loading ? ' ws-refreshing' : ''}`}>
+          <div className={`mg-table-scroll${stale ? ' ws-refreshing' : ''}`}>
             <table className="mg-table ws-events">
               <thead>
                 <tr>
@@ -195,9 +246,9 @@ export function EventsTab({
         )}
         {nextBeforeId !== null && (
           <div className="ws-more">
-            <button type="button" className="mg-btn mg-small mg-secondary" disabled={loading}
-              onClick={() => void load(nextBeforeId)}>
-              {loading ? <LoaderCircle size={14} className="ws-spin" /> : null}再看 {PAGE} 只
+            <button type="button" className="mg-btn mg-small mg-secondary" disabled={loadingMore || stale}
+              onClick={showMore}>
+              {loadingMore ? <LoaderCircle size={14} className="ws-spin" /> : null}再看 {PAGE} 只
             </button>
           </div>
         )}

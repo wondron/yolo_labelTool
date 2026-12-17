@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
+import type { WhackEventWire } from '../src/shared/api'
 import { FakeBackend } from './fake-backend'
+import { WHACK_EVENTS } from './whack-stats'
 
 // 样本（whack-stats.ts）是一场 23 只：大怪 5 只（白熊 3、狮子 2），小怪 18 只（老鼠 10、鼹鼠 7、小狗 1），不确定的 3 只
 
@@ -66,6 +68,47 @@ test('在「每类要打几下」里展开一类时「每一只」只列它，�
   // 在这里选过全部类型：回到全部类型
   await typeSelect(page).selectOption({ label: '全部类型' })
   await openAndClose({ value: '', count: 23 })
+})
+
+/** 又判定的一只老鼠（我们打掉的）：id 比样本里的都大，点了几下就是它的 id，拿来认是哪一只。 */
+const mouse = (id: number): WhackEventWire => ({ ...WHACK_EVENTS[0], id, clicks: id })
+/** 「每一只」列出来的每一只点了几下，从上到下。 */
+const clicksListed = (page: Page) => page.locator('.ws-events tbody tr td:nth-child(6)')
+/** from、from − 1 … to，写成页面上的字。 */
+const numbers = (from: number, to: number) => Array.from({ length: from - to + 1 }, (_, index) => String(from - index))
+const showMore = (page: Page) => page.getByRole('button', { name: '再看 50 只' })
+const refresh = (page: Page) => page.locator('.ws-toolbar').getByRole('button', { name: '刷新' }).click()
+
+test('点过「再看」以后刷新：往下列出来的都还在，新判定的接在最上面', async ({ page }) => {
+  // 样本之后又打掉了 120 只老鼠（id 24–143）：全部小怪 138 只，分三页
+  backend.whackEvents.push(...Array.from({ length: 120 }, (_, index) => mouse(24 + index)))
+  await page.goto('/?view=whack-stats')
+  await tab(page, '每一只').click()
+  await typeSelect(page).selectOption({ label: '全部小怪' })
+  await expect(clicksListed(page)).toHaveText(numbers(143, 94))
+
+  // 没点过「再看」：刷新后照旧只列最新的一页
+  backend.whackEvents.push(mouse(144))
+  await refresh(page)
+  await expect(clicksListed(page)).toHaveText(numbers(144, 95))
+
+  await showMore(page).click()
+  await expect(clicksListed(page)).toHaveText(numbers(144, 45))
+
+  // 点过以后：刷新时又判定了两只，接在最上面，下面的一只不少
+  backend.whackEvents.push(mouse(145), mouse(146))
+  await refresh(page)
+  await expect(clicksListed(page)).toHaveText(numbers(146, 45))
+  // 刷新只重读最上面一页（和新判定的），往下列着的不用再读
+  expect(lastQuery()?.has('before_id')).toBe(false)
+  expect(lastQuery()?.get('limit')).toBe('50')
+
+  // 「再看」接着从原来最下面那只往下：老鼠读到 24，再往下是样本里的 18 只小怪，列到底了
+  await showMore(page).click()
+  await expect(clicksListed(page)).toHaveCount(102 + 21 + 18)
+  await expect(clicksListed(page).nth(122)).toHaveText('24')
+  expect(lastQuery()?.get('before_id')).toBe('45')
+  await expect(showMore(page)).toHaveCount(0)
 })
 
 test('从「发现」去看不确定的那些：它数的是所有类型，列表也列所有类型', async ({ page }) => {

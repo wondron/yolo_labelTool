@@ -4,7 +4,8 @@ import type {
   ChangeLabelCheckFrameRequestWire, DeleteFramesRequestWire, DetectFrameRequestWire, FrameStatusWire, LabelCheckClassWire,
   LabelCheckDifferenceWire, LabelCheckFrameWire, LabelCheckJobWire,
   SaveAnnotationRequestWire, StartAutoLabelRequestWire, StartExportRequestWire, StartLabelCheckRequestWire,
-  StartTrainRequestWire, TrainExportJobWire, VideoItemWire, WhackConfigPatchWire, WhackKeyframesDeleteRequestWire,
+  StartTrainRequestWire, TrainExportJobWire, VideoItemWire, WhackConfigPatchWire, WhackEventWire,
+  WhackKeyframesDeleteRequestWire,
 } from '../src/shared/api'
 import { WHACK_CONFIG } from './whack-config'
 import { whackData } from './whack-data'
@@ -139,6 +140,8 @@ export class FakeBackend {
   whackConfigHold: Promise<void> | null = null
   /** 统计页「每一只」每次读记录时的条件，按先后。 */
   readonly whackEventQueries: URLSearchParams[] = []
+  /** 「每一只」的记录：样本那一场；用例可以加上新判定的（id 更大）。 */
+  readonly whackEvents: WhackEventWire[] = [...WHACK_EVENTS]
   /** 「打地鼠数据」页的记录；只删关键帧时跟着变。 */
   whackData = whackData()
   /** 每次只删关键帧时给的场次，按先后。 */
@@ -531,19 +534,24 @@ export class FakeBackend {
     } else if (path === '/whack/stats') {
       await ok(WHACK_STATS)
     } else if (path === '/whack/events') {
-      // 和真后端一样筛：大类按记录时的位置（大怪的洞号是负的），结果按 (outcome, effect_role)；样本一页就是全部
+      // 和真后端一样筛：大类按记录时的位置（大怪的洞号是负的），结果按 (outcome, effect_role)；
+      // 也一样翻页：最新的在前，before_id 只要更小的，满一页时 next_before_id 是这一页最后一只
       const query = url.searchParams
       this.whackEventQueries.push(query)
       const kind = query.get('kind')
       const className = query.get('class_name')
       const result = query.get('outcome')
       const [outcome, role] = result === null ? [null, null] : WHACK_RESULTS[result]
-      await ok({
-        events: WHACK_EVENTS.filter(event => (kind === null || (event.slot < 0) === (kind === 'boss'))
+      const beforeId = query.has('before_id') ? Number(query.get('before_id')) : null
+      const limit = Number(query.get('limit') ?? 100)
+      const events = this.whackEvents
+        .filter(event => (kind === null || (event.slot < 0) === (kind === 'boss'))
           && (className === null || event.class_name === className)
-          && (outcome === null || event.outcome === outcome) && (role === null || event.effect_role === role)),
-        next_before_id: null,
-      })
+          && (outcome === null || event.outcome === outcome) && (role === null || event.effect_role === role)
+          && (beforeId === null || event.id < beforeId))
+        .sort((a, b) => b.id - a.id)
+        .slice(0, limit)
+      await ok({ events, next_before_id: events.length === limit ? events[events.length - 1].id : null })
     } else if (path === '/whack/data' && method === 'GET') {
       await ok(this.whackData)
     } else if (path === '/whack/data/keyframes/delete' && method === 'POST') {
