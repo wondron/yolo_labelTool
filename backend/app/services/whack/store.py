@@ -1,5 +1,5 @@
 """whack.db：场次、每只地鼠及其结果（mole_events），以及落在它身上的每次点击（clicks）。
-场次进行中读到的余额隔一会儿存一笔（balance_samples）：每一场的余额曲线从它来。
+场次进行中读到的余额隔一会儿存一笔（balance_samples）：每一场的余额曲线从它来，每一场的盈亏（最后一笔 − 第一笔）也是。
 
 我们打掉的（打掉）和被抢的（被抢）都是结果 killed，由 effect_role 区分（kill_self /
 kill_other）；escaped 是超时（超时）。下面的读取按这四种结果来表述。
@@ -74,6 +74,8 @@ MAX_PIECES = 1000
 TAIL_SHARE = 1 / 3
 # 余额曲线最多给页面这么多个点：更密的按时间分段，每段留下头、尾、最低和最高（涨跌的尖不会被抹掉）
 CURVE_POINTS = 800
+# 余额曲线下面的倍率最多给页面这么多段（连着用同一档点的算一段）：更多时按时间分格，每格算作点得最多的那一档
+CURVE_STAKES = 1200
 CURVE_SAMPLES = "samples"  # 曲线来自 balance_samples
 CURVE_CLICKS = "clicks"  # 有这张表之前的场次：来自每一下点击前读到的余额（clicks.balance）
 # mole_events 的条件：开始点击以后才认出的。开始时已经在场、被我们打掉的也计入，但它从出现到第一下、到被
@@ -488,6 +490,44 @@ def thin(points: Sequence[tuple[float, int]], limit: int) -> list[tuple[float, i
         keep = {start, end - 1, min(chunk, key=lambda index: points[index][1]),
                 max(chunk, key=lambda index: points[index][1])}
         out.extend(points[index] for index in sorted(keep))
+        start = end
+    return out
+
+
+def stake_runs(taps: Iterable[tuple[float, int | None]]) -> list[tuple[float, int | None, int]]:
+    """按时间排好的点击 (时间, 倍率) 并成段 (第一下的时间, 倍率, 点了几下)：连着用同一档点的算一段。
+    倍率没读到（None）的那些下也成段，不并进前后的档里。"""
+    runs: list[tuple[float, int | None, int]] = []
+    for t, stake in taps:
+        if runs and runs[-1][1] == stake:
+            runs[-1] = (runs[-1][0], stake, runs[-1][2] + 1)
+        else:
+            runs.append((t, stake, 1))
+    return runs
+
+
+def thin_stakes(runs: Sequence[tuple[float, int | None, int]], limit: int) -> list[tuple[float, int | None, int]]:
+    """按时间排好的倍率段最多留下 limit 段：更多时把时间均分成 limit 格，每格算作这一格里点得最多的那一档
+    （一样多时取高的），相邻同档的再并起来。下数都留着：各段的下数之和不变。不超过 limit 段时原样返回。"""
+    if len(runs) <= limit or limit < 1:
+        return list(runs)
+    first, last = runs[0][0], runs[-1][0]
+    width = (last - first) / limit or 1.0
+    out: list[tuple[float, int | None, int]] = []
+    start = 0
+    while start < len(runs):
+        piece = min(int((runs[start][0] - first) / width), limit - 1)
+        end = start
+        taps: dict[int | None, int] = {}
+        while end < len(runs) and min(int((runs[end][0] - first) / width), limit - 1) == piece:
+            taps[runs[end][1]] = taps.get(runs[end][1], 0) + runs[end][2]
+            end += 1
+        stake = max(taps, key=lambda value: (taps[value], value or 0))
+        total = sum(taps.values())
+        if out and out[-1][1] == stake:
+            out[-1] = (out[-1][0], stake, out[-1][2] + total)
+        else:
+            out.append((runs[start][0], stake, total))
         start = end
     return out
 
@@ -1204,12 +1244,18 @@ class WhackStore:
             for row in rows
         ]
 
-    def balance_curve(self, session_id: int, *, max_points: int = CURVE_POINTS) -> dict[str, Any] | None:
+    def balance_curve(self, session_id: int, *, max_points: int = CURVE_POINTS,
+                      max_stakes: int = CURVE_STAKES) -> dict[str, Any] | None:
         """一个场次的余额曲线：points 是 (从场次开始起的秒数, 余额)，按时间排；余额没变的点不重复给，超过
         max_points 个时按时间分段、每段留下头、尾、最低和最高。source：来自场次进行中存下的余额
         （samples），或者（有这张表之前的场次）每一下点击前读到的余额（clicks，其中的 0 当没读到：见
         hud.py 的 _BALANCE_SHRINK_S）。start / end / low / high：第一笔、最后一笔、最低和最高；一笔都没有时
-        为 None。没有这个场次时返回 None。"""
+        为 None。没有这个场次时返回 None。
+
+        stakes：点击时的倍率，按时间排的段 (这一段第一下在第几秒, 倍率, 点了几下)，连着用同一档点的算一段，
+        倍率没读到的那些下也成段（stake 为 None）；超过 max_stakes 段时按时间分格并起来（见 thin_stakes），
+        stake_runs 是并之前的段数。stake_levels：这一场里每一档一共点了几下（没读到的不在里面），从低到高，
+        不受并段影响。"""
         connection = self._reader()
         if connection is None:
             return None
@@ -1228,6 +1274,10 @@ class WhackStore:
                 rows = connection.execute(
                     "SELECT t_sent, balance FROM clicks WHERE session_id = ? AND balance > 0 ORDER BY t_sent, id",
                     (session_id,)).fetchall()
+            # 每一下点击时的倍率：读成 0 或负数的当没读到
+            taps = connection.execute(
+                "SELECT t_sent, CASE WHEN stake > 0 THEN stake END FROM clicks WHERE session_id = ?"
+                " ORDER BY t_sent, id", (session_id,)).fetchall()
         finally:
             connection.close()
         points: list[tuple[float, int]] = []
@@ -1235,6 +1285,11 @@ class WhackStore:
             if not points or points[-1][1] != balance:
                 points.append((max(0.0, t - row["t_start"]), balance))
         values = [balance for _, balance in points]
+        runs = stake_runs((max(0.0, t - row["t_start"]), stake) for t, stake in taps)
+        levels: dict[int, int] = {}
+        for _, stake, count in runs:
+            if stake is not None:
+                levels[stake] = levels.get(stake, 0) + count
         # 曲线画到最后一笔为止还是画到场次结束：页面要知道场次有多长
         duration = max([duration_of(row), *(t for t, _ in points[-1:])])
         return {
@@ -1243,7 +1298,65 @@ class WhackStore:
             "start": values[0] if values else None, "end": values[-1] if values else None,
             "low": min(values, default=None), "high": max(values, default=None),
             "points": [{"t": round(t, 2), "balance": balance} for t, balance in thin(points, max_points)],
+            "stake_runs": len(runs),
+            "stakes": [{"t": round(t, 2), "stake": stake, "taps": count}
+                       for t, stake, count in thin_stakes(runs, max_stakes)],
+            "stake_levels": [{"stake": stake, "taps": levels[stake]} for stake in sorted(levels)],
         }
+
+    def gains(self) -> list[dict[str, Any]]:
+        """每个场次的本金和最后一笔余额，最早的在前，不限个数：盈亏 = 最后一笔 − 本金，页面按范围把它们加起来。
+
+        start / end 就是这一场余额曲线（balance_curve）的第一笔和最后一笔：来自场次进行中存下的余额
+        （source 为 samples），有这张表之前的场次用每一下点击前读到的余额（clicks，其中的 0 当没读到）；
+        一笔都没读到时为 None。两场之间余额的变化（充值、转出、在别处玩）不在任何一场里，所以不算盈亏。
+        lasted_s：这一场持续了多久（到结束为止；没结束的到最后一条记录或最后一笔余额为止）；
+        purged_s：其中已被移出（数据管理）的秒数。"""
+        connection = self._reader()
+        if connection is None:
+            return []
+        try:
+            rows = connection.execute(
+                "SELECT s.id, s.started_at, s.ended_at, s.t_start, s.t_end,"
+                " (SELECT MAX(m.t_decided) FROM mole_events m WHERE m.session_id = s.id) AS last,"
+                " (SELECT b.balance FROM balance_samples b WHERE b.session_id = s.id ORDER BY b.t LIMIT 1) AS opening,"
+                " (SELECT b.balance FROM balance_samples b WHERE b.session_id = s.id ORDER BY b.t DESC LIMIT 1)"
+                "  AS closing,"
+                " (SELECT MAX(b.t) FROM balance_samples b WHERE b.session_id = s.id) AS t_closing"
+                " FROM sessions s ORDER BY s.id").fetchall()
+            # 没存过余额的场次（有余额曲线之前的）：每一下点击前读到的余额里最早和最晚的一笔，和 balance_curve 一样排
+            tapped: dict[int, tuple[int, int, float]] = {}
+            for row in rows:
+                if row["opening"] is not None:
+                    continue
+                first = connection.execute(
+                    "SELECT balance FROM clicks WHERE session_id = ? AND balance > 0 ORDER BY t_sent, id LIMIT 1",
+                    (row["id"],)).fetchone()
+                if first is None:
+                    continue
+                last = connection.execute(
+                    "SELECT balance, t_sent FROM clicks WHERE session_id = ? AND balance > 0"
+                    " ORDER BY t_sent DESC, id DESC LIMIT 1", (row["id"],)).fetchone()
+                tapped[row["id"]] = (first[0], last[0], last[1])
+            cuts = cuts_of(connection)
+        finally:
+            connection.close()
+
+        def entry(row: sqlite3.Row) -> dict[str, Any]:
+            if row["opening"] is not None:
+                source, start, end, t_last = CURVE_SAMPLES, row["opening"], row["closing"], row["t_closing"]
+            else:
+                source, (start, end, t_last) = CURVE_CLICKS, tapped.get(row["id"], (None, None, None))
+            # 和余额曲线一样：没结束的场次至少算到最后一笔余额
+            duration = max([duration_of(row), *([t_last - row["t_start"]] if t_last is not None else [])])
+            purged = duration - sum(high - low for low, high in kept(duration, cuts.get(row["id"], ())))
+            return {
+                "session_id": row["id"], "started_at": row["started_at"], "ended_at": row["ended_at"],
+                "lasted_s": round(duration, 1), "purged_s": round(purged, 1), "source": source,
+                "start": start, "end": end,
+            }
+
+        return [entry(row) for row in rows]
 
     def events(self, *, session_id: int | None = None, class_name: str | None = None, kind: str | None = None,
                result: str | None = None, before_id: int | None = None, limit: int = 100,

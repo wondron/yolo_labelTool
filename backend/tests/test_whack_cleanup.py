@@ -197,6 +197,9 @@ class PurgeCase(CleanupCase):
         self.assertEqual(self.bonus_ids(), [2])  # 这一段里来的钥匙也移出了，之后的那把还在
         # 这一段里读到的余额也移出了（从 120 秒起，到 300 秒之前），前后的还在
         self.assertEqual(self.balance_times(session), [5.0, 119.5, 300.0, 590.0])
+        # 这一场的盈亏还是按剩下的第一笔和最后一笔算，移出的那一段不算点了多久
+        [gain] = self.store.gains()
+        self.assertEqual((gain["start"], gain["end"], gain["lasted_s"], gain["purged_s"]), (9000, 8400, 600.0, 180.0))
         self.assertEqual(self.tables()["purges"], [(session, 220.0, 400.0, entry["name"])])
         self.assertEqual(self.pictures(), [f"{session}/{mole}_{kind}.jpg" for mole in (1, 4)
                                            for kind in ("appear", "effect", "last")])

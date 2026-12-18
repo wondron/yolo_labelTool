@@ -1,18 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import type { WhackBalanceCurve, WhackBalancePoint } from '../../entities/whack'
+import type { WhackBalanceCurve, WhackBalancePoint, WhackStakeRun } from '../../entities/whack'
 import {
-  axisMoney, curveLength, extremeIndex, gainPercent, moneyUnit, nearestReading, rangeScale, readingClock, stepPath,
-  timeAxis, timeTick,
+  axisMoney, curveLength, extremeIndex, gainPercent, moneyUnit, nearestReading, rangeScale, readingClock, stakeAt,
+  stakeLanes, stepPath, timeAxis, timeTick,
 } from './balance'
 
 const POINTS: readonly WhackBalancePoint[] = [
   { t: 2, balance: 1000 }, { t: 10, balance: 1500 }, { t: 11, balance: 900 }, { t: 60, balance: 1200 },
 ]
 
+/** 先 1000，20 秒起 50000，中间有一段没读到，70 秒回到 1000。 */
+const RUNS: readonly WhackStakeRun[] = [
+  { t: 1, stake: 1000, taps: 30 }, { t: 20, stake: 50_000, taps: 90 }, { t: 55, stake: null, taps: 4 },
+  { t: 58, stake: 50_000, taps: 10 }, { t: 70, stake: 1000, taps: 20 },
+]
+
 function curve(patch: Partial<WhackBalanceCurve> = {}): WhackBalanceCurve {
   return {
     sessionId: 7, startedAt: '2026-12-11T20:15:02+08:00', endedAt: null, durationS: 90, source: 'samples', samples: 4,
-    start: 1000, end: 1200, low: 900, high: 1500, points: POINTS, ...patch,
+    start: 1000, end: 1200, low: 900, high: 1500, points: POINTS, stakes: [], stakeRuns: 0, stakeLevels: [], ...patch,
   }
 }
 
@@ -139,6 +145,66 @@ describe('线和读数', () => {
     expect(extremeIndex([...POINTS, { t: 70, balance: 900 }], 900)).toBe(2)
     expect(extremeIndex(POINTS, 12345)).toBeNull()
     expect(extremeIndex(POINTS, null)).toBeNull()
+  })
+})
+
+describe('点击时的倍率', () => {
+  const staked = curve({
+    stakes: RUNS, stakeRuns: 5, stakeLevels: [{ stake: 1000, taps: 50 }, { stake: 50_000, taps: 100 }],
+  })
+
+  it('一档一行，从低到高，带着一共点了几下、占多少', () => {
+    const lanes = stakeLanes(staked, 90)!
+    expect(lanes.levels).toEqual([
+      { stake: 1000, taps: 50, share: 50 / 150 }, { stake: 50_000, taps: 100, share: 100 / 150 },
+    ])
+  })
+
+  it('每一段画到下一段开始，最后一段画到结束；没读到倍率的那一段空着', () => {
+    const lanes = stakeLanes(staked, 90)!
+    expect(lanes.segments).toEqual([
+      { from: 1, to: 20, row: 0, stake: 1000, taps: 30 },
+      { from: 20, to: 55, row: 1, stake: 50_000, taps: 90 },
+      { from: 58, to: 70, row: 1, stake: 50_000, taps: 10 },
+      { from: 70, to: 90, row: 0, stake: 1000, taps: 20 },
+    ])
+  })
+
+  it('不画到结束以后', () => {
+    const lanes = stakeLanes(staked, 60)!
+    expect(lanes.segments.map(segment => [segment.from, segment.to])).toEqual([[1, 20], [20, 55], [58, 60], [60, 60]])
+  })
+
+  it('每一档点了几下用后端数好的：段被并过时也是准的', () => {
+    // 并过以后图上只剩 50000 的一段，1000 的那些下还是数在它自己那一档
+    const merged = curve({
+      stakes: [{ t: 1, stake: 50_000, taps: 150 }], stakeRuns: 5,
+      stakeLevels: [{ stake: 1000, taps: 50 }, { stake: 50_000, taps: 100 }],
+    })
+    const lanes = stakeLanes(merged, 90)!
+    expect(lanes.levels.map(level => [level.stake, level.taps])).toEqual([[1000, 50], [50_000, 100]])
+    expect(lanes.segments).toEqual([{ from: 1, to: 90, row: 1, stake: 50_000, taps: 150 }])
+  })
+
+  it('后端没数的那一档按段加', () => {
+    const lanes = stakeLanes(curve({ stakes: RUNS, stakeRuns: 5 }), 90)!
+    expect(lanes.levels.map(level => [level.stake, level.taps])).toEqual([[1000, 50], [50_000, 100]])
+  })
+
+  it('一段倍率都没读到就不画', () => {
+    expect(stakeLanes(curve(), 90)).toBeNull()
+    expect(stakeLanes(curve({ stakes: [{ t: 1, stake: null, taps: 38 }], stakeRuns: 1 }), 90)).toBeNull()
+  })
+
+  it('某一刻用的是最后一段不晚于它开始的', () => {
+    expect(stakeAt(RUNS, 0.5)).toBeNull()  // 第一下点击之前
+    expect(stakeAt(RUNS, 1)?.stake).toBe(1000)
+    expect(stakeAt(RUNS, 19.9)?.stake).toBe(1000)
+    expect(stakeAt(RUNS, 20)?.stake).toBe(50_000)
+    expect(stakeAt(RUNS, 56)?.stake).toBeNull()  // 那一段没读到
+    expect(stakeAt(RUNS, 56)?.taps).toBe(4)
+    expect(stakeAt(RUNS, 500)?.stake).toBe(1000)
+    expect(stakeAt([], 5)).toBeNull()
   })
 })
 

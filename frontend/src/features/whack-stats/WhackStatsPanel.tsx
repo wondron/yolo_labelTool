@@ -12,6 +12,7 @@ import { BalancePanel } from './BalancePanel'
 import { ClassTable } from './ClassTable'
 import { EventsTab } from './EventsTab'
 import { sessionLabel, sessionNote } from './format'
+import { GainPanel } from './GainPanel'
 import type { InsightAction } from './insights'
 import { Overview } from './Overview'
 import { TrendPanel } from './TrendPanel'
@@ -21,12 +22,13 @@ import './whack-stats.css'
 /** While tapping, the numbers are read again this often. */
 const LIVE_REFRESH_MS = 3000
 
-export type StatsTab = 'classes' | 'trend' | 'balance' | 'events'
+export type StatsTab = 'classes' | 'trend' | 'balance' | 'gain' | 'events'
 
 const TABS: readonly { key: StatsTab; label: string }[] = [
   { key: 'classes', label: '每类要打几下' },
   { key: 'trend', label: '随时间变化' },
   { key: 'balance', label: '余额曲线' },
+  { key: 'gain', label: '盈亏' },
   { key: 'events', label: '每一只' },
 ]
 
@@ -60,7 +62,8 @@ export function showStatsTab(tab: StatsTab): void {
 /**
  * The records of the whack-a-mole loop. One row of filters scopes everything; under it the range in a row of
  * figures with what stands out in it, then the tabs: how many taps each type takes (and what the next one
- * will take), how that changes over time, 一次点击的余额曲线, and every mole.
+ * will take), how that changes over time, 一次点击的余额曲线, 盈亏（全部记录或一段时间里一共赚了、亏了多少：
+ * 它的范围是那个页签自己的）, and every mole.
  */
 export function WhackStatsPanel({ onLive, onPurge }: {
   onLive: () => void
@@ -186,7 +189,18 @@ export function WhackStatsPanel({ onLive, onPurge }: {
     tabRefs.current[TABS[next].key]?.focus()
   }
 
+  // 「盈亏」的表格里点「看余额曲线」：把「记录」选成那一次，换到余额曲线
+  const openBalance = useCallback((id: number) => {
+    setSessionId(id)
+    // 时间线上选的那一段属于原来的那一次
+    setPicked(null)
+    open('balance')
+    tabRefs.current.balance?.focus({ preventScroll: true })
+  }, [open])
+
   const session = sessions?.find(entry => entry.id === sessionId) ?? null
+  /** 正在点击的那一次；没在点击时为 null。 */
+  const liveId = tapping ? whack?.session?.id ?? null : null
   const regions: readonly WhackRegion[] = whack?.layout?.regions ?? []
   const refreshing = loading && stats !== null ? ' ws-refreshing' : ''
 
@@ -202,6 +216,10 @@ export function WhackStatsPanel({ onLive, onPurge }: {
             setPicked(null)
           }}>
             <option value="">全部记录{sessions && sessions.length > 0 ? `（${sessions.length} 次）` : ''}</option>
+            {/* 从「盈亏」的表格里点过来的那一次可能比这里列的（最近的那些）更早：单给它一项 */}
+            {sessionId !== null && sessions && !sessions.some(entry => entry.id === sessionId) && (
+              <option value={sessionId}>第 {sessionId} 次</option>
+            )}
             {sessions?.map(entry => <option key={entry.id} value={entry.id}>{sessionLabel(entry)}</option>)}
           </select>
         </label>
@@ -266,8 +284,10 @@ export function WhackStatsPanel({ onLive, onPurge }: {
                   ? piece => onPurge({ sessionId: piece.sessionId, fromS: piece.fromS, toS: piece.toS }) : undefined} />
             )}
             {tab === 'balance' && (
-              <BalancePanel sessionId={sessionId} sessions={sessions} liveId={tapping ? whack?.session?.id ?? null : null}
-                tick={tick} onError={setBanner} />
+              <BalancePanel sessionId={sessionId} sessions={sessions} liveId={liveId} tick={tick} onError={setBanner} />
+            )}
+            {tab === 'gain' && (
+              <GainPanel sessionId={sessionId} liveId={liveId} tick={tick} onError={setBanner} onOpenSession={openBalance} />
             )}
             {tab === 'events' && (
               <EventsTab sessionId={sessionId} classes={stats?.classes ?? []} selected={selected} onSelect={setSelected}

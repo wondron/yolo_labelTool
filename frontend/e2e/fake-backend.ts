@@ -4,12 +4,12 @@ import type {
   ChangeLabelCheckFrameRequestWire, DeleteFramesRequestWire, DetectFrameRequestWire, FrameStatusWire, LabelCheckClassWire,
   LabelCheckDifferenceWire, LabelCheckFrameWire, LabelCheckJobWire,
   SaveAnnotationRequestWire, StartAutoLabelRequestWire, StartExportRequestWire, StartLabelCheckRequestWire,
-  StartTrainRequestWire, TrainExportJobWire, VideoItemWire, WhackConfigPatchWire, WhackEventWire,
-  WhackKeyframesDeleteRequestWire,
+  StartTrainRequestWire, TrainExportJobWire, VideoItemWire, WhackBalanceResponseWire, WhackConfigPatchWire,
+  WhackEventWire, WhackGainRowWire, WhackKeyframesDeleteRequestWire,
 } from '../src/shared/api'
 import { WHACK_CONFIG } from './whack-config'
 import { whackData } from './whack-data'
-import { WHACK_EVENTS, WHACK_SESSIONS, WHACK_STATS } from './whack-stats'
+import { WHACK_EVENTS, WHACK_GAINS, WHACK_SESSIONS, WHACK_STATS } from './whack-stats'
 
 /** An 800×400 grey picture; size matters because boxes are fractions of it. */
 const PICTURE = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="#888"/></svg>`
@@ -142,6 +142,10 @@ export class FakeBackend {
   readonly whackEventQueries: URLSearchParams[] = []
   /** 「每一只」的记录：样本那一场；用例可以加上新判定的（id 更大）。 */
   readonly whackEvents: WhackEventWire[] = [...WHACK_EVENTS]
+  /** GET /api/whack/gains 给的每一次点击的本金和最后一笔余额，最早的在前：一开始是样本里那一场（没读到余额）。 */
+  whackGains: WhackGainRowWire[] = [...WHACK_GAINS]
+  /** GET /api/whack/sessions/{id}/balance 给的余额曲线，按第几次放；没放的那一次回 404。 */
+  readonly whackBalances = new Map<number, WhackBalanceResponseWire>()
   /** 「打地鼠数据」页的记录；只删关键帧时跟着变。 */
   whackData = whackData()
   /** 每次只删关键帧时给的场次，按先后。 */
@@ -531,6 +535,13 @@ export class FakeBackend {
       await ok(this.whackConfig)
     } else if (path === '/whack/sessions') {
       await ok(WHACK_SESSIONS)
+    } else if (path === '/whack/gains') {
+      await ok({ sessions: this.whackGains })
+    } else if (/^\/whack\/sessions\/\d+\/balance$/.test(path)) {
+      // 和真后端一样：没有这一次的回 404
+      const curve = this.whackBalances.get(Number(path.split('/')[3]))
+      if (curve) await ok(curve)
+      else await fail(404, 'NOT_FOUND', '没有这一次的记录')
     } else if (path === '/whack/stats') {
       await ok(WHACK_STATS)
     } else if (path === '/whack/events') {

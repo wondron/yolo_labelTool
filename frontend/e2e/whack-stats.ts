@@ -1,4 +1,6 @@
-import type { WhackEventWire, WhackSessionsResponseWire, WhackStatsResponseWire } from '../src/shared/api'
+import type {
+  WhackEventWire, WhackGainRowWire, WhackSessionsResponseWire, WhackStatsResponseWire,
+} from '../src/shared/api'
 
 /**
  * 打地鼠统计页的样本：真后端在临时目录里记了一场 23 只（小怪老鼠、鼹鼠、小狗，大怪白熊、狮子；有被抢、超时，3 只不确定，
@@ -16,6 +18,14 @@ export const WHACK_SESSIONS: WhackSessionsResponseWire = {
     },
   ],
 }
+
+/** 同一场在 GET /api/whack/gains 里的那一行：这一场的点击都没有余额，所以没有本金和最后一笔。 */
+export const WHACK_GAINS: readonly WhackGainRowWire[] = [
+  {
+    session_id: 1, started_at: '2026-12-14T02:36:17-07:00', ended_at: '2026-12-14T02:36:17-07:00', lasted_s: 74.5,
+    purged_s: 0, source: 'clicks', start: null, end: null,
+  },
+]
 
 export const WHACK_STATS: WhackStatsResponseWire = {
   ok: true, session_id: null, effect: 'all',

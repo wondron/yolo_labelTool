@@ -48,6 +48,7 @@ from app.schemas.whack import (
     WhackFlowTriggerItem,
     WhackFlowsBody,
     WhackFlowsResponse,
+    WhackGainsResponse,
     WhackHolesItem,
     WhackHolesResponse,
     WhackKeyframesDeleteRequest,
@@ -413,13 +414,24 @@ def get_sessions(state: StateDep, limit: int = Query(100, ge=1, le=1000)) -> Wha
 @router.get("/api/whack/sessions/{session_id}/balance", response_model=WhackBalanceResponse,
             summary="How the balance moved during a session",
             description="这一次的余额曲线：点击进行中读到的余额，变了就存一笔（每秒最多一笔），还在进行的那一次也能看。"
-                        "有余额曲线之前的记录用每一下点击前读到的余额（source=clicks）。没有这一次返回 NOT_FOUND（404）。",
+                        "有余额曲线之前的记录用每一下点击前读到的余额（source=clicks）。同时给点击时的倍率：stakes 是连着用"
+                        "同一档点的一段一段（一段保持到下一段开始），stake_levels 是每一档一共点了几下。"
+                        "没有这一次返回 NOT_FOUND（404）。",
             responses=error_statuses(404))
 def get_session_balance(state: StateDep, session_id: int) -> WhackBalanceResponse:
     curve = state.whack.store.balance_curve(session_id)
     if curve is None:
         raise errors.AppError("NOT_FOUND", "没有这一次的记录")
     return WhackBalanceResponse.model_validate(curve)
+
+
+@router.get("/api/whack/gains", response_model=WhackGainsResponse, summary="What each session won or lost",
+            description="每一次点击的本金（读到的第一笔余额）和最后一笔余额，最早的在前，不限个数：盈亏 = end − start，"
+                        "和那一次余额曲线的第一笔、最后一笔是同一个数。页面按范围（全部，或一段时间里开始的那些）把它们"
+                        "加起来。两次之间余额的变化（充值、转出、在别处玩）不在任何一次里，不算盈亏。一笔余额都没读到的"
+                        "那一次 start、end 为 null。")
+def get_gains(state: StateDep) -> WhackGainsResponse:
+    return WhackGainsResponse.model_validate({"sessions": state.whack.store.gains()})
 
 
 @router.get("/api/whack/events", response_model=WhackEventsResponse, summary="List the moles, newest first",

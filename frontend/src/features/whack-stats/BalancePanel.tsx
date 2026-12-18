@@ -1,26 +1,16 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ChartLine as ChartIcon, LoaderCircle, Sheet } from 'lucide-react'
 import {
-  balanceGain, getWhackBalance, moneyText, type WhackBalanceCurve, type WhackSessionRow,
+  balanceGain, getWhackBalance, moneyText, stakeText, type WhackBalanceCurve, type WhackSessionRow,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { formatDuration } from '../../shared/lib'
 import { BalanceChart } from './BalanceChart'
-import { extremeIndex, gainPercent, readingClock } from './balance'
-import { count, durationText, sessionNote } from './format'
-
-/** 一个数：叫什么、多少、下面一行说它是怎么来的。 */
-function Fact({ label, value, detail, title }: { label: string; value: string; detail: string; title?: string }) {
-  return (
-    <div className="ws-figure" title={title}>
-      <dt>{label}</dt>
-      <dd>
-        <span className="ws-figure-value"><strong>{value}</strong></span>
-        <small>{detail}</small>
-      </dd>
-    </div>
-  )
-}
+import {
+  curveLength, extremeIndex, gainPercent, readingClock, stakeAt, stakeLanes, type StakeLanes,
+} from './balance'
+import { Fact } from './Fact'
+import { count, durationText, sessionNote, sharePercent } from './format'
 
 /** 最低（最高）是什么时候到的，比本金差多少。 */
 function extremeDetail(curve: WhackBalanceCurve, balance: number, start: number): string {
@@ -59,8 +49,8 @@ function Facts({ curve, running }: { curve: WhackBalanceCurve; running: boolean 
   )
 }
 
-/** 曲线写成表格：每一笔都能不靠指针读到。 */
-function BalanceTable({ curve, start }: { curve: WhackBalanceCurve; start: number }) {
+/** 曲线写成表格：每一笔都能不靠指针读到；这一次读到过倍率时带上那一笔读到时用的是哪一档。 */
+function BalanceTable({ curve, start, staked }: { curve: WhackBalanceCurve; start: number; staked: boolean }) {
   return (
     <div className="mg-table-scroll ws-trend-table">
       <table className="mg-table">
@@ -70,24 +60,34 @@ function BalanceTable({ curve, start }: { curve: WhackBalanceCurve; start: numbe
             <th scope="col" className="mg-number">开始后</th>
             <th scope="col" className="mg-number">余额</th>
             <th scope="col" className="mg-number">比本金</th>
+            {staked && <th scope="col" className="mg-number" title="这一笔余额读到的时候，点击用的是哪一档倍率">倍率</th>}
           </tr>
         </thead>
         <tbody>
-          {curve.points.map((point, index) => (
-            <tr key={index}>
-              <th scope="row">{readingClock(curve.startedAt, point.t) || '—'}</th>
-              <td className="mg-number">{formatDuration(point.t)}</td>
-              <td className="mg-number">{moneyText(point.balance)}</td>
-              <td className="mg-number">
-                {moneyText(point.balance - start, true)}
-                {point.balance !== start && <small>{gainPercent(point.balance, start)}</small>}
-              </td>
-            </tr>
-          ))}
+          {curve.points.map((point, index) => {
+            const run = staked ? stakeAt(curve.stakes, point.t) : null
+            return (
+              <tr key={index}>
+                <th scope="row">{readingClock(curve.startedAt, point.t) || '—'}</th>
+                <td className="mg-number">{formatDuration(point.t)}</td>
+                <td className="mg-number">{moneyText(point.balance)}</td>
+                <td className="mg-number">
+                  {moneyText(point.balance - start, true)}
+                  {point.balance !== start && <small>{gainPercent(point.balance, start)}</small>}
+                </td>
+                {staked && <td className="mg-number">{run && run.stake !== null ? stakeText(run.stake) : '—'}</td>}
+              </tr>
+            )
+          })}
         </tbody>
       </table>
     </div>
   )
+}
+
+/** 每一档倍率一共点了几下，写成一句：「100：8,646 下（7%）；1,000：32,889 下（25%）」。 */
+function levelsText(lanes: StakeLanes): string {
+  return lanes.levels.map(level => `${stakeText(level.stake)}：${count(level.taps)} 下（${sharePercent(level.share)}）`).join('；')
 }
 
 /**
@@ -131,6 +131,11 @@ export function BalancePanel({ sessionId, sessions, liveId, tick, onError }: {
   const running = drawn !== null && drawn.sessionId === liveId
   const empty = drawn !== null && drawn.points.length === 0
   const thinned = drawn !== null && drawn.points.length < drawn.samples
+  // 点击时的倍率：这一次读到过才画、才说
+  const lanes = useMemo(() => (drawn ? stakeLanes(drawn, curveLength(drawn)) : null), [drawn])
+  const merged = drawn !== null && lanes !== null && drawn.stakes.length < drawn.stakeRuns
+  // 点过，但一下的倍率都没读到（有倍率之前记的）
+  const unstaked = drawn !== null && lanes === null && drawn.stakes.length > 0
 
   return (
     <section className="mg-panel ws-balance" aria-busy={loading}>
@@ -169,7 +174,8 @@ export function BalancePanel({ sessionId, sessions, liveId, tick, onError }: {
               <p className="ws-muted ws-trend-empty">
                 这一次没有读到余额：画面左下角的金币数没认出来（被挡住，或者这一次很短），画不出曲线。
               </p>
-            ) : table ? <BalanceTable curve={drawn} start={drawn.start} /> : <BalanceChart curve={drawn} />}
+            ) : table ? <BalanceTable curve={drawn} start={drawn.start} staked={lanes !== null} />
+              : <BalanceChart curve={drawn} />}
           </>
         )}
       </div>
@@ -180,6 +186,11 @@ export function BalancePanel({ sessionId, sessions, liveId, tick, onError }: {
             : '线是台阶状的：每一笔余额保持到下一笔；虚线是本金。指针移到图上逐笔读数，或者点一下图再按 ←/→。'}
           {drawn.source === 'clicks' && ' 这一次是有余额曲线之前记的：用的是每一下点击前读到的余额，没点的时候没有读数。'}
           {thinned && ` 余额一共变了 ${count(drawn.samples)} 笔，这里按时间抽成 ${count(drawn.points.length)} 笔（每段留头、尾、最低、最高），最低和最高不受影响。`}
+          {lanes && (table
+            ? ` 「倍率」是那一笔余额读到的时候点击用的那一档。这一次各档一共点了：${levelsText(lanes)}。`
+            : ' 线下面是点击时的倍率：用过的每一档一行，哪段时间用哪一档就画在那一行（一档保持到换成下一档），右边是这一档一共点了几下。')}
+          {merged && ` 倍率一共换了 ${count(drawn.stakeRuns)} 段，这里按时间并成 ${count(drawn.stakes.length)} 段（每小段算作点得最多的那一档），各档点了几下不受影响。`}
+          {unstaked && ' 这一次的点击没有记倍率。'}
         </p>
       )}
     </section>

@@ -4,6 +4,7 @@ import {
   KIND_LABELS, KINDS, TREND_AXES, getWhackTrend, type WhackEffectFilter, type WhackTrend, type WhackTrendSeries,
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
+import { Choice } from './Choice'
 import { TrendChart, type ChartLine } from './TrendChart'
 import {
   AXIS_LABELS, BUCKET_CHOICES, GROUP_LABELS, KIND_COLORS, METRIC_LABELS, METRIC_NOTES, TREND_GROUPS, TREND_METRICS,
@@ -223,28 +224,6 @@ function TrendTable({ trend, columns, rows, metric }: {
           ))}
         </tbody>
       </table>
-    </div>
-  )
-}
-
-/** A row of buttons with its name in front. */
-function Choice<T extends string>({ id, label, options, labels, value, onChange }: {
-  id: string
-  label: string
-  options: readonly T[]
-  labels: Record<T, string>
-  value: T
-  onChange: (value: T) => void
-}) {
-  return (
-    <div className="ws-control">
-      <span className="ws-control-label" id={id}>{label}</span>
-      <div className="segmented ws-seg" role="group" aria-labelledby={id}>
-        {options.map(option => (
-          <button key={option} type="button" className={value === option ? 'selected' : undefined}
-            aria-pressed={value === option} onClick={() => onChange(option)}>{labels[option]}</button>
-        ))}
-      </div>
     </div>
   )
 }

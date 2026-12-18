@@ -1048,9 +1048,79 @@ class BalanceCurveCase(StakeCase):
         self.client.post("/api/whack/stop")
         self.assertEqual((self.balances(first), self.balances(second)), ([843_000], [500_000]))
 
+    def test_the_stake_of_the_taps_comes_with_the_curve(self) -> None:
+        """曲线带着点击时的倍率：老鼠是用 100 打掉的，之后游戏里换成 1,000 再打小狗，就是先 100 后 1,000 两段；
+        每一档点了几下加起来是这一次记下的全部点击。"""
+        game, session = self.play([Spawn(0.3, 0, MOUSE, 3), Spawn(3.0, 9, DOG, 3)], stake=100)
+        self.wait_for(lambda status: len(game.kills) == 1)
+        game.table.stake = 1000
+        self.wait_for(lambda status: status["stake"]["current"] == 1000)
+        self.settle(game)
+        self.client.post("/api/whack/stop")
+        curve = self.curve(session)
+        self.assertEqual([(kill.class_id, kill.taps) for kill in game.kills], [(MOUSE, 3), (DOG, 3)])
+        self.assertEqual(game.costs, [(MOUSE, 100)] * 3 + [(DOG, 1000)] * 3)  # 游戏那边每一下收的是哪一档
+
+        runs = curve["stakes"]
+        self.assertEqual(([run["stake"] for run in runs], curve["stake_runs"]), ([100, 1000], 2))
+        self.assertEqual([level["stake"] for level in curve["stake_levels"]], [100, 1000])
+        # 打掉以后还在路上的那一两下也记着，所以每一档至少是游戏收下的那 3 下
+        taps = {level["stake"]: level["taps"] for level in curve["stake_levels"]}
+        self.assertGreaterEqual(min(taps.values()), 3)
+        self.assertEqual([run["taps"] for run in runs], [taps[100], taps[1000]])
+        self.assertEqual(sum(taps.values()), sum(event["clicks"] for event in self.events(session)))
+        # 每一段从它的第一下算起：老鼠 0.3 秒出来，小狗 3 秒
+        self.assertLess(runs[0]["t"], runs[1]["t"])
+        self.assertGreaterEqual(runs[1]["t"] - runs[0]["t"], 2.0)
+        self.assertLessEqual(runs[1]["t"], curve["duration_s"])
+
     def test_no_such_session(self) -> None:
         response = self.client.get("/api/whack/sessions/99/balance")
         self.assertEqual((response.status_code, response.json()["error"]), (404, "NOT_FOUND"))
+
+    def gains(self) -> list[dict]:
+        self.assertTrue(self.engine.store.flush())
+        self.assertIsNone(self.engine.store.error)
+        response = self.client.get("/api/whack/gains")
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["sessions"]
+
+    def test_what_each_session_won_or_lost(self) -> None:
+        """GET /api/whack/gains：每一次的本金和最后一笔，最早的在前，和它的余额曲线、状态里的本金和余额是同一个数；
+        两次之间余额变了多少不在任何一次里。"""
+        self.assertEqual(self.client.get("/api/whack/gains").json(), {"ok": True, "sessions": []})
+        game, first = self.tapping()
+        game.table.balance = 900_000  # 第一次赚了 57,000
+        self.wait_for(lambda status: status["session"]["balance"] == 900_000)
+        self.client.post("/api/whack/stop")
+        game.table.balance = 500_000  # 两次之间少了 400,000：不算在哪一次里
+        self.wait_for(lambda status: status["stake"]["balance"] == 500_000)
+        second = self.begin()
+        self.wait_for(lambda status: (status["session"] or {}).get("balance_start") == 500_000)
+        game.table.balance = 380_000  # 第二次还在进行，眼下亏了 120,000
+        self.wait_for(lambda status: status["session"]["balance"] == 380_000)
+        deadline = time.monotonic() + 5.0
+        while self.balances(second) != [500_000, 380_000] and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        won, losing = self.gains()
+        self.assertEqual((won["session_id"], won["start"], won["end"], won["source"]),
+                         (first, 843_000, 900_000, "samples"))
+        self.assertEqual((losing["session_id"], losing["start"], losing["end"], losing["source"]),
+                         (second, 500_000, 380_000, "samples"))
+        self.assertEqual((won["ended_at"] is None, losing["ended_at"] is None), (False, True))
+        self.assertEqual((won["purged_s"], losing["purged_s"]), (0.0, 0.0))
+        for row in (won, losing):
+            curve = self.curve(row["session_id"])
+            self.assertEqual((row["start"], row["end"], row["started_at"]),
+                             (curve["start"], curve["end"], curve["started_at"]))
+            self.assertGreater(row["lasted_s"], 0.0)
+
+        self.client.post("/api/whack/stop")
+        last = self.status()["last_session"]
+        _, lost = self.gains()
+        self.assertEqual((lost["start"], lost["end"], lost["ended_at"] is None),
+                         (last["balance_start"], last["balance"], False))
 
 
 class ProfitStopCase(StakeCase):

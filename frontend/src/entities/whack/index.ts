@@ -1,8 +1,8 @@
 export {
   getWhackStatus, getWhackDevices, connectWhack, disconnectWhack, startWhack, stopWhack, estopWhack,
   getWhackConfig, putWhackConfig, resetWhackConfig, getWhackHoles, putWhackHoles, resetWhackHoles,
-  calibrateWhackHoles, saveWhackClip, getWhackStats, getWhackTrend, getWhackSessions, getWhackBalance, getWhackEvents,
-  getWhackEvent,
+  calibrateWhackHoles, saveWhackClip, getWhackStats, getWhackTrend, getWhackSessions, getWhackBalance, getWhackGains,
+  getWhackEvents, getWhackEvent,
   getWhackFlows, putWhackFlows, runWhackFlow, cancelWhackFlow, operateWhack, setWhackStake,
   getWhackData, previewWhackPurge, purgeWhackData, restoreWhackTrash, discardWhackTrash, deleteWhackKeyframes,
   putWhackUncertainFrames, whackPreviewUrl, whackKeyframeUrl, whackKeyframeThumbUrl, whackSocketUrl,
@@ -10,7 +10,9 @@ export {
 } from './api'
 export {
   toWhackBalance, balanceGain, type WhackBalanceSource, type WhackBalancePoint, type WhackBalanceCurve,
+  type WhackStakeRun, type WhackStakeLevel,
 } from './balance'
+export { toWhackGainRow, toWhackGains, gainOf, gainSeconds, type WhackGainRow } from './gains'
 export {
   toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, toWhackTrashEntry, toWhackUncertainImport,
   toWhackKeyframesChange,

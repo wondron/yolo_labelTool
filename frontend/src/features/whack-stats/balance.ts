@@ -1,8 +1,8 @@
-import type { WhackBalanceCurve, WhackBalancePoint } from '../../entities/whack'
+import type { WhackBalanceCurve, WhackBalancePoint, WhackStakeRun } from '../../entities/whack'
 
 /**
- * 余额曲线怎么画：纵轴的范围和刻度、横轴（开始后的时间）的刻度、阶梯线的路径、指针所在时刻的读数。
- * 都是纯函数，画图的组件在 BalanceChart.tsx。
+ * 余额曲线怎么画：纵轴的范围和刻度、横轴（开始后的时间）的刻度、阶梯线的路径、指针所在时刻的读数，
+ * 还有线下面点击时的倍率（一档一行）。都是纯函数，画图的组件在 BalanceChart.tsx。
  */
 
 /** 这条线的颜色：dataviz 色板的第 1 档（蓝），只有一条线，不用图例。 */
@@ -140,6 +140,79 @@ export function extremeIndex(points: readonly WhackBalancePoint[], balance: numb
   if (balance === null) return null
   const index = points.findIndex(point => point.balance === balance)
   return index >= 0 ? index : null
+}
+
+// --- 点击时的倍率 ---
+
+/**
+ * 倍率那几行的颜色：dataviz 色板的第 3 档（青绿），和余额线的蓝成对校验过（色觉障碍 ΔE 22.2，正常视觉 23.0）。
+ * 它对白底不到 3:1，所以哪一行是哪一档写在左边，表格里也有每一笔的倍率。
+ */
+export const STAKE_COLOR = '#00b894'
+
+/** 用过的一档倍率：一共点了几下，占读到倍率的那些点击的多少。 */
+export interface StakeLevel {
+  stake: number
+  taps: number
+  share: number
+}
+
+/** 图上的一截：从 from 秒到 to 秒用的是第 row 行的那一档（0 是最低的一档）。 */
+export interface StakeSegment {
+  from: number
+  to: number
+  row: number
+  stake: number
+  taps: number
+}
+
+/** 余额线下面的倍率：用过哪几档（从低到高，一档一行），和每一截。 */
+export interface StakeLanes {
+  levels: readonly StakeLevel[]
+  segments: readonly StakeSegment[]
+}
+
+/**
+ * 把倍率的段排成一档一行：每一段从它的第一下画到下一段开始，最后一段画到 `endT`（场次结束，或者现在）；没读到
+ * 倍率的段空着。每一档一共点了几下用后端数好的（段被并过时也是准的），它没给的那一档才按段加。一段倍率都没读到时
+ * 为 null。
+ */
+export function stakeLanes(curve: Pick<WhackBalanceCurve, 'stakes' | 'stakeLevels'>, endT: number): StakeLanes | null {
+  const taps = new Map<number, number>(curve.stakeLevels.map(level => [level.stake, level.taps]))
+  const counted = new Set(taps.keys())
+  for (const run of curve.stakes) {
+    if (run.stake !== null && !counted.has(run.stake)) taps.set(run.stake, (taps.get(run.stake) ?? 0) + run.taps)
+  }
+  if (taps.size === 0) return null
+  const stakes = [...taps.keys()].sort((low, high) => low - high)
+  const total = stakes.reduce((sum, stake) => sum + (taps.get(stake) ?? 0), 0)
+  const levels = stakes.map(stake => {
+    const own = taps.get(stake) ?? 0
+    return { stake, taps: own, share: total > 0 ? own / total : 0 }
+  })
+  const rows = new Map(stakes.map((stake, row) => [stake, row]))
+  const segments: StakeSegment[] = []
+  curve.stakes.forEach((run, index) => {
+    const row = run.stake === null ? undefined : rows.get(run.stake)
+    if (run.stake === null || row === undefined) return
+    const from = Math.min(Math.max(run.t, 0), endT)
+    const next = index + 1 < curve.stakes.length ? curve.stakes[index + 1].t : endT
+    segments.push({ from, to: Math.min(Math.max(next, from), endT), row, stake: run.stake, taps: run.taps })
+  })
+  return { levels, segments }
+}
+
+/** 第 t 秒时用的是哪一段：最后一段不晚于 t 开始的。t 在第一下点击之前、或者没有点击时为 null。 */
+export function stakeAt(runs: readonly WhackStakeRun[], t: number): WhackStakeRun | null {
+  let low = 0
+  let high = runs.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (runs[middle].t <= t) low = middle + 1
+    else high = middle
+  }
+  // low：第一段晚于 t 开始的；它前面那一段就是 t 所在的
+  return low > 0 ? runs[low - 1] : null
 }
 
 // --- 写法 ---

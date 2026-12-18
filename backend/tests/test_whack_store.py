@@ -23,7 +23,9 @@ from app.services.whack.store import (
     hours_covered,
     pieces,
     rank_shift,
+    stake_runs,
     thin,
+    thin_stakes,
 )
 from app.services.whack.tracker import Click, Settled
 
@@ -494,6 +496,206 @@ class BalanceCase(StoreCase):
         connection.close()
         self.assertEqual(self.samples(), [])
 
+    def tapped(self, session: int, taps: tuple[tuple[float, int | None], ...]) -> None:
+        """一只老鼠：每一下在 taps 给的时刻（场次的时钟）下令，用给的倍率。"""
+        mole = settled(session, "老鼠", len(taps))
+        for tap, (t, stake) in zip(mole.clicks, taps, strict=True):
+            tap.t_sent, tap.stake = t, stake
+        self.store.record(mole, keyframes=False)
+
+    def test_the_stake_of_the_taps_in_runs(self) -> None:
+        """点击时的倍率：连着用同一档点的并成一段，时间从场次开始起算；每一档一共点了几下另给。"""
+        session = self.store.begin_session(INFO, 100.0)
+        other = self.store.begin_session(INFO, 500.0)
+        self.tapped(session, ((101.0, 1000), (102.0, 1000), (103.5, 50000), (104.0, 50000), (105.0, 50000)))
+        self.tapped(session, ((110.0, 1000), (111.0, 100)))
+        self.tapped(other, ((501.0, 200000),))
+        self.store.end_session(session, 130.0)
+        curve = self.curve(session)
+        self.assertEqual(curve["stakes"], [
+            {"t": 1.0, "stake": 1000, "taps": 2}, {"t": 3.5, "stake": 50000, "taps": 3},
+            {"t": 10.0, "stake": 1000, "taps": 1}, {"t": 11.0, "stake": 100, "taps": 1}])
+        self.assertEqual(curve["stake_runs"], 4)
+        self.assertEqual(curve["stake_levels"], [{"stake": 100, "taps": 1}, {"stake": 1000, "taps": 3},
+                                                 {"stake": 50000, "taps": 3}])
+        # 只有它自己这一场的
+        self.assertEqual(self.curve(other)["stakes"], [{"t": 1.0, "stake": 200000, "taps": 1}])
+
+    def test_the_stakes_go_by_the_time_of_the_tap(self) -> None:
+        """两只轮着点：按下令的时间排，不按写进库的先后。"""
+        session = self.store.begin_session(INFO, 0.0)
+        self.tapped(session, ((1.0, 1000), (5.0, 1000)))
+        self.tapped(session, ((3.0, 50000),))
+        self.assertEqual(self.curve(session)["stakes"], [
+            {"t": 1.0, "stake": 1000, "taps": 1}, {"t": 3.0, "stake": 50000, "taps": 1},
+            {"t": 5.0, "stake": 1000, "taps": 1}])
+
+    def test_taps_whose_stake_was_not_read(self) -> None:
+        """倍率没读到的那些下自成一段，不并进前后的档里；读成 0 的也当没读到。"""
+        session = self.store.begin_session(INFO, 0.0)
+        self.tapped(session, ((1.0, 1000), (2.0, None), (3.0, 0), (4.0, 1000)))
+        curve = self.curve(session)
+        self.assertEqual(curve["stakes"], [{"t": 1.0, "stake": 1000, "taps": 1}, {"t": 2.0, "stake": None, "taps": 2},
+                                           {"t": 4.0, "stake": 1000, "taps": 1}])
+        self.assertEqual((curve["stake_runs"], curve["stake_levels"]), (3, [{"stake": 1000, "taps": 2}]))
+
+    def test_a_session_from_before_the_stake_was_read(self) -> None:
+        session = self.fill()  # 从 0.5 开始，38 下，都没有倍率；第一下在 2.1 下令
+        curve = self.curve(session)
+        self.assertEqual((curve["stakes"], curve["stake_runs"], curve["stake_levels"]),
+                         ([{"t": 1.6, "stake": None, "taps": 38}], 1, []))
+
+    def test_a_session_without_taps_has_no_stakes(self) -> None:
+        session = self.store.begin_session(INFO, 0.0)
+        self.store.balance(session, 1.0, 500)
+        curve = self.curve(session)
+        self.assertEqual((curve["stakes"], curve["stake_runs"], curve["stake_levels"]), ([], 0, []))
+
+    def test_many_changes_of_stake_are_put_together(self) -> None:
+        """换得太密时按时间分格，每格算作点得最多的那一档；下数都留着，每一档一共几下照实给。"""
+        session = self.store.begin_session(INFO, 0.0)
+        # 每秒一下，每 4 下里第一下 1000；前 200 下其余的是 100，后 200 下其余的是 50000
+        self.tapped(session, tuple(
+            (1.0 + index, 1000 if index % 4 == 0 else 100 if index < 200 else 50000) for index in range(400)))
+        curve = self.curve(session, max_stakes=20)
+        self.assertEqual(curve["stakes"], [{"t": 1.0, "stake": 100, "taps": 200},
+                                           {"t": 201.0, "stake": 50000, "taps": 200}])
+        self.assertEqual(curve["stake_runs"], 200)
+        self.assertEqual(curve["stake_levels"], [{"stake": 100, "taps": 150}, {"stake": 1000, "taps": 100},
+                                                 {"stake": 50000, "taps": 150}])
+        # 放得下时一段不并
+        self.assertEqual(len(self.curve(session)["stakes"]), 200)
+
+
+class GainCase(StoreCase):
+    """每一场的盈亏：它的本金（读到的第一笔余额）和最后一笔，页面按范围把它们加起来。"""
+
+    def gains(self) -> list[dict]:
+        self.assertTrue(self.store.flush())
+        self.assertIsNone(self.store.error)
+        return self.store.gains()
+
+    def played(self, t_start: float, balances: tuple[tuple[float, int], ...], *, length: float | None = 30.0) -> int:
+        """一个场次，和在它开始后第几秒读到了多少余额；length 为 None：还没结束。"""
+        session = self.store.begin_session(INFO, t_start)
+        for at, balance in balances:
+            self.store.balance(session, t_start + at, balance)
+        if length is not None:
+            self.store.end_session(session, t_start + length)
+        return session
+
+    def test_no_sessions_yet(self) -> None:
+        self.assertEqual(self.store.gains(), [])
+        self.assertFalse((self.directory / "whack.db").exists())  # 读它不会建出数据库
+
+    def test_the_first_and_the_last_balance_of_each_session(self) -> None:
+        """最早的在前；本金是读到的第一笔，不是最低的，也不是存得最早的那一行。"""
+        won = self.played(100.0, ((3.0, 4700), (0.5, 5000), (9.0, 9000)))
+        lost = self.played(500.0, ((1.0, 8000), (20.0, 100), (25.0, 7000)), length=60.0)
+        first, second = self.gains()
+        self.assertEqual((first["session_id"], first["start"], first["end"], first["source"]),
+                         (won, 5000, 9000, "samples"))
+        self.assertEqual((second["session_id"], second["start"], second["end"], second["source"]),
+                         (lost, 8000, 7000, "samples"))
+        self.assertEqual((first["lasted_s"], first["purged_s"], second["lasted_s"], second["purged_s"]),
+                         (30.0, 0.0, 60.0, 0.0))
+        self.assertEqual((first["started_at"], first["ended_at"] is not None),
+                         (self.store.sessions()[-1]["started_at"], True))
+
+    def test_they_are_the_ends_of_the_curve(self) -> None:
+        """和余额曲线是同一个数：页面在两个地方写的盈亏对得上。"""
+        sessions = [
+            self.played(0.0, ((1.0, 500), (2.0, 0))),  # 输光了：0 也是余额
+            self.played(100.0, ((1.0, 300),)),  # 只读到一笔
+            self.played(200.0, ()),  # 一笔都没读到
+            self.fill(),  # 点击都没有余额
+            self.played(400.0, ((5.0, 800), (45.0, 900)), length=None),  # 还在进行
+        ]
+        rows = self.gains()
+        self.assertEqual([row["session_id"] for row in rows], sessions)
+        for row in rows:
+            curve = self.store.balance_curve(row["session_id"])
+            self.assertEqual((row["start"], row["end"], row["source"], row["lasted_s"], row["ended_at"]),
+                             (curve["start"], curve["end"], curve["source"], curve["duration_s"], curve["ended_at"]))
+        self.assertEqual([(row["start"], row["end"]) for row in rows],
+                         [(500, 0), (300, 300), (None, None), (None, None), (800, 900)])
+
+    def test_a_session_still_running_goes_as_far_as_its_last_sample(self) -> None:
+        self.played(100.0, ((1.0, 5000), (60.0, 4000)), length=None)
+        [row] = self.gains()
+        self.assertEqual((row["start"], row["end"], row["lasted_s"], row["ended_at"]), (5000, 4000, 60.0, None))
+
+    def test_older_sessions_read_it_from_their_taps(self) -> None:
+        """有余额曲线之前的场次：每一下点击前读到的余额里最早和最晚的一笔；没读到的和读成 0 的不算。"""
+        session = self.store.begin_session(INFO, 0.5)
+        early = settled(session, "老鼠", 5, uid=1)  # 第 n 下在 1.1 + n 下令
+        for tap, balance in zip(early.clicks, (None, 8000, 0, 7800, 7600), strict=True):
+            tap.balance = balance
+        late = settled(session, "鼹鼠", 2, uid=2)
+        for tap, (t_sent, balance) in zip(late.clicks, ((1.5, 8100), (9.0, 0)), strict=True):
+            tap.t_sent, tap.balance = t_sent, balance
+        # 后判定的那只先点的：按点击的时间排，不按写进库里的先后
+        self.store.record(early, keyframes=False)
+        self.store.record(late, keyframes=False)
+        self.store.end_session(session, 9.5)
+        [row] = self.gains()
+        self.assertEqual((row["source"], row["start"], row["end"], row["lasted_s"]), ("clicks", 8100, 7600, 9.0))
+        curve = self.store.balance_curve(session)
+        self.assertEqual((curve["start"], curve["end"]), (8100, 7600))
+
+    def test_samples_are_read_rather_than_taps(self) -> None:
+        session = self.store.begin_session(INFO, 0.5)
+        mole = settled(session, "老鼠", 2)
+        for tap in mole.clicks:
+            tap.balance = 8000
+        self.store.record(mole, keyframes=False)
+        self.store.balance(session, 1.5, 7000)
+        [row] = self.gains()
+        self.assertEqual((row["source"], row["start"], row["end"]), ("samples", 7000, 7000))
+
+    def test_only_its_own_session(self) -> None:
+        """一场没存过余额、用点击读的，不会读到别的场次的点击和余额上去。"""
+        sampled = self.played(0.0, ((1.0, 111), (2.0, 222)))
+        tapped = self.store.begin_session(INFO, 50.0)
+        mole = settled(tapped, "老鼠", 2)
+        for tap, balance in zip(mole.clicks, (900, 700), strict=True):
+            tap.balance = balance
+        self.store.record(mole, keyframes=False)
+        self.store.end_session(tapped, 60.0)
+        self.assertEqual([(row["session_id"], row["source"], row["start"], row["end"]) for row in self.gains()],
+                         [(sampled, "samples", 111, 222), (tapped, "clicks", 900, 700)])
+
+    def test_time_taken_out_of_a_session(self) -> None:
+        """从场次里移出的时间段（数据管理）不再算点了多久。"""
+        session = self.played(100.0, ((5.0, 9000), (590.0, 8400)), length=600.0)
+        self.assertTrue(self.store.flush())
+        connection = sqlite3.connect(self.directory / "whack.db")
+        with connection:
+            connection.execute("INSERT INTO purges (session_id, t_from, t_to, trash, created_at)"
+                               " VALUES (?, 220.0, 400.0, NULL, '2026-12-17T00:00:00')", (session,))
+        connection.close()
+        [row] = self.gains()
+        self.assertEqual((row["lasted_s"], row["purged_s"], row["start"], row["end"]), (600.0, 180.0, 9000, 8400))
+
+    def test_a_database_from_before_the_curve(self) -> None:
+        """旧版本写出的数据库没有 balance_samples：打开时补上，旧场次照样从点击里读。"""
+        session = self.store.begin_session(INFO, 0.5)
+        mole = settled(session, "老鼠", 2)
+        for tap, balance in zip(mole.clicks, (600, 450), strict=True):
+            tap.balance = balance
+        self.store.record(mole, keyframes=False)
+        self.store.end_session(session, 9.5)
+        self.assertTrue(self.store.flush())
+        self.store.close()
+        connection = sqlite3.connect(self.directory / "whack.db")
+        with connection:
+            connection.execute("DROP TABLE balance_samples")
+        connection.close()
+        again = WhackStore(self.directory)
+        self.addCleanup(again.close)
+        [row] = again.gains()
+        self.assertEqual((row["source"], row["start"], row["end"]), ("clicks", 600, 450))
+
 
 class ThinCase(unittest.TestCase):
     def test_few_points_are_left_as_they_are(self) -> None:
@@ -511,6 +713,41 @@ class ThinCase(unittest.TestCase):
     def test_points_at_one_moment(self) -> None:
         points = [(3.0, index) for index in range(20)]
         self.assertEqual(thin(points, 8), [(3.0, 0), (3.0, 19)])
+
+
+class StakeRunCase(unittest.TestCase):
+    """点击时的倍率并成段（余额曲线下面画的那一条）。"""
+
+    def test_taps_in_a_row_at_one_stake_are_one_run(self) -> None:
+        taps = [(1.0, 100), (2.0, 100), (3.0, 1000), (4.0, None), (5.0, None), (6.0, 100)]
+        self.assertEqual(stake_runs(taps), [(1.0, 100, 2), (3.0, 1000, 1), (4.0, None, 2), (6.0, 100, 1)])
+        self.assertEqual(stake_runs([]), [])
+
+    def test_few_runs_are_left_as_they_are(self) -> None:
+        runs = [(1.0, 100, 2), (3.0, 1000, 1)]
+        self.assertEqual(thin_stakes(runs, 2), runs)
+        self.assertEqual(thin_stakes([], 5), [])
+
+    def test_each_piece_goes_by_the_stake_tapped_most(self) -> None:
+        # 两格（limit 2）：0–50 秒里 100 点得多，50–100 秒里 1000 点得多；下数都留着
+        runs = [(0.0, 100, 9), (10.0, 1000, 2), (20.0, 100, 5), (60.0, 1000, 7), (70.0, 100, 3), (100.0, 1000, 1)]
+        self.assertEqual(thin_stakes(runs, 2), [(0.0, 100, 16), (60.0, 1000, 11)])
+
+    def test_neighbours_at_the_same_stake_become_one(self) -> None:
+        runs = [(0.0, 100, 4), (10.0, 1000, 1), (40.0, 100, 4), (50.0, 1000, 1), (80.0, 100, 4), (90.0, 1000, 1)]
+        self.assertEqual(thin_stakes(runs, 3), [(0.0, 100, 15)])
+
+    def test_a_tie_goes_to_the_higher_stake(self) -> None:
+        runs = [(0.0, 100, 3), (1.0, 50000, 3), (2.0, None, 3)]
+        self.assertEqual(thin_stakes(runs, 1), [(0.0, 50000, 9)])
+
+    def test_taps_not_read_can_be_what_a_piece_goes_by(self) -> None:
+        runs = [(0.0, None, 8), (1.0, 100, 1), (10.0, 100, 5), (11.0, None, 1), (20.0, 100, 1)]
+        self.assertEqual(thin_stakes(runs, 2), [(0.0, None, 9), (10.0, 100, 7)])
+
+    def test_runs_at_one_moment(self) -> None:
+        runs = [(3.0, 100 * (index % 2 + 1), 1) for index in range(10)]
+        self.assertEqual(thin_stakes(runs, 4), [(3.0, 200, 10)])
 
 
 class ForecastCase(unittest.TestCase):

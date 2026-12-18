@@ -6,6 +6,7 @@ import {
   type WhackUncertainImport,
 } from './data'
 import { toFlowsBody, toOperateBody, toWhackFlows, type WhackFlowBook, type WhackFlowStep } from './flows'
+import { toWhackGains, type WhackGainRow } from './gains'
 import { toStakeBody, type WhackStakeMethod } from './stake'
 import type { WhackConnectRequestWire, WhackKeyframesDeleteRequestWire } from '../../shared/api'
 import {
@@ -140,6 +141,12 @@ export async function getWhackSessions(signal?: AbortSignal, limit = 200): Promi
 export async function getWhackBalance(sessionId: number, signal?: AbortSignal): Promise<WhackBalanceCurve> {
   const action = '读取余额曲线'
   return checked(toWhackBalance(await requestJson(`/api/whack/sessions/${sessionId}/balance`, { signal, action })), action)
+}
+
+/** 每一次点击的本金和最后一笔余额，最早的在前，全部都给：盈亏按范围加起来用它。 */
+export async function getWhackGains(signal?: AbortSignal): Promise<WhackGainRow[]> {
+  const action = '读取盈亏'
+  return checked(toWhackGains(await requestJson('/api/whack/gains', { signal, action })), action)
 }
 
 export interface WhackEventsQuery {

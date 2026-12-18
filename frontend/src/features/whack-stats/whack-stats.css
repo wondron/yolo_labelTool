@@ -363,6 +363,37 @@
 .ws-balance-tip-row strong { color: #161a1d; font-size: 13.5px; font-variant-numeric: tabular-nums; }
 .ws-balance-tip-row small { margin-left: 6px; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 
+/* 余额线下面点击时的倍率：一档一行，每行一条浅色的底，用这一档的时间画上颜色（颜色在元素上） */
+.ws-stake-track { fill: #f1f4f8; }
+
+/* --- 盈亏 --- */
+.ws-gain-dates { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.ws-select input[type='date'] {
+  height: 32px; padding: 0 8px; border: 1px solid #d7e0ee; border-radius: 8px; background: #fff; color: #223046;
+  font: inherit; font-size: 13px; font-weight: 600;
+}
+/* 「近 7 天」是哪几天 */
+.ws-gain-range { font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ws-gain-plot { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.ws-gain-plot .ws-legend { margin: 0; }
+.ws-gain-legend-note { color: var(--muted); }
+/* 柱子的颜色在元素上（赚蓝亏红）；相邻两根之间一条细线：这一格的累计是下一格的起点 */
+.ws-gain-bar-hover { filter: brightness(1.12); }
+.ws-gain-link { stroke: #c3cad5; stroke-width: 1; shape-rendering: crispEdges; }
+/* 没赚没亏的一格：一道短横 */
+.ws-gain-flat { fill: #8a94a3; }
+/* 指针所在的那一格 */
+.ws-gain-band { fill: #f1f4f8; }
+/* 盈亏的数：和柱子同色的小方块在前，数字不上色 */
+.ws-gain-value { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.ws-gain-tip-note { margin-top: 3px; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.ws-gain-cut { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
+/* 明细表：一格里的数不折行；页面上「记录」选的那一次标出来 */
+.ws-gain-table .mg-table th, .ws-gain-table .mg-table td { white-space: nowrap; overflow-wrap: normal; }
+.ws-gain-picked, .mg-table tbody tr.ws-gain-picked:hover { background: #eef4ff; }
+.ws-gain-action { text-align: right; }
+.ws-gain-action .mg-text-button { font-size: 12.5px; }
+
 @keyframes ws-spin { to { transform: rotate(360deg); } }
 .ws-spin { animation: ws-spin .9s linear infinite; }
 

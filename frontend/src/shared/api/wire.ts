@@ -1380,7 +1380,22 @@ export type WhackBalancePointWire = {
   balance: number
 }
 
-/** GET /api/whack/sessions/{id}/balance：一次点击的余额曲线。 */
+/** 连着用同一档倍率点的一段。 */
+export type WhackStakeRunWire = {
+  /** 这一段的第一下在这一次开始后的第几秒。 */
+  t: number
+  /** 倍率；这一段的点击没读到倍率时为 null。 */
+  stake: number | null
+  /** 这一段点了几下。 */
+  taps: number
+}
+
+export type WhackStakeLevelWire = {
+  stake: number
+  taps: number
+}
+
+/** GET /api/whack/sessions/{id}/balance：一次点击的余额曲线，和点击时的倍率。 */
 export type WhackBalanceResponseWire = {
   ok: true
   session_id: number
@@ -1398,6 +1413,35 @@ export type WhackBalanceResponseWire = {
   high: number | null
   /** 按时间排；余额没变的不重复给，每个点的余额一直保持到下一个点。 */
   points: WhackBalancePointWire[]
+  /** 点击时的倍率换了多少段；stakes 最多约 1200 段，更多时按时间分格并起来。 */
+  stake_runs: number
+  /** 点击时的倍率，按时间排：连着用同一档点的算一段，一段保持到下一段开始。 */
+  stakes: WhackStakeRunWire[]
+  /** 这一次里每一档倍率一共点了几下，从低到高；没读到倍率的不在里面。 */
+  stake_levels: WhackStakeLevelWire[]
+}
+
+/** GET /api/whack/gains 里的一行：一次点击的本金和最后一笔余额，盈亏 = end − start。 */
+export type WhackGainRowWire = {
+  session_id: number
+  started_at: string
+  /** 还在进行（或者后端在它进行中停了）时为 null。 */
+  ended_at: string | null
+  /** 这一次持续了多少秒：到结束为止；没结束的到最后一条记录或最后一笔余额为止。 */
+  lasted_s: number
+  /** 其中已在「数据管理」里清理掉的秒数。 */
+  purged_s: number
+  source: WhackBalanceSourceWire
+  /** 本金：读到的第一笔余额；一笔都没读到时为 null（end 也是）。 */
+  start: number | null
+  /** 最后一笔；还在进行的那一次是最近存下的一笔。 */
+  end: number | null
+}
+
+/** GET /api/whack/gains：每一次点击一行，最早的在前，不限个数。 */
+export type WhackGainsResponseWire = {
+  ok: true
+  sessions: WhackGainRowWire[]
 }
 
 export type WhackKeyframesWire = {
