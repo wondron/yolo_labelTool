@@ -11,14 +11,40 @@ import {
   type GainView,
 } from './gain'
 import { GainChart } from './GainChart'
+import { ZONE_HOURS, localOffset, localOffsets, nowZoneText, toZone, zoneLabel, zoneNote, type Zone } from './zone'
+
+/** 日子按哪个时区分：跟着这台电脑，或者西十二区到东十四区里固定的一个。 */
+function ZoneSelect({ zone, now, onChange }: {
+  zone: Zone
+  /** 这台电脑现在是哪个时区，按这个时刻看。 */
+  now: Date
+  onChange: (zone: Zone) => void
+}) {
+  return (
+    <label className="ws-select ws-gain-zone"
+      title="「今天」是哪天、一次点击算在哪一天、这一页的时刻怎么写，都按这个时区">时区
+      <select value={String(zone)} onChange={event => {
+        const { value } = event.target
+        onChange(value === 'local' ? 'local' : toZone(Number(value)))
+      }}>
+        <option value="local">跟着这台电脑（{nowZoneText(localOffset(now))}）</option>
+        {ZONE_HOURS.map(hours => <option key={hours} value={hours}>{zoneLabel(hours)}</option>)}
+      </select>
+    </label>
+  )
+}
 
 /** 范围里的几个数：合计、赚的、亏的、赚得最多和亏得最多的一次、点了多久。 */
-function Facts({ summary }: { summary: GainSummary }) {
+function Facts({ summary, zone }: {
+  summary: GainSummary
+  /** 「赚得最多的一次」是什么时候开始的，按这个时区写。 */
+  zone: Zone
+}) {
   const none = '—'
   const { won, lost, even, best, worst } = summary
   const unread = summary.sessions - summary.read
   const share = (times: number) => (summary.read > 0 ? ` · 占 ${sharePercent(times / summary.read)}` : '')
-  const one = (row: WhackGainRow | null) => (row ? `第 ${row.sessionId} 次 · ${startedText(row)}` : none)
+  const one = (row: WhackGainRow | null) => (row ? `第 ${row.sessionId} 次 · ${startedText(row, zone)}` : none)
   const amount = (row: WhackGainRow | null) => {
     const gain = row ? gainOf(row) : null
     return gain === null ? none : moneyText(gain, true)
@@ -166,6 +192,9 @@ function SessionTable({ buckets, picked, liveId, onOpen }: {
  * 盈亏：全部点击记录，或者一段时间里（今天、昨天、近 7 天、近 30 天、自选的日期）每一次点击的盈亏加起来是多少。
  * 上面是合计的几个数，中间是按天（或按次）的瀑布图，下面是同样内容的表格。范围是这个页签自己的：页面上的「记录」
  * 选了哪一次都不影响合计，只在按次的表格里把那一次标出来。
+ *
+ * 「时区」定的是这一页的日子怎么分：「今天」是哪天、一次点击算在哪一天、自选的日期是哪个时区的日期，时刻也按它写。
+ * 默认跟着这台电脑；换成西七区、西六区这样固定的一个，范围和按天的格当场重新分。
  */
 export function GainPanel({ sessionId, liveId, tick, onError, onOpenSession }: {
   /** 「记录」选的哪一次；null：全部记录。 */
@@ -208,18 +237,21 @@ export function GainPanel({ sessionId, liveId, tick, onError, onOpenSession }: {
     })
   }, [])
 
+  const { zone } = view
   const span = useMemo(() => spanOf(view, now), [view, now])
   const inRange = useMemo(() => gainsIn(rows ?? [], span), [rows, span])
   const summary = useMemo(() => summarize(inRange), [inRange])
-  const buckets = useMemo(() => bucketsOf(inRange, view.group), [inRange, view.group])
+  const buckets = useMemo(() => bucketsOf(inRange, view.group, zone), [inRange, view.group, zone])
 
   const pickPreset = (preset: GainPreset) => {
     // 第一次用自选：先把两个日期填成现在看着的范围，再改
-    if (preset === 'custom' && !view.from && !view.to) change({ preset, ...spanDays(span, rows ?? [], now) })
+    if (preset === 'custom' && !view.from && !view.to) change({ preset, ...spanDays(span, rows ?? [], now, zone) })
     else change({ preset })
   }
 
-  const range = spanText(span, rows ?? [], now)
+  const range = spanText(span, rows ?? [], now, zone)
+  /** 页面最下面那一句：日期和时刻是按哪个时区写的。 */
+  const zoned = zoneNote(zone, localOffset(now), localOffsets(now.getFullYear()))
   const unread = summary.sessions - summary.read
   const marked = sessionId !== null && view.group === 'session' && inRange.some(row => row.sessionId === sessionId)
   const live = liveId !== null && inRange.some(row => row.sessionId === liveId)
@@ -250,6 +282,7 @@ export function GainPanel({ sessionId, liveId, tick, onError, onOpenSession }: {
         ) : range && <span className="ws-muted ws-gain-range">{range}</span>}
         <Choice id="ws-gain-group" label="分成" options={GAIN_GROUPS} labels={GROUP_LABELS} value={view.group}
           onChange={group => change({ group })} />
+        <ZoneSelect zone={zone} now={now} onChange={next => change({ zone: next })} />
       </div>
 
       {sessionId !== null && (
@@ -270,7 +303,7 @@ export function GainPanel({ sessionId, liveId, tick, onError, onOpenSession }: {
           </p>
         ) : (
           <>
-            <Facts summary={summary} />
+            <Facts summary={summary} zone={zone} />
             {summary.read === 0 ? (
               <p className="ws-muted ws-trend-empty">
                 这个范围里的点击都没读到余额（画面左下角的金币数没认出来），算不出盈亏。
@@ -298,7 +331,8 @@ export function GainPanel({ sessionId, liveId, tick, onError, onOpenSession }: {
 
       {rows !== null && inRange.length > 0 && (
         <p className="ws-trend-hint">
-          一次点击算在它开始的那一天，跨过零点的不拆开。表格里最新的在上，「累计」从范围里最早的一{view.group === 'day' ? '天' : '次'}加起。
+          一次点击算在它开始的那一天，跨过零点的不拆开；{zoned}。
+          {` 表格里最新的在上，「累计」从范围里最早的一${view.group === 'day' ? '天' : '次'}加起。`}
           {summary.read > 0 && ' 指针移到图上逐格读数，或者点一下图再按 ←/→。'}
           {unread > 0 && summary.read > 0 && ` 有 ${count(unread)} 次没读到余额，不计入盈亏。`}
           {live && ' 正在点击的那一次算到最近读到的余额为止。'}

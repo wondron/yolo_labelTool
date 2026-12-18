@@ -75,6 +75,21 @@ const rows = (page: Page) => page.locator('.ws-gain-table tbody tr')
 const tip = (panel: Locator) => panel.locator('.ws-chart-tip')
 /** 页面上「记录」那个下拉框。 */
 const sessionSelect = (page: Page) => page.locator('.ws-toolbar select')
+/** 「盈亏」里「时区」那个下拉框：`local` 是跟着这台电脑，别的是比 UTC 快几个小时（西七区是 `-7`）。 */
+const zoneSelect = (page: Page) => gainPanel(page).locator('.ws-gain-zone select')
+
+/**
+ * 换时区用的三次点击，都读到了余额，合计 +90万。开始的时刻（北京时间 / 西七区 / 西六区）：
+ * 第 2 次 12/16 14:30 / 12/15 23:30 / 12/16 00:30，+40万；
+ * 第 3 次 12/16 20:00 / 12/16 05:00 / 12/16 06:00，−30万；
+ * 第 4 次 12/17 09:00 / 12/16 18:00 / 12/16 19:00，+80万。
+ * 页面上的「现在」是北京时间 12/17 12:00，在西七区是 12/16 21:00，在西六区是 12/16 22:00。
+ */
+const ZONED: WhackGainRowWire[] = [
+  gain(2, '2026-12-16T14:30', 30, 1_000_000, 1_400_000),
+  gain(3, '2026-12-16T20:00', 60, 1_400_000, 1_100_000),
+  gain(4, '2026-12-17T09:00', 30, 1_100_000, 1_900_000),
+]
 
 /** 打开统计页的「盈亏」页签。 */
 async function openGain(page: Page) {
@@ -269,6 +284,155 @@ test('范围里的点击都没读到余额时不画图，说明为什么', async
   backend.whackGains = []
   await page.locator('.ws-toolbar').getByRole('button', { name: '刷新' }).click()
   await expect(panel.locator('.ws-trend-empty')).toHaveText('还没有点击的记录。')
+})
+
+test('时区：一开始跟着这台电脑；换成西七区、西六区，哪一天、「今天」是哪天、时刻都跟着变，刷新后还在', async ({ page }) => {
+  backend.whackGains = ZONED
+  await openGain(page)
+  const panel = gainPanel(page)
+  const total = fact(panel, '盈亏合计')
+  const chart = panel.locator('.ws-gain-chart')
+
+  // 一开始跟着这台电脑（测试里的浏览器在东八区）：能选的还有西十二区到东十四区 27 个
+  await expect(zoneSelect(page)).toHaveValue('local')
+  await expect(zoneSelect(page).locator('option:checked')).toHaveText('跟着这台电脑（现在是东八区）')
+  await expect(zoneSelect(page).locator('option')).toHaveCount(28)
+  await expect(panel.locator('.ws-gain-range')).toHaveText('12/16 至 12/17')
+  await expect(rows(page).locator('th')).toHaveText(['12/17 周四', '12/16 周三'])
+  await expect(rows(page).locator('td:nth-child(4)')).toHaveText(['+80万', '+10万'])
+  await expect(panel.locator('.ws-trend-hint')).toContainText('日期和时刻按这台电脑的时间写（现在是东八区）。')
+
+  // 西七区：三次落在 12/15、12/16 两天；合计还是那么多
+  await zoneSelect(page).selectOption('-7')
+  await expect(zoneSelect(page).locator('option:checked')).toHaveText('西七区（UTC−7）')
+  await expect(panel.locator('.ws-gain-range')).toHaveText('12/15 至 12/16')
+  await expect(total.locator('strong')).toHaveText('+90万')
+  await expect(rows(page).locator('th')).toHaveText(['12/16 周三', '12/15 周二'])
+  await expect(rows(page).locator('td:nth-child(2)')).toHaveText(['2 次', '1 次'])
+  await expect(rows(page).locator('td:nth-child(3)')).toHaveText(['1 小时 30 分钟', '30 分钟'])
+  await expect(rows(page).locator('td:nth-child(4)')).toHaveText(['+50万', '+40万'])
+  await expect(rows(page).locator('td:nth-child(5)')).toHaveText(['+90万', '+40万'])
+  await expect(chart).toHaveAttribute('aria-label', '每一天的盈亏，共 2 格，累计 +90万。用左右方向键逐格查看')
+  await expect(panel.locator('.ws-trend-hint')).toContainText(
+    '日期和时刻全年都按西七区（UTC−7）写，比这台电脑现在的时间慢 15 小时；别的页签和上面的「记录」仍按这台电脑的时间。')
+
+  // 「今天」「昨天」是西七区的今天（12/16）、昨天（12/15）
+  await choice(page, '范围', '今天').click()
+  await expect(panel.locator('.ws-gain-range')).toHaveText('12/16')
+  await expect(total.locator('strong')).toHaveText('+50万')
+  await expect(total.locator('small')).toHaveText('2 次点击')
+  await choice(page, '范围', '昨天').click()
+  await expect(panel.locator('.ws-gain-range')).toHaveText('12/15')
+  await expect(total.locator('strong')).toHaveText('+40万')
+  await expect(total.locator('small')).toHaveText('1 次点击')
+
+  // 西六区早一个小时过零点：第 2 次算到 12/16，12/15 就没有点击了
+  await zoneSelect(page).selectOption('-6')
+  await expect(panel.locator('.ws-gain-range')).toHaveText('12/15')
+  await expect(panel.locator('.ws-trend-empty')).toHaveText('这个范围里没有点击的记录：换一个范围，或者选「全部」。')
+  await choice(page, '范围', '今天').click()
+  await expect(panel.locator('.ws-gain-range')).toHaveText('12/16')
+  await expect(total.locator('strong')).toHaveText('+90万')
+  await expect(total.locator('small')).toHaveText('3 次点击')
+  await expect(chart).toHaveAttribute('aria-label', '每一天的盈亏，共 1 格，累计 +90万。用左右方向键逐格查看')
+  await expect(panel.locator('.ws-trend-hint')).toContainText('日期和时刻全年都按西六区（UTC−6）写，比这台电脑现在的时间慢 14 小时；')
+
+  // 时刻也按西六区写
+  await choice(page, '分成', '按次').click()
+  await expect(rows(page).locator('th')).toHaveText(['第 4 次', '第 3 次', '第 2 次'])
+  await expect(rows(page).locator('td:nth-child(2)')).toHaveText(['12/16 19:00', '12/16 06:00', '12/16 00:30'])
+  await expect(fact(panel, '赚得最多的一次').locator('small')).toHaveText('第 4 次 · 12/16 19:00')
+  await chart.focus()
+  await page.keyboard.press('Home')
+  await expect(tip(panel).locator('.ws-tip-head')).toHaveText('第 2 次 · 12/16 00:30')
+  await page.keyboard.press('Escape')
+
+  // 选过的时区记着
+  await page.reload()
+  await expect(gainPanel(page)).toHaveAttribute('aria-busy', 'false')
+  await expect(zoneSelect(page)).toHaveValue('-6')
+  await expect(choice(page, '范围', '今天')).toHaveAttribute('aria-pressed', 'true')
+  await expect(rows(page).locator('td:nth-child(2)')).toHaveText(['12/16 19:00', '12/16 06:00', '12/16 00:30'])
+
+  // 换回跟着这台电脑：今天是 12/17，只有第 4 次
+  await zoneSelect(page).selectOption('local')
+  await expect(panel.locator('.ws-gain-range')).toHaveText('12/17')
+  await expect(rows(page).locator('th')).toHaveText(['第 4 次'])
+  await expect(rows(page).locator('td:nth-child(2)')).toHaveText(['12/17 09:00'])
+  await expect(total.locator('strong')).toHaveText('+80万')
+})
+
+test('时区：自选的日期、「只看这一天」都是选的那个时区的日期', async ({ page }) => {
+  backend.whackGains = ZONED
+  await openGain(page)
+  const panel = gainPanel(page)
+  const from = panel.getByLabel('从', { exact: true })
+  const to = panel.getByLabel('到', { exact: true })
+
+  // 第一次用自选：填的是西七区有记录的第一天（12/15）和西七区的今天（12/16）
+  await zoneSelect(page).selectOption('-7')
+  await choice(page, '范围', '自选').click()
+  await expect(from).toHaveValue('2026-12-15')
+  await expect(to).toHaveValue('2026-12-16')
+  await expect(fact(panel, '盈亏合计').locator('strong')).toHaveText('+90万')
+
+  await rows(page).filter({ hasText: '12/15 周二' }).getByRole('button', { name: '只看这一天' }).click()
+  await expect(from).toHaveValue('2026-12-15')
+  await expect(to).toHaveValue('2026-12-15')
+  await expect(choice(page, '分成', '按次')).toHaveAttribute('aria-pressed', 'true')
+  await expect(rows(page).locator('th')).toHaveText(['第 2 次'])
+  await expect(rows(page).locator('td:nth-child(2)')).toHaveText(['12/15 23:30'])
+  await expect(fact(panel, '盈亏合计').locator('strong')).toHaveText('+40万')
+
+  // 换成西六区：自选的还是 12/15 这一天，可那一次在西六区是 12/16 00:30 开始的
+  await zoneSelect(page).selectOption('-6')
+  await expect(from).toHaveValue('2026-12-15')
+  await expect(to).toHaveValue('2026-12-15')
+  await expect(panel.locator('.ws-trend-empty')).toHaveText('这个范围里没有点击的记录：换一个范围，或者选「全部」。')
+
+  await from.fill('2026-12-16')
+  await to.fill('2026-12-16')
+  await expect(rows(page).locator('th')).toHaveText(['第 4 次', '第 3 次', '第 2 次'])
+  await expect(rows(page).locator('td:nth-child(2)')).toHaveText(['12/16 19:00', '12/16 06:00', '12/16 00:30'])
+  await expect(fact(panel, '盈亏合计').locator('strong')).toHaveText('+90万')
+})
+
+test.describe('这台电脑的时区有夏令时（美国山地时间：冬天西七区，夏天西六区）', () => {
+  test.use({ timezoneId: 'America/Denver' })
+
+  test('时区：跟着这台电脑时夏天的记录按西六区分、冬天的按西七区分；固定选一个就全年按它', async ({ page }) => {
+    // 第 2 次 7/16 06:30（UTC）开始：山地夏令时 7/16 00:30，按西七区是 7/15 23:30。
+    // 第 3 次 12/16 12:00（UTC）开始：山地时间 12/16 05:00，按西六区是 06:00。
+    backend.whackGains = [
+      gain(2, '2026-07-16T14:30', 30, 1_000_000, 1_400_000),
+      gain(3, '2026-12-16T20:00', 60, 1_400_000, 1_100_000),
+    ]
+    await openGain(page)
+    const panel = gainPanel(page)
+    await expect(zoneSelect(page).locator('option:checked')).toHaveText('跟着这台电脑（现在是西七区）')
+    await expect(panel.locator('.ws-gain-range')).toHaveText('7/16 至 12/16')
+    await expect(rows(page).locator('th')).toHaveText(['12/16 周三', '7/16 周四'])
+    await expect(panel.locator('.ws-trend-hint')).toContainText(
+      '日期和时刻按这台电脑的时间写（现在是西七区，夏令时的那几个月是西六区，那时的记录按那时的时区分）。')
+
+    // 固定成西七区：夏天那一次往回一个小时，落到前一天
+    await zoneSelect(page).selectOption('-7')
+    await expect(panel.locator('.ws-gain-range')).toHaveText('7/15 至 12/16')
+    await expect(rows(page).locator('th')).toHaveText(['12/16 周三', '7/15 周三'])
+    await expect(panel.locator('.ws-trend-hint')).toContainText('日期和时刻全年都按西七区（UTC−7）写，和这台电脑现在的时间一样。')
+
+    // 固定成西六区：夏天那一次和跟着电脑时一样，冬天那一次晚一个小时
+    await zoneSelect(page).selectOption('-6')
+    await expect(rows(page).locator('th')).toHaveText(['12/16 周三', '7/16 周四'])
+    await expect(panel.locator('.ws-trend-hint')).toContainText('日期和时刻全年都按西六区（UTC−6）写，比这台电脑现在的时间快 1 小时；')
+    await choice(page, '分成', '按次').click()
+    await expect(rows(page).locator('td:nth-child(2)')).toHaveText(['12/16 06:00', '7/16 00:30'])
+
+    await zoneSelect(page).selectOption('local')
+    await expect(rows(page).locator('td:nth-child(2)')).toHaveText(['12/16 05:00', '7/16 00:30'])
+    await zoneSelect(page).selectOption('-7')
+    await expect(rows(page).locator('td:nth-child(2)')).toHaveText(['12/16 05:00', '7/15 23:30'])
+  })
 })
 
 test('余额曲线下面画着点击时的倍率：一档一行，读数和表格里也有', async ({ page }) => {

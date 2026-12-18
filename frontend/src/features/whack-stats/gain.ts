@@ -1,12 +1,14 @@
 import { gainOf, gainSeconds, type WhackGainRow } from '../../entities/whack'
 import { axisMoney, type MoneyUnit } from './balance'
 import { RATE_MIN_SECONDS } from './trend'
+import { toZone, zonedMidnight, zonedTime, type Zone, type ZonedTime } from './zone'
 
 /**
  * 盈亏怎么算、怎么画：范围（全部 / 今天 / 昨天 / 近 7 天 / 近 30 天 / 自选的日期）、合计的几个数、按天或按次分成的格、
  * 纵轴的刻度。都是纯函数，页签在 GainPanel.tsx，图在 GainChart.tsx。
  *
- * 一次点击的盈亏 = 它的最后一笔余额 − 本金；一次点击算在它开始的那一天（本地时间），跨过零点的不拆开。
+ * 一次点击的盈亏 = 它的最后一笔余额 − 本金；一次点击算在它开始的那一天，跨过零点的不拆开。「哪一天」按页签上选的
+ * 时区分（zone.ts）：跟着这台电脑，或者西七区、西六区这样固定的一个；时刻也按它写。
  */
 
 /**
@@ -32,15 +34,17 @@ export const GROUP_LABELS: Record<GainGroup, string> = { day: '按天', session:
 
 export interface GainView {
   preset: GainPreset
-  /** 自选的第一天和最后一天（YYYY-MM-DD，本地日期，两头都算在内）；空串：那一头不限。 */
+  /** 自选的第一天和最后一天（YYYY-MM-DD，`zone` 那个时区的日期，两头都算在内）；空串：那一头不限。 */
   from: string
   to: string
   group: GainGroup
+  /** 日子按哪个时区分、时刻按哪个时区写：跟着这台电脑，或者固定的一个。 */
+  zone: Zone
 }
 
-export const DEFAULT_GAIN_VIEW: GainView = { preset: 'all', from: '', to: '', group: 'day' }
+export const DEFAULT_GAIN_VIEW: GainView = { preset: 'all', from: '', to: '', group: 'day', zone: 'local' }
 
-/** 一段时间 [from, to)，本地时间；null：那一头不限。 */
+/** 一段时间 [from, to)：两头都是某个时区里一天的零点；null：那一头不限。 */
 export interface GainSpan {
   from: Date | null
   to: Date | null
@@ -50,44 +54,50 @@ function pad(value: number): string {
   return String(value).padStart(2, '0')
 }
 
-/** 这个时刻在本地是哪一天：「2026-12-17」。 */
-export function dayKey(date: Date): string {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+/** 这个时刻在这个时区是哪一天：「2026-12-17」。 */
+export function dayKey(date: Date, zone: Zone): string {
+  const at = zonedTime(date, zone)
+  return `${at.year}-${pad(at.month)}-${pad(at.day)}`
 }
 
-/** 「2026-12-17」那一天的零点（本地时间）；不是一个日期时为 null。 */
-export function dayStart(key: string): Date | null {
+/** 「2026-12-17」那一天在这个时区的零点；不是一个日期时为 null。 */
+export function dayStart(key: string, zone: Zone): Date | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key)
   if (!match) return null
-  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+  const date = zonedMidnight(Number(match[1]), Number(match[2]), Number(match[3]), zone)
   // 2 月 31 日这样的会被挪到别的日子：不认
-  return dayKey(date) === key ? date : null
+  return dayKey(date, zone) === key ? date : null
 }
 
-/** 往后（负数：往前）挪几天的零点：按日历算，不受夏令时那一天长短的影响。 */
-function shifted(day: Date, days: number): Date {
-  return new Date(day.getFullYear(), day.getMonth(), day.getDate() + days)
+/** 往后（负数：往前）挪几天的零点：按这个时区的日历算，不受夏令时那一天长短的影响。 */
+function shifted(day: Date, days: number, zone: Zone): Date {
+  const at = zonedTime(day, zone)
+  return zonedMidnight(at.year, at.month, at.day + days, zone)
 }
 
-/** 这个范围是哪一段时间；「近 7 天」是连今天在内的 7 天。自选的两头写反了也认。 */
-export function spanOf(view: Pick<GainView, 'preset' | 'from' | 'to'>, now: Date): GainSpan {
-  const today = shifted(now, 0)
+/**
+ * 这个范围是哪一段时间；「今天」是 `view.zone` 那个时区的今天，「近 7 天」是连今天在内的 7 天。
+ * 自选的两头写反了也认。
+ */
+export function spanOf(view: Pick<GainView, 'preset' | 'from' | 'to' | 'zone'>, now: Date): GainSpan {
+  const { zone } = view
+  const today = shifted(now, 0, zone)
   switch (view.preset) {
     case 'all':
       return { from: null, to: null }
     case 'today':
-      return { from: today, to: shifted(today, 1) }
+      return { from: today, to: shifted(today, 1, zone) }
     case 'yesterday':
-      return { from: shifted(today, -1), to: today }
+      return { from: shifted(today, -1, zone), to: today }
     case 'week':
-      return { from: shifted(today, -6), to: shifted(today, 1) }
+      return { from: shifted(today, -6, zone), to: shifted(today, 1, zone) }
     case 'month':
-      return { from: shifted(today, -29), to: shifted(today, 1) }
+      return { from: shifted(today, -29, zone), to: shifted(today, 1, zone) }
     case 'custom': {
-      let first = dayStart(view.from)
-      let last = dayStart(view.to)
+      let first = dayStart(view.from, zone)
+      let last = dayStart(view.to, zone)
       if (first && last && first > last) [first, last] = [last, first]
-      return { from: first, to: last ? shifted(last, 1) : null }
+      return { from: first, to: last ? shifted(last, 1, zone) : null }
     }
   }
 }
@@ -109,18 +119,19 @@ export function gainsIn(rows: readonly WhackGainRow[], span: GainSpan): WhackGai
 }
 
 /** 「12/17」；带年份时「2026/12/17」。 */
-function dateText(date: Date, withYear: boolean): string {
-  return `${withYear ? `${date.getFullYear()}/` : ''}${date.getMonth() + 1}/${date.getDate()}`
+function dateText(at: ZonedTime, withYear: boolean): string {
+  return `${withYear ? `${at.year}/` : ''}${at.month}/${at.day}`
 }
 
 /**
  * 这个范围是哪几天，写给人看：「12/11 至 12/17」，只有一天时「12/17」；不在今年的带上年份。「全部」（两头都不限）
  * 写的是有记录的第一天到最后一天；一头不限时写「12/11 起」「到 12/17 为止」。没有可写的时为空串。
+ * `zone` 是算出这个范围用的那个时区：日期按它写。
  */
-export function spanText(span: GainSpan, rows: readonly WhackGainRow[], now: Date): string {
+export function spanText(span: GainSpan, rows: readonly WhackGainRow[], now: Date, zone: Zone): string {
   let first = span.from
   // to 是最后一天的后一天零点
-  let last = span.to ? shifted(span.to, -1) : null
+  let last = span.to ? shifted(span.to, -1, zone) : null
   const open = { from: first === null, to: last === null }
   if (open.from && open.to) {
     const starts = rows.map(startedOf).filter((date): date is Date => date !== null)
@@ -128,23 +139,27 @@ export function spanText(span: GainSpan, rows: readonly WhackGainRow[], now: Dat
     first = new Date(Math.min(...starts.map(date => date.getTime())))
     last = new Date(Math.max(...starts.map(date => date.getTime())))
   }
-  const withYear = [first, last].some(date => date !== null && date.getFullYear() !== now.getFullYear())
-  if (first && last) {
-    return dayKey(first) === dayKey(last) ? dateText(first, withYear)
-      : `${dateText(first, withYear)} 至 ${dateText(last, withYear)}`
-  }
-  if (first) return `${dateText(first, withYear)} 起`
-  return last ? `到 ${dateText(last, withYear)} 为止` : ''
+  const year = zonedTime(now, zone).year
+  const withYear = [first, last].some(date => date !== null && zonedTime(date, zone).year !== year)
+  const text = (date: Date) => dateText(zonedTime(date, zone), withYear)
+  if (first && last) return dayKey(first, zone) === dayKey(last, zone) ? text(first) : `${text(first)} 至 ${text(last)}`
+  if (first) return `${text(first)} 起`
+  return last ? `到 ${text(last)} 为止` : ''
 }
 
 /**
- * 这一段的第一天和最后一天（YYYY-MM-DD）：第一次用「自选」时先把两个日期填成现在看着的范围。不限的那一头，第一天取
- * 有记录的第一天（没有记录时取今天），最后一天取今天。
+ * 这一段的第一天和最后一天（YYYY-MM-DD，`zone` 那个时区的日期）：第一次用「自选」时先把两个日期填成现在看着的范围。
+ * 不限的那一头，第一天取有记录的第一天（没有记录时取今天），最后一天取今天。
  */
-export function spanDays(span: GainSpan, rows: readonly WhackGainRow[], now: Date): { from: string; to: string } {
+export function spanDays(
+  span: GainSpan, rows: readonly WhackGainRow[], now: Date, zone: Zone,
+): { from: string; to: string } {
   const starts = rows.map(startedOf).filter((date): date is Date => date !== null)
   const earliest = starts.length > 0 ? new Date(Math.min(...starts.map(date => date.getTime()))) : now
-  return { from: dayKey(span.from ?? earliest), to: dayKey(span.to ? shifted(span.to, -1) : now) }
+  return {
+    from: dayKey(span.from ?? earliest, zone),
+    to: dayKey(span.to ? shifted(span.to, -1, zone) : now, zone),
+  }
 }
 
 // --- 合计 ---
@@ -248,15 +263,12 @@ export interface GainBucket {
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 
-/** 「01:39」，本地时间。 */
-export function clockText(date: Date): string {
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
-
-/** 一次点击是什么时候开始的：「12/17 01:39」；读不出来时照原样给。 */
-export function startedText(row: WhackGainRow, withYear = false): string {
+/** 一次点击是什么时候开始的，按这个时区写：「12/17 01:39」；读不出来时照原样给。 */
+export function startedText(row: WhackGainRow, zone: Zone, withYear = false): string {
   const started = startedOf(row)
-  return started ? `${dateText(started, withYear)} ${clockText(started)}` : row.startedAt
+  if (started === null) return row.startedAt
+  const at = zonedTime(started, zone)
+  return `${dateText(at, withYear)} ${pad(at.hours)}:${pad(at.minutes)}`
 }
 
 /** 一格里各次的盈亏之和，和没读到余额的次数。 */
@@ -275,15 +287,19 @@ function tally(rows: readonly WhackGainRow[]): { gain: number | null; seconds: n
 
 /**
  * 把这些次（最早的在前）分成格：一天一格（只有点过的那些天），或者一次一格；每一格带上到它为止的累计。
- * 这些次跨了年时日期带上年份。
+ * 一次点击算在它开始时 `zone` 那个时区的那一天，日期和时刻也按那个时区写。这些次跨了年时日期带上年份。
  */
-export function bucketsOf(rows: readonly WhackGainRow[], group: GainGroup): GainBucket[] {
-  const years = new Set(rows.map(row => startedOf(row)?.getFullYear()).filter(year => year !== undefined))
+export function bucketsOf(rows: readonly WhackGainRow[], group: GainGroup, zone: Zone): GainBucket[] {
+  const years = new Set<number>()
+  for (const row of rows) {
+    const started = startedOf(row)
+    if (started) years.add(zonedTime(started, zone).year)
+  }
   const withYear = years.size > 1
   const pieces: Omit<GainBucket, 'cumulative'>[] = []
   if (group === 'session') {
     for (const row of rows) {
-      const when = startedText(row, withYear)
+      const when = startedText(row, zone, withYear)
       pieces.push({
         key: `s${row.sessionId}`, tick: `第 ${row.sessionId} 次`, title: `第 ${row.sessionId} 次 · ${when}`, when,
         rows: [row], day: null, ...tally([row]),
@@ -293,19 +309,20 @@ export function bucketsOf(rows: readonly WhackGainRow[], group: GainGroup): Gain
     const days = new Map<string, WhackGainRow[]>()
     for (const row of rows) {
       const started = startedOf(row)
-      const key = started ? dayKey(started) : ''
+      const key = started ? dayKey(started, zone) : ''
       const list = days.get(key)
       if (list) list.push(row)
       else days.set(key, [row])
     }
     // 开始时间读不出来的那些（不该有）排在最前，自成一格
     for (const key of [...days.keys()].sort()) {
-      const date = dayStart(key)
+      const date = dayStart(key, zone)
+      const at = date ? zonedTime(date, zone) : null
       const own = days.get(key) ?? []
-      const when = date ? `${dateText(date, withYear)} ${WEEKDAYS[date.getDay()]}` : '开始时间不明'
+      const when = at ? `${dateText(at, withYear)} ${WEEKDAYS[at.weekday]}` : '开始时间不明'
       pieces.push({
-        key: key || 'unknown', tick: date ? dateText(date, withYear) : '不明', title: when, when,
-        rows: own, day: date ? key : null, ...tally(own),
+        key: key || 'unknown', tick: at ? dateText(at, withYear) : '不明', title: when, when,
+        rows: own, day: at ? key : null, ...tally(own),
       })
     }
   }
@@ -364,17 +381,22 @@ export function gainTick(value: number, unit: MoneyUnit): string {
 
 const VIEW_KEY = 'yolo26-annotation.whack-gain'
 
-/** 从存着的内容读回来：缺的、不认识的都用默认的；自选的日期不是日期时当作不限。 */
+/**
+ * 从存着的内容读回来：缺的、不认识的都用默认的；自选的日期不是日期时当作不限。加时区之前存下的没有 `zone`：
+ * 跟着这台电脑，和那时一样。
+ */
 export function toGainView(value: unknown): GainView {
   const body = value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
   const one = <T extends string>(entry: unknown, allowed: readonly T[], fallback: T): T =>
     allowed.find(option => option === entry) ?? fallback
-  const day = (entry: unknown) => (typeof entry === 'string' && dayStart(entry) !== null ? entry : '')
+  const zone = toZone(body.zone)
+  const day = (entry: unknown) => (typeof entry === 'string' && dayStart(entry, zone) !== null ? entry : '')
   return {
     preset: one(body.preset, GAIN_PRESETS, DEFAULT_GAIN_VIEW.preset),
     from: day(body.from),
     to: day(body.to),
     group: one(body.group, GAIN_GROUPS, DEFAULT_GAIN_VIEW.group),
+    zone,
   }
 }
 
