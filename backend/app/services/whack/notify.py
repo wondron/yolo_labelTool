@@ -1,6 +1,6 @@
 """把打地鼠的事发到手机上：现在只有飞书群的自定义机器人（app.clients.feishu）。
 
-发什么由引擎定（自动停止了、点击中出了错），这里管设置和发送。设置在数据目录的 notify.json 里，和可调参数
+发什么由引擎定（大怪盈亏达标、自动停止、点击中出错），这里管设置和发送。设置在数据目录的 notify.json 里，和可调参数
 （config.json）分开存：恢复默认参数不会把地址清掉，改参数的日志里也不会出现地址和密钥。发送：消息进队列，
 一个线程挨个发，循环的线程从不等网络；发不出去只记日志和「最近一次」的结果，不影响点击。
 """
@@ -11,7 +11,7 @@ import logging
 import queue
 import threading
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime
 from typing import Any, Literal
 
@@ -25,10 +25,11 @@ logger = logging.getLogger("whack.notify")
 PREFIX = f"【{feishu.WEBHOOK_KEYWORD}】"
 MAX_WEBHOOK = 300
 MAX_SECRET = 200
+MAX_BOSS_NET_THRESHOLD = 1_000_000
 _QUEUED = 20  # 最多排这么多条没发的：再多的不要
 
-# stop：自动停止了；error：点击中出了错、设备断开了；test：页面上点的「发一条测试」
-Kind = Literal["stop", "error", "test"]
+# boss_net：大怪盈亏达标；stop：自动停止；error：点击中出错、设备断开；test：页面上点的「发一条测试」
+Kind = Literal["boss_net", "stop", "error", "test"]
 Send = Callable[[str, str, str], None]  # (Webhook 地址, 签名密钥, 消息)，发不出去抛 FeishuError
 
 
@@ -38,10 +39,13 @@ class NotifyConfig:
     feishu_secret: str = ""  # 机器人的安全设置开了「签名校验」时的密钥；没开就空着
     on_stop: bool = True  # 自动停止了发一条
     on_error: bool = True  # 点击中出了错、设备断开了发一条
+    boss_net_threshold: int = 0  # 本次大怪盈亏每多赚或多亏这么多就提醒一次，0 关闭
 
     def wants(self, kind: Kind) -> bool:
         if not self.feishu_webhook:
             return False
+        if kind == "boss_net":
+            return self.boss_net_threshold > 0
         return {"stop": self.on_stop, "error": self.on_error}.get(kind, True)
 
     def to_json(self) -> dict[str, Any]:
@@ -58,6 +62,8 @@ def notify_problem(config: NotifyConfig) -> str | None:
             return problem
     if len(config.feishu_secret) > MAX_SECRET or any(char.isspace() for char in config.feishu_secret):
         return "签名密钥是一串字母和数字，中间没有空格"
+    if type(config.boss_net_threshold) is not int or not 0 <= config.boss_net_threshold <= MAX_BOSS_NET_THRESHOLD:
+        return f"大怪盈亏提醒阈值要填 0 到 {MAX_BOSS_NET_THRESHOLD:,} 之间的整数"
     return None
 
 
@@ -71,7 +77,7 @@ def notify_from_json(data: Any, base: NotifyConfig | None = None) -> NotifyConfi
         if item.name not in data:
             continue
         value = data[item.name]
-        if isinstance(value, type(getattr(base, item.name))):
+        if type(value) is type(getattr(base, item.name)):
             changes[item.name] = value.strip() if isinstance(value, str) else value
         else:
             logger.warning("ignoring %s in the whack notify settings: not a %s", item.name,
@@ -82,6 +88,29 @@ def notify_from_json(data: Any, base: NotifyConfig | None = None) -> NotifyConfi
         logger.warning("ignoring the whack notify settings: %s", problem)
         return base
     return config
+
+
+@dataclass(slots=True)
+class BossNetAlerts:
+    """每场从零开始。按带符号的阈值记录走到过的最远一档，回落再越线或改回原阈值都不会重发。"""
+
+    _reached: dict[int, int] = field(default_factory=dict)
+
+    def update(self, net: float, threshold: int) -> str | None:
+        if threshold <= 0 or abs(net) < threshold:
+            return None
+        step = threshold if net > 0 else -threshold
+        level = int(abs(net)) // threshold
+        previous = self._reached.get(step, 0)
+        if level <= previous:
+            return None
+        self._reached[step] = level
+        # 一笔奖励可能连过很多档，合成一条，避免消息挤满发送队列。
+        head = f"大怪盈亏提醒：当前 {net:+,.0f}，"
+        if level == previous + 1:
+            return head + f"已达提醒线 {level * step:+,}"
+        return (head + f"跨过 {level - previous:,} 条提醒线"
+                f"（{(previous + 1) * step:+,} 至 {level * step:+,}，每 {threshold:,} 次一档）")
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,8 +184,7 @@ class Notifier:
     def test(self, webhook: str, secret: str) -> None:
         """现在就往这个地址发一条测试消息，等它发完；发不出去抛 FeishuError。用给的地址和密钥，不看也不改
         存着的设置：页面上填好了可以先试再保存。"""
-        text = (f"{PREFIX}测试消息\n收到这一条，说明通知已经配好了。之后自动停止点击、点击中出错或设备断开时，"
-                "会往这个群里发一条。")
+        text = f"{PREFIX}测试消息\n飞书群已连通。保存后，机器人会按通知设置向这个群发送消息。"
         self._send("test", webhook, secret, text)
 
     def close(self, timeout: float = 5.0) -> None:

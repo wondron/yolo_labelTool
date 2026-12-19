@@ -17,12 +17,16 @@ export function notifySummary({ notify, last }: WhackNotifyState): Summary {
   if (notify.feishuWebhook === '') {
     return { tone: 'off', label: '没设置', detail: '填了群机器人的 Webhook 地址才会发。' }
   }
-  if (!notify.onStop && !notify.onError) {
-    return { tone: 'warn', label: '地址填了，但不会发', detail: '「什么时候发」里两种情况都关着。' }
-  }
   const when = [notify.onStop ? '自动停止' : null, notify.onError ? '出错或断开' : null].filter(Boolean).join('、')
+  const threshold = notify.bossNetThreshold
+  if (!when && !threshold) {
+    return { tone: 'warn', label: '地址填了，但不会发', detail: '没有设置盈亏提醒，两个通知开关也都关着。' }
+  }
   if (last && !last.ok) return { tone: 'bad', label: '最近一次没发出去', detail: sentText(last) }
-  return { tone: 'on', label: `开着：${when}时发到群里`, detail: last ? `最近一次：${sentText(last)}` : '还没发过。' }
+  const label = threshold
+    ? `大怪盈亏每 ${threshold.toLocaleString('zh-CN')} 次提醒${when ? ` · ${when}` : ''}`
+    : `开着：${when}时发到群里`
+  return { tone: 'on', label, detail: last ? `最近一次：${sentText(last)}` : '还没发过。' }
 }
 
 /** 遥控现在怎么样。 */

@@ -92,7 +92,7 @@ from app.services.whack.hud import (
     wanted,
 )
 from app.services.whack.lowconf import HardFrame, HardFrameKeeper, UnsurePicker
-from app.services.whack.notify import Notifier
+from app.services.whack.notify import BossNetAlerts, Notifier
 from app.services.whack.payout import Amounts, PayoutWatch, bonus_payout_of, payout_of
 from app.services.whack.remote import Remote
 from app.services.whack.render import encode_jpeg, render
@@ -359,6 +359,7 @@ class _Session:
     boss_kills: int = 0
     boss_paid: int = 0
     boss_payout: float = 0.0
+    boss_net_alerts: BossNetAlerts = field(default_factory=BossNetAlerts)
     # 自动停止：本金（开始点击后第一次读到的余额）和最近读到的余额；余额从何时起满足某一条停止的条件、最近读到的
     # 满足的是哪一条（在确认，_STOP_HOLD_S）；确认了的停止，(写进日志的, 页面上的提示)，和从何时起（等奖励页、
     # 动作完，_STOP_DEFER_S）
@@ -1023,8 +1024,12 @@ class WhackEngine:
             self._latest = _Latest(frame, found, run.tracker.view(now), run.tracker.reward_showing,
                                    run.tracker.reward_due)
             session = self._session
-            if session is not None and self._auto_stop(run, session, frame.t, now, config):
-                session = None
+            if session is not None:
+                stopped = self._auto_stop(run, session, frame.t, now, config)
+                # _auto_stop 已用本帧的余额核对过击打数，提醒不影响后续点击。
+                self._notify_boss_net(run, session)
+                if stopped:
+                    session = None
             # 自动倍率：应使用的倍率、游戏显示的倍率，以及在该倍率下可以点击什么
             want, why = self._stake_wanted(run, frame.t, config)
             if want != run.stake_want or not run.hud.seen:
@@ -1102,6 +1107,15 @@ class WhackEngine:
         self._notice = notice
         self.notify.post("stop", self._news(run, session, notice))
         return True
+
+    def _notify_boss_net(self, run: _Run, session: _Session) -> None:
+        """持锁：每多赚或多亏一个阈值就提醒。已确定自动停且会发停止通知时，由停止消息一并告知。"""
+        config = self.notify.config
+        if not config.wants("boss_net") or (session.due is not None and config.on_stop):
+            return
+        head = session.boss_net_alerts.update(session.boss_net, config.boss_net_threshold)
+        if head is not None:
+            self.notify.post("boss_net", self._news(run, session, head))
 
     @staticmethod
     def _news(run: _Run, session: _Session, head: str) -> str:

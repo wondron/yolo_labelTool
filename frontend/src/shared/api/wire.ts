@@ -1656,10 +1656,12 @@ export interface WhackNotifyWire {
   on_stop: boolean
   /** 点击中出错、设备断开时发一条。 */
   on_error: boolean
+  /** 大怪盈亏每多赚或多亏一个阈值就通知，0 关闭。旧后端没有。 */
+  boss_net_threshold?: number
 }
 
-/** stop：自动停止；error：点击中出错；test：测试消息。 */
-export type WhackNotifyKindWire = 'stop' | 'error' | 'test'
+/** boss_net：大怪盈亏提醒；stop：自动停止；error：点击中出错；test：测试消息。 */
+export type WhackNotifyKindWire = 'boss_net' | 'stop' | 'error' | 'test'
 
 /** 一次发送的结果。 */
 export interface WhackNotifySentWire {

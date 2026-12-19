@@ -16,7 +16,7 @@ export {
 } from './balance'
 export { toWhackGainRow, toWhackGains, gainOf, gainSeconds, type WhackGainRow } from './gains'
 export {
-  FEISHU_WEBHOOK_PREFIX, NOTIFY_KIND_LABELS, toWhackNotifyState, toNotifyPatch, webhookProblem, secretProblem,
+  FEISHU_WEBHOOK_PREFIX, MAX_BOSS_NET_THRESHOLD, NOTIFY_KIND_LABELS, toWhackNotifyState, toNotifyPatch, webhookProblem, secretProblem,
   sentText, clockText, type WhackNotify, type WhackNotifyKind, type WhackNotifySent, type WhackNotifyState,
 } from './notify'
 export {

@@ -20,6 +20,49 @@ test('飞书的事在单独的「打地鼠飞书」页，不在「参数」面�
   }
 })
 
+test('通知：旧后端可以照常改开关，不提交它不认识的阈值', async ({ page }) => {
+  delete backend.whackNotify.boss_net_threshold
+  await page.goto('/?view=whack-feishu')
+  const card = page.getByRole('region', { name: '通知', exact: true })
+  await expect(card.getByText(/当前后端还不支持大怪盈亏提醒/)).toBeVisible()
+  await expect(card.getByLabel('大怪盈亏提醒阈值')).toHaveCount(0)
+  await card.getByRole('switch', { name: '自动停止点击时' }).click()
+  await expect(card.getByText('「自动停止点击时」不发了')).toBeVisible()
+  expect(backend.whackNotifyPuts).toEqual([{ on_stop: false }])
+})
+
+test('通知：单独设置大怪盈亏阈值，保存后生效，填 0 关闭', async ({ page }) => {
+  backend.whackNotify = {
+    ...backend.whackNotify, feishu_webhook: 'https://open.feishu.cn/open-apis/bot/v2/hook/01234567',
+    on_stop: false, on_error: false,
+  }
+  await page.goto('/?view=whack-feishu')
+  const card = page.getByRole('region', { name: '通知', exact: true })
+  const threshold = card.getByLabel('大怪盈亏提醒阈值')
+  const save = card.getByRole('button', { name: '保存', exact: true })
+  const state = card.locator('.fs-pill')
+  await expect(threshold).toHaveValue('0')
+  for (const value of ['', '-5', '1.5', '1000001']) {
+    await threshold.fill(value)
+    await expect(threshold).toHaveAttribute('aria-invalid', 'true')
+    await expect(save).toBeDisabled()
+  }
+  await card.getByRole('button', { name: '放弃' }).click()
+  await expect(threshold).toHaveValue('0')
+  await threshold.fill('120')
+  await expect(card.getByText(/±120、±240/)).toBeVisible()
+  expect(backend.whackNotifyPuts).toEqual([])
+  await save.click()
+  await expect(state).toContainText('大怪盈亏每 120 次')
+  expect(backend.whackNotifyPuts).toEqual([{ boss_net_threshold: 120 }])
+  await page.reload()
+  await expect(threshold).toHaveValue('120')
+  await threshold.fill('0')
+  await threshold.press('Enter')
+  await expect(state).toHaveText('地址填了，但不会发')
+  expect(backend.whackNotifyPuts[1]).toEqual({ boss_net_threshold: 0 })
+})
+
 test('通知：填飞书群机器人的地址，先发一条测试再保存；地址不对存不了；开关点了就生效；飞书不收时写出原因', async ({ page }) => {
   const webhook = 'https://open.feishu.cn/open-apis/bot/v2/hook/0123abcd-4567-89ab-cdef-0123456789ab'
   await page.goto('/?view=whack-feishu')

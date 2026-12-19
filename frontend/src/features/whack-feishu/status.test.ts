@@ -5,7 +5,7 @@ import { notifySummary, remoteSteps, remoteSummary } from './status'
 const WEBHOOK = 'https://open.feishu.cn/open-apis/bot/v2/hook/0123abcd-4567-89ab-cdef-0123456789ab'
 
 function notify(over: Partial<WhackNotifyState['notify']> = {}, last: WhackNotifyState['last'] = null): WhackNotifyState {
-  return { notify: { feishuWebhook: WEBHOOK, feishuSecret: '', onStop: true, onError: true, ...over }, last }
+  return { notify: { feishuWebhook: WEBHOOK, feishuSecret: '', onStop: true, onError: true, bossNetThreshold: 0, ...over }, last }
 }
 
 function remote(over: Partial<WhackRemoteState['remote']> = {}, link: WhackRemoteState['link']['state'] = 'connected',
@@ -23,6 +23,8 @@ describe('打地鼠飞书页最上面的两格', () => {
     expect(notifySummary(notify({ onStop: false, onError: false }))).toMatchObject({ tone: 'warn', label: '地址填了，但不会发' })
     expect(notifySummary(notify())).toEqual({ tone: 'on', label: '开着：自动停止、出错或断开时发到群里', detail: '还没发过。' })
     expect(notifySummary(notify({ onError: false })).label).toBe('开着：自动停止时发到群里')
+    expect(notifySummary(notify({ onStop: false, onError: false, bossNetThreshold: 100 })).label)
+      .toBe('大怪盈亏每 100 次提醒')
     expect(notifySummary(notify({}, { at: '2026-12-18T21:30:00', kind: 'test', ok: true, error: null })).detail)
       .toBe('最近一次：12-18 21:30 测试消息已发出')
     expect(notifySummary(notify({}, { at: '2026-12-18T21:30:00', kind: 'stop', ok: false, error: '关键词不匹配' })))

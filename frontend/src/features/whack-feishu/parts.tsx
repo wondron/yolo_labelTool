@@ -37,7 +37,7 @@ export function Toggle({ title, detail, checked, disabled = false, busy = false,
 }
 
 /** 一个输入框：名字在上，下面一直有一句说明；填得不对时说明换成哪里不对。 */
-export function Field({ id, label, value, placeholder, help, problem, edited, type = 'text', onChange, onEnter }: {
+export function Field({ id, label, value, placeholder, help, problem, edited, type = 'text', inputMode, onChange, onEnter }: {
   id: string
   label: string
   value: string
@@ -48,6 +48,7 @@ export function Field({ id, label, value, placeholder, help, problem, edited, ty
   /** 改了还没保存。 */
   edited: boolean
   type?: 'text' | 'url'
+  inputMode?: 'numeric' | 'url'
   onChange: (value: string) => void
   onEnter: () => void
 }) {
@@ -59,7 +60,7 @@ export function Field({ id, label, value, placeholder, help, problem, edited, ty
   return (
     <div className={`fs-field${edited ? ' fs-field-edited' : ''}`}>
       <label htmlFor={id}>{label}{edited && <small>改了，还没保存</small>}</label>
-      <input id={id} type={type} inputMode={type === 'url' ? 'url' : undefined} autoComplete="off" spellCheck={false}
+      <input id={id} type={type} inputMode={inputMode ?? (type === 'url' ? 'url' : undefined)} autoComplete="off" spellCheck={false}
         placeholder={placeholder} value={value} aria-invalid={problem !== null} aria-describedby={`${id}-help`}
         onChange={event => onChange(event.target.value)} onKeyDown={onKey} />
       <p className={`fs-help${problem !== null ? ' fs-bad' : ''}`} id={`${id}-help`}>{problem ?? help}</p>

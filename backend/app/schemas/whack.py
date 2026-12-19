@@ -14,7 +14,7 @@ from app.services.whack.config import (
     MAX_SKIP_NAME,
     UNCERTAIN_REASONS,
 )
-from app.services.whack.notify import MAX_SECRET, MAX_WEBHOOK
+from app.services.whack.notify import MAX_BOSS_NET_THRESHOLD, MAX_SECRET, MAX_WEBHOOK, Kind
 from app.services.whack.remote import MAX_APP, MAX_USER_ID, MAX_USER_NAME, MAX_USERS
 from app.services.whack.flows import (
     FLOW_LIMITS,
@@ -222,6 +222,7 @@ class WhackNotifyItem(BaseModel):
     feishu_secret: str = Field(description="机器人的安全设置开了「签名校验」时的密钥；没开就空着")
     on_stop: bool = Field(description="自动停止点击时发一条")
     on_error: bool = Field(description="点击中出错、设备断开时发一条")
+    boss_net_threshold: int = Field(description="本次大怪盈亏每多赚或多亏这么多就提醒一次，0 关闭")
 
 
 class WhackNotifyPatch(BaseModel):
@@ -233,6 +234,7 @@ class WhackNotifyPatch(BaseModel):
     feishu_secret: Annotated[str, Field(max_length=MAX_SECRET)] | None = None
     on_stop: bool | None = None
     on_error: bool | None = None
+    boss_net_threshold: Annotated[int, Field(strict=True, ge=0, le=MAX_BOSS_NET_THRESHOLD)] | None = None
 
 
 class WhackNotifyTestRequest(BaseModel):
@@ -246,7 +248,7 @@ class WhackNotifyTestRequest(BaseModel):
 
 class WhackNotifySentItem(BaseModel):
     at: str = Field(description="发的时刻（本地时间）")
-    kind: Literal["stop", "error", "test"] = Field(description="stop：自动停止；error：点击中出错；test：测试消息")
+    kind: Kind = Field(description="boss_net：大怪盈亏提醒；stop：自动停止；error：点击中出错；test：测试消息")
     ok: bool
     error: str | None = Field(None, description="没发出去的原因")
 

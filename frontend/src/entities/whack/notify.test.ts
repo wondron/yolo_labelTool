@@ -4,12 +4,12 @@ import {
 } from './notify'
 
 const WEBHOOK = `${FEISHU_WEBHOOK_PREFIX}0123abcd-4567-89ab-cdef-0123456789ab`
-const NOTIFY = { feishu_webhook: WEBHOOK, feishu_secret: 'k3yabc', on_stop: true, on_error: false }
+const NOTIFY = { feishu_webhook: WEBHOOK, feishu_secret: 'k3yabc', on_stop: true, on_error: false, boss_net_threshold: 0 }
 
 describe('通知的设置', () => {
   it('reads the settings and the last message sent', () => {
     expect(toWhackNotifyState({ ok: true, notify: NOTIFY, last: null })).toEqual({
-      notify: { feishuWebhook: WEBHOOK, feishuSecret: 'k3yabc', onStop: true, onError: false },
+      notify: { feishuWebhook: WEBHOOK, feishuSecret: 'k3yabc', onStop: true, onError: false, bossNetThreshold: 0 },
       last: null,
     })
     const sent = toWhackNotifyState({
@@ -21,6 +21,21 @@ describe('通知的设置', () => {
     expect(sent?.last).toEqual({ at: '2026-12-18T21:30:05-07:00', kind: 'stop', ok: false, error: '连不上飞书' })
     expect(toWhackNotifyState({ ok: true, notify: NOTIFY, last: { at: '2026-12-18T21:30:05-07:00', kind: 'test', ok: true } })
       ?.last).toEqual({ at: '2026-12-18T21:30:05-07:00', kind: 'test', ok: true, error: null })
+  })
+
+  it('reads the threshold, identifies a boss alert and can turn it off', () => {
+    expect(toWhackNotifyState({ notify: { ...NOTIFY, boss_net_threshold: undefined } })?.notify)
+      .toMatchObject({ onStop: true, bossNetThreshold: undefined })
+    const state = toWhackNotifyState({
+      notify: { ...NOTIFY, boss_net_threshold: 100 },
+      last: { at: '2026-12-18T21:30:05', kind: 'boss_net', ok: true },
+    })
+    expect(state?.notify.bossNetThreshold).toBe(100)
+    expect(state?.last && sentText(state.last)).toBe('12-18 21:30 大怪盈亏提醒已发出')
+    expect(toNotifyPatch({ bossNetThreshold: 0 })).toEqual({ boss_net_threshold: 0 })
+    for (const value of [true, -1, 0.1, '100', 1_000_001]) {
+      expect(toWhackNotifyState({ notify: { ...NOTIFY, boss_net_threshold: value } })).toBeNull()
+    }
   })
 
   it('does without the last message when it cannot be read, not without the settings', () => {

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { BellRing, CircleHelp, LoaderCircle, Save, Send } from 'lucide-react'
 import {
-  FEISHU_WEBHOOK_PREFIX, putWhackNotify, secretProblem, sentText, testWhackNotify, webhookProblem,
+  FEISHU_WEBHOOK_PREFIX, MAX_BOSS_NET_THRESHOLD, putWhackNotify, secretProblem, sentText, testWhackNotify, webhookProblem,
   type WhackNotify, type WhackNotifyState,
 } from '../../entities/whack'
 import { errorMessage } from '../../shared/api'
@@ -15,7 +15,7 @@ const EVENTS: readonly { key: 'onStop' | 'onError'; title: string; detail: strin
 ]
 
 /**
- * 「通知」：自动停止点击、点击中出错或设备断开时，往飞书群的自定义机器人发一条消息。地址和密钥要点「保存」；
+ * 「通知」：大怪盈亏达标、自动停止点击、点击中出错或设备断开时发到飞书群。地址、密钥和提醒阈值要点「保存」；
  * 「什么时候发」的开关点了就生效；「发一条测试」用正填着的地址和密钥，不用先保存。
  */
 export function NotifyCard({ state, onState, onReload }: {
@@ -27,6 +27,7 @@ export function NotifyCard({ state, onState, onReload }: {
   // 改了、还没保存的：没动过为 null
   const [webhookEdit, setWebhookEdit] = useState<string | null>(null)
   const [secretEdit, setSecretEdit] = useState<string | null>(null)
+  const [thresholdEdit, setThresholdEdit] = useState<string | null>(null)
   const [busy, setBusy] = useState<'save' | 'test' | 'onStop' | 'onError' | null>(null)
   const [outcome, setOutcome] = useState<Outcome | null>(null)
 
@@ -35,17 +36,27 @@ export function NotifyCard({ state, onState, onReload }: {
   const secret = secretEdit ?? saved.feishuSecret
   const badWebhook = webhookProblem(webhook)
   const badSecret = secretProblem(secret)
-  const invalid = badWebhook !== null || badSecret !== null
+  const thresholdText = thresholdEdit ?? String(saved.bossNetThreshold ?? 0)
+  const threshold = Number(thresholdText)
+  const badThreshold = /^\d+$/.test(thresholdText.trim()) && threshold <= MAX_BOSS_NET_THRESHOLD
+    ? null : `请输入 0 到 ${MAX_BOSS_NET_THRESHOLD.toLocaleString('zh-CN')} 之间的整数，填 0 关闭提醒。`
+  const example = threshold || 100
+  const thresholdHelp = threshold === 0 ? '填 0 关闭。例如填 100，' : '填 0 关闭。'
+  const invalidAddress = badWebhook !== null || badSecret !== null
+  const invalid = invalidAddress || badThreshold !== null
   const patch: Partial<WhackNotify> = {}
   if (webhook.trim() !== saved.feishuWebhook) patch.feishuWebhook = webhook
   if (secret.trim() !== saved.feishuSecret) patch.feishuSecret = secret
-  const changed = Object.keys(patch).length > 0
+  const thresholdChanged = saved.bossNetThreshold !== undefined && (badThreshold !== null || threshold !== saved.bossNetThreshold)
+  if (badThreshold === null && thresholdChanged) patch.bossNetThreshold = threshold
+  const changed = badThreshold !== null || Object.keys(patch).length > 0
   const off = webhook.trim() === ''
   const summary = notifySummary(state)
 
   function discard() {
     setWebhookEdit(null)
     setSecretEdit(null)
+    setThresholdEdit(null)
     setOutcome(null)
   }
 
@@ -56,8 +67,7 @@ export function NotifyCard({ state, onState, onReload }: {
     try {
       const next = await putWhackNotify(patch)
       onState(next)
-      setWebhookEdit(null)
-      setSecretEdit(null)
+      discard()
       setOutcome({ ok: true, text: next.notify.feishuWebhook === '' ? '已保存：地址空着，不会发消息' : '已保存，立即生效' })
     } catch (error) {
       setOutcome({ ok: false, text: errorMessage(error) })
@@ -81,7 +91,7 @@ export function NotifyCard({ state, onState, onReload }: {
   }
 
   async function test() {
-    if (busy !== null || invalid || off) return
+    if (busy !== null || invalidAddress || off) return
     setBusy('test')
     setOutcome(null)
     try {
@@ -108,7 +118,7 @@ export function NotifyCard({ state, onState, onReload }: {
         <Pill tone={summary.tone}>{summary.label}</Pill>
       </header>
       <div className="fs-card-body">
-        <p className="fs-lead">自动停止点击、点击中出错或设备断开时，往飞书群里发一条消息：人不在电脑前也知道。</p>
+        <p className="fs-lead">大怪盈亏达到提醒线、自动停止点击、点击中出错或设备断开时，往飞书群里发一条消息。</p>
 
         <details className="fs-howto" open={saved.feishuWebhook === ''}>
           <summary><CircleHelp size={13} aria-hidden="true" />怎么拿到 Webhook 地址</summary>
@@ -134,8 +144,18 @@ export function NotifyCard({ state, onState, onReload }: {
           onChange={value => { setSecretEdit(value === saved.feishuSecret ? null : value); setOutcome(null) }}
           onEnter={() => void save()} />
 
+        {saved.bossNetThreshold === undefined ? (
+          <p className="fs-note">当前后端还不支持大怪盈亏提醒。结束本次点击后，重启后端并刷新页面即可设置。</p>
+        ) : (
+          <Field id="fs-notify-boss-net" label="大怪盈亏提醒阈值（次数）" value={thresholdText} edited={thresholdChanged}
+            inputMode="numeric" placeholder="0 表示关闭" problem={badThreshold}
+            help={`${thresholdHelp}本次大怪盈亏（倍数 − 击打数）每到新的一档（±${example}、±${example * 2}……）就提醒一次。跨多档合并发，回到同一档不重发。只通知，不停止点击。`}
+            onChange={value => { setThresholdEdit(value === String(saved.bossNetThreshold) ? null : value); setOutcome(null) }}
+            onEnter={() => void save()} />
+        )}
+
         <div className="fs-actions">
-          <button type="button" className="mg-btn mg-small mg-secondary" disabled={busy !== null || invalid || off}
+          <button type="button" className="mg-btn mg-small mg-secondary" disabled={busy !== null || invalidAddress || off}
             title={off ? '先填 Webhook 地址' : '用上面正填着的地址和密钥发，不用先保存'} onClick={() => void test()}>
             {busy === 'test' ? <LoaderCircle size={14} className="spin" /> : <Send size={14} />}发一条测试
           </button>

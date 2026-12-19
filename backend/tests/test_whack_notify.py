@@ -1,5 +1,5 @@
 """把打地鼠的事发到飞书：飞书机器人的请求怎么写（app.clients.feishu）、设置和排队发送
-（app.services.whack.notify）、页面用的三个接口，以及引擎什么时候发（自动停止了、点击中出了错）。
+（app.services.whack.notify）、页面用的三个接口，以及引擎什么时候发（大怪盈亏达标、自动停止、点击中出错）。
 这里从不真的连飞书：发送那一步都换成了记下来的假的。"""
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from pathlib import Path
 from app.clients import feishu
 from app.clients.feishu import FeishuError
 from app.services.whack.config import ConfigFiles
-from app.services.whack.notify import PREFIX, NotifyConfig, Notifier, notify_from_json, notify_problem
+from app.services.whack.notify import PREFIX, BossNetAlerts, NotifyConfig, Notifier, notify_from_json, notify_problem
 from tests.test_whack_api import WhackCase
 from tests.test_whack_stake import LONG, StakeCase
 from tests.whack_support import DOG, FAST_CONFIG, LION, SETTLED_NAMES, GameDetector, Spawn
@@ -153,6 +153,9 @@ class NotifyConfigCase(unittest.TestCase):
         self.assertFalse(config.wants("stop") or config.wants("error") or config.wants("test"))
         config = NotifyConfig(feishu_webhook=WEBHOOK, on_error=False)
         self.assertEqual((config.wants("stop"), config.wants("error"), config.wants("test")), (True, False, True))
+        self.assertFalse(config.wants("boss_net"))
+        self.assertFalse(NotifyConfig(boss_net_threshold=100).wants("boss_net"))
+        self.assertTrue(NotifyConfig(feishu_webhook=WEBHOOK, boss_net_threshold=100).wants("boss_net"))
 
     def test_what_cannot_be_saved(self) -> None:
         self.assertIsNone(notify_problem(NotifyConfig()))
@@ -166,9 +169,35 @@ class NotifyConfigCase(unittest.TestCase):
         self.assertEqual(notify_from_json([1]), NotifyConfig())
         read = notify_from_json({"feishu_webhook": f"  {WEBHOOK}\n", "on_stop": False, "on_error": "yes", "more": 1})
         self.assertEqual(read, NotifyConfig(feishu_webhook=WEBHOOK, on_stop=False, on_error=True))
+        self.assertEqual(notify_from_json({"boss_net_threshold": True}, read), read)
         # 地址不是飞书的：整份不要，不往别处发
         self.assertEqual(notify_from_json({"feishu_webhook": "https://example.com/x", "on_stop": False}),
                          NotifyConfig())
+
+
+class BossNetAlertsCase(unittest.TestCase):
+    def test_first_crossing_of_each_multiple_in_both_directions(self) -> None:
+        alerts = BossNetAlerts()
+        for net in (0, 99.9, -99.9):
+            self.assertIsNone(alerts.update(net, 100))
+        self.assertIn("已达提醒线 +100", alerts.update(100, 100))
+        for net in (100, 90, 110, 199.9):
+            self.assertIsNone(alerts.update(net, 100))
+        self.assertIn("已达提醒线 +200", alerts.update(201, 100))
+        self.assertIn("已达提醒线 -100", alerts.update(-100, 100))
+        self.assertIn("已达提醒线 -200", alerts.update(-200, 100))
+        for net in (-50, -200, 0, 210):
+            self.assertIsNone(alerts.update(net, 100))
+        self.assertIn("已达提醒线 +300", alerts.update(300, 100))
+
+    def test_multiple_levels_in_one_update_and_changes_of_threshold(self) -> None:
+        alerts = BossNetAlerts()
+        self.assertIsNone(alerts.update(500, 0))
+        self.assertIn("跨过 3 条提醒线（+100 至 +300，每 100 次一档）", alerts.update(329, 100))
+        self.assertIn("跨过 2 条提醒线（+400 至 +500，每 100 次一档）", alerts.update(500, 100))
+        self.assertIn("跨过 2 条提醒线（-100 至 -200，每 100 次一档）", alerts.update(-205, 100))
+        self.assertIn("已达提醒线 -150", alerts.update(-205, 150))
+        self.assertIsNone(alerts.update(-205, 100))
 
 
 class NotifierCase(unittest.TestCase):
@@ -260,7 +289,7 @@ class NotifierCase(unittest.TestCase):
         self.assertEqual((self.notifier.last.ok, self.notifier.last.error), (False, "关键词不对"))
 
     def test_the_settings_are_kept_in_their_own_file(self) -> None:
-        config = NotifyConfig(feishu_webhook=WEBHOOK, feishu_secret="k3yabc", on_error=False)
+        config = NotifyConfig(feishu_webhook=WEBHOOK, feishu_secret="k3yabc", on_error=False, boss_net_threshold=100)
         with logs_on(), self.assertLogs("whack.notify", level="INFO") as logs:
             self.notifier.set_config(config)
         # 地址和密钥不进日志
@@ -286,13 +315,16 @@ class NotifyApiCase(WhackCase):
 
     def test_off_at_first(self) -> None:
         body = self.client.get("/api/whack/notify").json()
-        self.assertEqual(body["notify"], {"feishu_webhook": "", "feishu_secret": "", "on_stop": True, "on_error": True})
+        self.assertEqual(body["notify"], {"feishu_webhook": "", "feishu_secret": "", "on_stop": True,
+                                          "on_error": True, "boss_net_threshold": 0})
         self.assertIsNone(body["last"])
 
     def test_saved_and_kept_apart_from_the_tunables(self) -> None:
-        response = self.client.put("/api/whack/notify", json={"feishu_webhook": f" {WEBHOOK} ", "on_error": False})
+        response = self.client.put("/api/whack/notify", json={"feishu_webhook": f" {WEBHOOK} ", "on_error": False,
+                                                              "boss_net_threshold": 100})
         self.assertEqual(response.status_code, 200, response.text)
-        saved = {"feishu_webhook": WEBHOOK, "feishu_secret": "", "on_stop": True, "on_error": False}
+        saved = {"feishu_webhook": WEBHOOK, "feishu_secret": "", "on_stop": True, "on_error": False,
+                 "boss_net_threshold": 100}
         self.assertEqual(response.json()["notify"], saved)
         # 只传要改的
         self.assertEqual(self.client.put("/api/whack/notify", json={"feishu_secret": "k3yabc"}).json()["notify"],
@@ -312,6 +344,16 @@ class NotifyApiCase(WhackCase):
             with self.subTest(body=body):
                 self.assertFails(self.client.put("/api/whack/notify", json=body), 422, "VALIDATION_ERROR")
         self.assertEqual(self.client.get("/api/whack/notify").json()["notify"]["feishu_webhook"], "")
+
+    def test_threshold_is_a_nonnegative_integer(self) -> None:
+        for value in (1_000_000, -1, 1.5, True, "100", 1_000_001, 0):
+            with self.subTest(value=value):
+                response = self.client.put("/api/whack/notify", json={"boss_net_threshold": value})
+                if value in (1_000_000, 0):
+                    self.assertEqual(response.json()["notify"]["boss_net_threshold"], value)
+                else:
+                    self.assertFails(response, 422, "VALIDATION_ERROR")
+                    self.assertEqual(self.engine.notify.config.boss_net_threshold, 1_000_000)
 
     def test_a_test_message_with_what_is_typed_before_saving(self) -> None:
         response = self.client.post("/api/whack/notify/test", json={"feishu_webhook": WEBHOOK, "feishu_secret": "k3yabc"})
@@ -345,7 +387,7 @@ class NotifyApiCase(WhackCase):
 
 
 class NotifyEngineCase(StakeCase):
-    """引擎什么时候发：自动停止了发一条，点击中出了错发一条；自己按的停止、没在点击时断开的不发。"""
+    """引擎什么时候发：大怪盈亏达标、自动停止、点击中出错。自己按的停止、没在点击时断开的不发。"""
 
     def setUp(self) -> None:
         super().setUp()
@@ -362,6 +404,45 @@ class NotifyEngineCase(StakeCase):
         return game, self.begin()
 
     LION_AND_DOG = [Spawn(0.3, -2, LION, 4), Spawn(0.3, 9, DOG, 999, lifetime=LONG)]
+
+    def test_boss_net_notifies_both_ways_and_keeps_tapping(self) -> None:
+        """先到 −3，再跳到 +119.4，继续点小狗。关闭另外两种通知不影响提醒。"""
+        self.client.put("/api/whack/notify", json={"boss_net_threshold": 3, "on_stop": False, "on_error": False})
+        _, session = self.play(self.LION_AND_DOG)
+        self.wait_for(lambda status: status["session"]["boss_paid"] == 1, timeout=15)
+        [(_, _, loss), (_, _, gain)] = self.outbox.wait(2)
+        self.assertEqual(loss.splitlines()[0], "【来财】大怪盈亏提醒：当前 -3，已达提醒线 -3")
+        self.assertEqual(gain.splitlines()[0], "【来财】大怪盈亏提醒：当前 +119，跨过 39 条提醒线（+3 至 +117，每 3 次一档）")
+        self.assertIn("大怪盈亏 +119（倍数 123 − 击打 4）", gain)
+        taps = self.status()["session"]["taps"]
+        status = self.wait_for(lambda status: status["session"]["taps"] > taps)
+        self.assertEqual(status["session"]["id"], session)
+        self.assertEqual(len(self.outbox.sent), 2)
+        self.assertEqual(self.client.get("/api/whack/notify").json()["last"]["kind"], "boss_net")
+
+    def test_boss_net_uses_live_settings_and_starts_fresh_each_session(self) -> None:
+        self.client.put("/api/whack/notify", json={"boss_net_threshold": 2})
+        self.play([Spawn(0.3, -2, LION, 999, lifetime=LONG)])
+        sent = self.outbox.wait(2)
+        self.assertIn("已达提醒线 -2", sent[0][2])
+        self.assertIn("已达提醒线 -4", sent[1][2])
+        self.client.put("/api/whack/notify", json={"boss_net_threshold": 0})
+        self.wait_for(lambda status: status["session"]["boss_taps"] >= 7)
+        self.assertEqual(self.client.post("/api/whack/stop").status_code, 200)
+        self.assertEqual(len(self.outbox.sent), 2)
+        self.client.put("/api/whack/notify", json={"boss_net_threshold": 2})
+        self.begin()
+        self.assertEqual(len(self.outbox.wait(3)), 3)
+        self.assertIn("已达提醒线 -2", self.outbox.sent[-1][2])
+
+    def test_boss_net_and_auto_stop_together_send_one_message(self) -> None:
+        self.client.put("/api/whack/notify", json={"boss_net_threshold": 100})
+        self.play(self.LION_AND_DOG, stop_profit=119)
+        self.wait_for(lambda status: status["session"] is None, timeout=15)
+        self.engine.notify.close()
+        [(_, _, text)] = self.outbox.sent
+        self.assertIn("已自动停止点击", text)
+        self.assertIn("大怪盈亏 +119", text)
 
     def test_an_automatic_stop_is_told(self) -> None:
         """狮子 4 下赢回 123.4 倍，设 119 就停：消息里是页面上的那句提示，和这次点击的数。"""

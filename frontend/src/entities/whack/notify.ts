@@ -1,10 +1,10 @@
 import type {
   WhackNotifyKindWire, WhackNotifyPatchWire, WhackNotifyResponseWire, WhackNotifySentWire, WhackNotifyWire,
 } from '../../shared/api'
-import { asOneOf, asText, untrusted } from '../../shared/lib'
+import { asCount, asOneOf, asText, untrusted } from '../../shared/lib'
 
 /**
- * 把打地鼠的事发到手机上（后端 app/services/whack/notify.py）：自动停止点击、点击中出错或设备断开时，往飞书群的
+ * 把打地鼠的事发到手机上（后端 app/services/whack/notify.py）：大怪盈亏达标、自动停止、点击中出错或设备断开时，往飞书群的
  * 自定义机器人发一条消息。设置和可调参数分开存，恢复默认参数不动它。
  */
 
@@ -17,14 +17,16 @@ export interface WhackNotify {
   onStop: boolean
   /** 点击中出错、设备断开时发一条。 */
   onError: boolean
+  /** 本次大怪盈亏每多赚或多亏一个阈值就提醒一次，0 关闭。旧后端没有这一项。 */
+  bossNetThreshold?: number
 }
 
 export type WhackNotifyKind = WhackNotifyKindWire
 
-const KINDS: readonly WhackNotifyKind[] = ['stop', 'error', 'test']
+const KINDS: readonly WhackNotifyKind[] = ['boss_net', 'stop', 'error', 'test']
 
 export const NOTIFY_KIND_LABELS: Readonly<Record<WhackNotifyKind, string>> = {
-  stop: '自动停止的消息', error: '出错的消息', test: '测试消息',
+  boss_net: '大怪盈亏提醒', stop: '自动停止的消息', error: '出错的消息', test: '测试消息',
 }
 
 /** 一次发送的结果。 */
@@ -48,6 +50,7 @@ export const FEISHU_WEBHOOK_PREFIX = 'https://open.feishu.cn/open-apis/bot/v2/ho
 
 const WEBHOOK = /^https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[0-9A-Za-z_-]{8,200}$/
 const MAX_SECRET = 200
+export const MAX_BOSS_NET_THRESHOLD = 1_000_000
 
 function toSent(value: unknown): WhackNotifySent | null {
   const body = untrusted<WhackNotifySentWire>(value)
@@ -60,9 +63,11 @@ function toSent(value: unknown): WhackNotifySent | null {
 export function toWhackNotifyState(value: unknown): WhackNotifyState | null {
   const body = untrusted<WhackNotifyResponseWire>(value)
   const notify = untrusted<WhackNotifyWire>(body?.notify)
+  const threshold = notify?.boss_net_threshold === undefined ? undefined : asCount(notify.boss_net_threshold)
   if (
     !body || !notify || typeof notify.feishu_webhook !== 'string' || typeof notify.feishu_secret !== 'string'
     || typeof notify.on_stop !== 'boolean' || typeof notify.on_error !== 'boolean'
+    || threshold === null || (threshold !== undefined && threshold > MAX_BOSS_NET_THRESHOLD)
   ) {
     return null
   }
@@ -71,7 +76,7 @@ export function toWhackNotifyState(value: unknown): WhackNotifyState | null {
   return {
     notify: {
       feishuWebhook: notify.feishu_webhook, feishuSecret: notify.feishu_secret,
-      onStop: notify.on_stop, onError: notify.on_error,
+      onStop: notify.on_stop, onError: notify.on_error, bossNetThreshold: threshold,
     },
     last,
   }
@@ -83,6 +88,7 @@ export function toNotifyPatch(patch: Partial<WhackNotify>): WhackNotifyPatchWire
   if (patch.feishuSecret !== undefined) body.feishu_secret = patch.feishuSecret.trim()
   if (patch.onStop !== undefined) body.on_stop = patch.onStop
   if (patch.onError !== undefined) body.on_error = patch.onError
+  if (patch.bossNetThreshold !== undefined) body.boss_net_threshold = patch.bossNetThreshold
   return body
 }
 

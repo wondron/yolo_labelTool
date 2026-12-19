@@ -152,7 +152,9 @@ export class FakeBackend {
   /** 给了时，保存参数的请求等它放行才回（看请求还在路上时页面怎么样）。 */
   whackConfigHold: Promise<void> | null = null
   /** 通知的设置：现在保存的，和最近一次发送的结果。 */
-  whackNotify: WhackNotifyWire = { feishu_webhook: '', feishu_secret: '', on_stop: true, on_error: true }
+  whackNotify: WhackNotifyWire = {
+    feishu_webhook: '', feishu_secret: '', on_stop: true, on_error: true, boss_net_threshold: 0,
+  }
   whackNotifyLast: WhackNotifySentWire | null = null
   /** 保存通知设置、发测试消息时发来的，按先后。 */
   readonly whackNotifyPuts: WhackNotifyPatchWire[] = []

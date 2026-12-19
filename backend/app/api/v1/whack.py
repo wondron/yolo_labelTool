@@ -259,7 +259,7 @@ def _notify_response(state: ApplicationState) -> WhackNotifyResponse:
 
 
 @router.get("/api/whack/notify", response_model=WhackNotifyResponse, summary="Read where messages are sent",
-            description="通知的设置：自动停止点击、点击中出错或设备断开时，往飞书群的自定义机器人发一条消息。"
+            description="通知的设置：大怪盈亏达标、自动停止点击、点击中出错或设备断开时，往飞书群的自定义机器人发一条消息。"
                         "存在数据目录的 notify.json 里，和可调参数分开（恢复默认参数不动它）。")
 def get_notify(state: StateDep) -> WhackNotifyResponse:
     return _notify_response(state)
