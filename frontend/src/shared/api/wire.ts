@@ -1646,12 +1646,12 @@ export interface WhackUncertainFramesResponseWire {
   other_reason: number
 }
 
-/** GET、PUT /api/whack/notify 和 POST /api/whack/notify/test：把打地鼠的事发到钉钉的设置。 */
+/** GET、PUT /api/whack/notify 和 POST /api/whack/notify/test：把打地鼠的事发到飞书的设置。 */
 export interface WhackNotifyWire {
-  /** 钉钉群自定义机器人的 Webhook 地址；空的：不发。 */
-  dingtalk_webhook: string
-  /** 机器人的安全设置选了「加签」时的密钥（SEC 开头）；没选就空着。 */
-  dingtalk_secret: string
+  /** 飞书群自定义机器人的 Webhook 地址；空的：不发。 */
+  feishu_webhook: string
+  /** 机器人的安全设置开了「签名校验」时的密钥；没开就空着。 */
+  feishu_secret: string
   /** 自动停止点击时发一条。 */
   on_stop: boolean
   /** 点击中出错、设备断开时发一条。 */
@@ -1683,28 +1683,28 @@ export type WhackNotifyPatchWire = Partial<WhackNotifyWire>
 
 /** POST /api/whack/notify/test：用这里给的地址和密钥发，没给的用存着的。 */
 export interface WhackNotifyTestRequestWire {
-  dingtalk_webhook?: string
-  dingtalk_secret?: string
+  feishu_webhook?: string
+  feishu_secret?: string
 }
 
 /**
- * 钉钉遥控（GET / PUT /api/whack/remote）：在钉钉里给机器人发一句话，后端照着做再回一句。机器人是钉钉「企业内部应用」
- * 的机器人（Stream 模式），和发通知的群机器人不是一个。设置存在数据目录的 remote.json 里，和可调参数分开。
+ * 飞书遥控（GET / PUT /api/whack/remote）：在飞书里给机器人发一句话，后端照着做再回一句。机器人是飞书「企业自建应用」
+ * 的机器人（用长连接收消息），和发通知的群机器人不是一个。设置存在数据目录的 remote.json 里，和可调参数分开。
  */
 export interface WhackRemoteUserWire {
-  /** 钉钉给的 senderStaffId。 */
+  /** 飞书给的 open_id（这个人在这个应用下的 ID）。 */
   id: string
-  /** 当时的昵称，只是给人看的。 */
+  /** 当时问到的名字，只是给人看的；没问到是空的。 */
   name?: string
 }
 
 export interface WhackRemoteWire {
-  /** 开着：后端连着钉钉收指令。 */
+  /** 开着：后端连着飞书收指令。 */
   enabled: boolean
-  /** 钉钉应用的 Client ID（原来叫 AppKey）。 */
-  client_id: string
-  /** 钉钉应用的 Client Secret（原来叫 AppSecret）。 */
-  client_secret: string
+  /** 飞书应用的 App ID（cli_ 开头）。 */
+  app_id: string
+  /** 飞书应用的 App Secret。 */
+  app_secret: string
   /** 允许发指令的人；别人发来的一概不做。 */
   users: WhackRemoteUserWire[]
 }
@@ -1735,6 +1735,13 @@ export interface WhackRemoteHeardWire {
   reply: string
 }
 
+/** 最近一句没回出去的话：指令照做了，只是飞书里看不到回答。 */
+export interface WhackRemoteUnsentWire {
+  at: string
+  /** 没回出去的原因。 */
+  error: string
+}
+
 /** 能发的一种指令：页面上的指令表照它画，后端加一种这里就多一行。 */
 export interface WhackRemoteCommandWire {
   /** 归在哪一类：查看、点击、设备、动作、倍率。 */
@@ -1752,6 +1759,8 @@ export interface WhackRemoteResponseWire {
   pending?: WhackRemotePendingWire | null
   /** 后端启动以来最近的指令，最新的在前，最多 20 条。 */
   recent: WhackRemoteHeardWire[]
+  /** 最近一句回话没发出去时是它；之后回成了一句就又是 null。 */
+  unsent?: WhackRemoteUnsentWire | null
   /** 能发哪些指令，按类排好了。 */
   commands: WhackRemoteCommandWire[]
 }

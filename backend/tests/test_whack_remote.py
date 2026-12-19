@@ -1,8 +1,10 @@
-"""用钉钉给打地鼠发指令：和钉钉的连接怎么说话（app.clients.dingtalk_stream）、一句话怎么认成指令和怎么做
-（app.services.whack.remote）、页面用的两个接口。这里从不真的连钉钉：要连接、连上、回话那几步都换成了假的。"""
+"""用飞书给打地鼠发指令：和飞书的长连接怎么说话（app.clients.feishu_ws）、回话和问名字怎么调接口
+（app.clients.feishu.App）、一句话怎么认成指令和怎么做（app.services.whack.remote）、页面用的几个接口。
+这里从不真的连飞书：要连接、连上、回话、问名字那几步都换成了假的。"""
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import queue
@@ -14,9 +16,9 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
-from app.clients import dingtalk_stream
-from app.clients.dingtalk import DingTalkError
-from app.clients.dingtalk_stream import BOT_TOPIC, BotMessage, StreamClient, StreamError
+from app.clients import feishu, feishu_ws
+from app.clients.feishu import FeishuError
+from app.clients.feishu_ws import CONTROL, DATA, BotMessage, Endpoint, Frame, WsClient, WsError
 from app.services.whack.config import ConfigFiles
 from app.services.whack.remote import (
     COMMANDS,
@@ -36,147 +38,338 @@ from tests.test_whack_notify import logs_on
 from tests.test_whack_stake import LONG, StakeCase
 from tests.whack_support import DOG, MOUSE, FakeGame, GameDetector, Spawn
 
-ENDPOINT = "wss://wss-open-connection.dingtalk.com:443/connect"
-SESSION = "https://oapi.dingtalk.com/robot/sendBySession?session=0123456789abcdef"
-OK = b'{"errcode":0,"errmsg":"ok"}'
+SERVICE = 33554678
+URL = ("wss://msg-frontier.feishu.cn/ws/v2?fpid=493&aid=552564&device_id=7000000000000000001&access_key=k"
+       f"&service_id={SERVICE}&ticket=t")
+MESSAGE_ID = "om_0123456789abcdef"
 
-# 钉钉发来的一条机器人消息里的 data（照官方 SDK 认的那些字段）
-BOT_DATA = {
-    "conversationId": "cidABC==", "chatbotCorpId": "dingcorp", "chatbotUserId": "$:LWCP_v1:$bot", "msgId": "msg-1",
-    "senderNick": "老板", "isAdmin": True, "senderStaffId": "manager42", "sessionWebhookExpiredTime": 1700005400000,
-    "createAt": 1700000000000, "senderCorpId": "dingcorp", "conversationType": "1", "senderId": "$:LWCP_v1:$sender",
-    "sessionWebhook": SESSION, "text": {"content": " 状态 "}, "robotCode": "dingrobot", "msgtype": "text",
+# 飞书送来的一条「接收消息」事件（照飞书文档里 im.message.receive_v1 的样子）
+EVENT = {
+    "schema": "2.0",
+    "header": {"event_id": "ev-1", "event_type": "im.message.receive_v1", "create_time": "1700000000100",
+               "token": "", "app_id": "cli_app", "tenant_key": "tenant"},
+    "event": {
+        "sender": {"sender_id": {"union_id": "on_boss", "user_id": "ou_boss", "open_id": "ou_boss"},
+                   "sender_type": "user", "tenant_key": "tenant"},
+        "message": {"message_id": MESSAGE_ID, "create_time": "1700000000000", "chat_id": "oc_chat", "chat_type": "p2p",
+                    "message_type": "text", "content": json.dumps({"text": " 状态 "}, ensure_ascii=False)},
+    },
 }
 
 
-def frame(kind: str, topic: str, data: object, message_id: str = "m-1") -> str:
-    return json.dumps({"specVersion": "1.0", "type": kind,
-                       "headers": {"appId": "app", "connectionId": "c", "contentType": "application/json",
-                                   "messageId": message_id, "time": "1700000000000", "topic": topic},
-                       "data": json.dumps(data)})
+def event(**message: object) -> dict:
+    """EVENT，消息里的这几项换掉。"""
+    changed = copy.deepcopy(EVENT)
+    changed["event"]["message"].update(message)
+    return changed
+
+
+def packed(data: object) -> bytes:
+    return json.dumps(data, ensure_ascii=False).encode("utf-8")
+
+
+def data_frame(payload: bytes, *, kind: str = "event", message_id: str = "m-1", total: int = 1, index: int = 0) -> bytes:
+    """飞书送来的一帧数据。"""
+    headers = [("type", kind), ("message_id", message_id), ("sum", str(total)), ("seq", str(index)), ("trace_id", "t")]
+    return Frame(seq_id=7, log_id=9, service=SERVICE, method=DATA, headers=headers, payload_type="json",
+                 payload=payload).encode()
+
+
+def pong(config: object = None) -> bytes:
+    return Frame(service=SERVICE, method=CONTROL, headers=[("type", "pong")],
+                 payload=None if config is None else packed(config)).encode()
 
 
 def http_error(code: int, body: bytes = b"") -> urllib.error.HTTPError:
-    return urllib.error.HTTPError(dingtalk_stream.OPEN_URL, code, "x", None, io.BytesIO(body))  # type: ignore[arg-type]
+    return urllib.error.HTTPError(feishu.HOST, code, "x", None, io.BytesIO(body))  # type: ignore[arg-type]
 
 
-class StreamWordsCase(unittest.TestCase):
-    """要连接、认消息、回执、回话：每一步发出去和认回来的是什么。"""
+def answers(*replies: bytes | BaseException):
+    """假的请求：依次给出这些回答（是异常就抛），记下问了什么。"""
+    asked: list[tuple[str, object, dict]] = []
+    left = list(replies)
 
-    def test_asking_for_a_connection(self) -> None:
-        asked: list[tuple[str, dict]] = []
+    def post(url: str, body: bytes | None, headers: dict[str, str], timeout: float) -> bytes:
+        asked.append((url, None if body is None else json.loads(body), headers))
+        reply = left.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
 
-        def post(url: str, body: bytes, timeout: float) -> bytes:
-            asked.append((url, json.loads(body)))
-            return json.dumps({"endpoint": ENDPOINT, "ticket": "t+k/=1"}).encode()
+    return asked, post
 
-        url = dingtalk_stream.open_connection("dingapp", "s3cret", post=post)
-        self.assertEqual(url, ENDPOINT + "?ticket=t%2Bk%2F%3D1")
-        [(where, body)] = asked
-        self.assertEqual(where, "https://api.dingtalk.com/v1.0/gateway/connections/open")
-        self.assertEqual((body["clientId"], body["clientSecret"]), ("dingapp", "s3cret"))
-        self.assertEqual(body["subscriptions"], [{"type": "CALLBACK", "topic": "/v1.0/im/bot/messages/get"}])
-        self.assertNotIn("localIp", body)  # 官方 SDK 会带上本机地址；不是必须的，不往外说
 
-    def test_a_connection_that_is_not_given(self) -> None:
-        def refuses(error: BaseException):
-            def post(url: str, body: bytes, timeout: float) -> bytes:
-                raise error
-            return post
+class FrameCase(unittest.TestCase):
+    """长连接上的帧是 protobuf：对照的字节是用 google.protobuf 按同样的字段另外生成的（2026-12-19）。"""
 
-        # 2026-12-18 用编的凭据实际问到的回答
-        said = '{"requestid":"01A2","code":"authFailed","message":"鉴权失败"}'.encode()
-        with self.assertRaises(StreamError) as caught:
-            dingtalk_stream.open_connection("a", "b", post=refuses(http_error(401, said)))
-        self.assertTrue(caught.exception.fatal)
-        self.assertIn("Client ID 和 Client Secret", caught.exception.detail)
-        self.assertIn("鉴权失败", caught.exception.detail)
-        with self.assertRaises(StreamError) as caught:
-            dingtalk_stream.open_connection("a", "b", post=refuses(http_error(403, b"not json")))
-        self.assertTrue(caught.exception.fatal)
-        self.assertIn("HTTP 403", caught.exception.detail)
-        # 钉钉那边的毛病、路不通：过一会儿再试
-        for code in (429, 503):
-            with self.subTest(code=code), self.assertRaises(StreamError) as caught:
-                dingtalk_stream.open_connection("a", "b", post=refuses(http_error(code)))
-            self.assertFalse(caught.exception.fatal)
-        with self.assertRaises(StreamError) as caught:
-            dingtalk_stream.open_connection("a", "b", post=refuses(urllib.error.URLError("timed out")))
-        self.assertFalse(caught.exception.fatal)
-        self.assertIn("连不上钉钉（timed out）", caught.exception.detail)
+    PING = "0800100018f681801020002a0c0a0474797065120470696e67"
+    FULL = ("080110ffffffffffffffffff0118ffffffff0720012a0d0a047479706512056576656e742a110a0a6d6573736167655f6964"
+            "12036d2d312a080a0373756d1201312a080a037365711201302a0d0a0874726163655f696412017432003a046a736f6e4222"
+            "7b22736368656d61223a22322e30222c22e4b8ade69687223a22e78ab6e68081227d4a083230323631323139")
+    HEADERS = [("type", "event"), ("message_id", "m-1"), ("sum", "1"), ("seq", "0"), ("trace_id", "t")]
 
-    def test_an_answer_that_makes_no_sense(self) -> None:
-        for raw in (b"<html>", b"[]", b'{"endpoint":"wss://x"}', b'{"endpoint":"https://x","ticket":"t"}',
-                    b'{"endpoint":"wss://x","ticket":""}'):
-            with self.subTest(raw=raw), self.assertRaises(StreamError) as caught:
-                dingtalk_stream.open_connection("a", "b", post=lambda url, body, timeout, raw=raw: raw)
-            self.assertFalse(caught.exception.fatal)
+    def test_written_as_protobuf_writes_them(self) -> None:
+        self.assertEqual(feishu_ws.ping_frame(SERVICE).hex(), self.PING)
+        full = Frame(seq_id=1, log_id=2**64 - 1, service=2**31 - 1, method=DATA, headers=list(self.HEADERS),
+                     payload_encoding="", payload_type="json", payload='{"schema":"2.0","中文":"状态"}'.encode(),
+                     log_id_new="20261219")
+        self.assertEqual(full.encode().hex(), self.FULL)
 
-    def test_a_message_read(self) -> None:
-        message = dingtalk_stream.bot_message(BOT_DATA)
-        self.assertEqual(message, BotMessage(msg_id="msg-1", sender_id="manager42", sender_name="老板", kind="text",
-                                             text="状态", group=False, created_ms=1700000000000, reply_to=SESSION))
-        in_group = dingtalk_stream.bot_message({**BOT_DATA, "conversationType": "2", "text": {"content": " 开始"}})
-        self.assertEqual((in_group.group, in_group.text), (True, "开始"))
-        # 不是组织里的人：没有 senderStaffId，按 senderId 认
-        outsider = dingtalk_stream.bot_message({key: value for key, value in BOT_DATA.items() if key != "senderStaffId"})
-        self.assertEqual(outsider.sender_id, "$:LWCP_v1:$sender")
-        picture = dingtalk_stream.bot_message({**BOT_DATA, "msgtype": "picture", "content": {"downloadCode": "x"}})
-        self.assertEqual((picture.kind, picture.text), ("picture", ""))
-        self.assertIsNone(dingtalk_stream.bot_message({**BOT_DATA, "sessionWebhook": ""}))
-        self.assertIsNone(dingtalk_stream.bot_message({"text": {"content": "开始"}}))
-        self.assertIsNone(dingtalk_stream.bot_message(["开始"]))
+    def test_read_back(self) -> None:
+        ping = Frame.decode(bytes.fromhex(self.PING))
+        self.assertEqual((ping.service, ping.method, ping.headers, ping.payload), (SERVICE, CONTROL, [("type", "ping")], None))
+        full = Frame.decode(bytes.fromhex(self.FULL))
+        self.assertEqual((full.seq_id, full.log_id, full.service, full.method), (1, 2**64 - 1, 2**31 - 1, DATA))
+        self.assertEqual(full.headers, self.HEADERS)
+        self.assertEqual((full.header("message_id"), full.header("nothing")), ("m-1", None))
+        self.assertEqual((full.payload_encoding, full.payload_type, full.log_id_new), ("", "json", "20261219"))
+        self.assertEqual(json.loads(full.payload), {"schema": "2.0", "中文": "状态"})
+        self.assertEqual(full.encode().hex(), self.FULL)
+        # 负的 int32：十个字节的补码
+        self.assertEqual(Frame.decode(Frame(service=-7, method=-1).encode()).service, -7)
+
+    def test_fields_that_are_not_known_are_kept(self) -> None:
+        raw = bytes.fromhex(self.FULL) + bytes([0x50, 0x2A]) + bytes([0x5A, 0x02, 0x68, 0x69])
+        self.assertEqual(Frame.decode(raw).encode(), raw)
+
+    def test_what_is_not_a_frame(self) -> None:
+        for raw in (b"\x08", b"\x2a\x05ab", b"\x0f", b"\xff" * 12, "不是帧".encode()):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                Frame.decode(raw)
 
     def test_the_receipt(self) -> None:
-        receipt = json.loads(dingtalk_stream.ack(json.loads(frame("CALLBACK", BOT_TOPIC, {}, "m-9")), {"response": "OK"}))
-        self.assertEqual(receipt["code"], 200)
-        self.assertEqual(receipt["headers"], {"contentType": "application/json", "messageId": "m-9"})
-        self.assertEqual(json.loads(receipt["data"]), {"response": "OK"})  # data 又包了一层
+        got = Frame.decode(bytes.fromhex(self.FULL))
+        back = Frame.decode(feishu_ws.receipt(got))
+        self.assertEqual(back.payload, b'{"code":200}')
+        self.assertEqual(back.headers, [*self.HEADERS, ("biz_rt", "0")])
+        self.assertEqual((back.seq_id, back.log_id, back.service, back.method, back.payload_type, back.log_id_new),
+                         (got.seq_id, got.log_id, got.service, got.method, got.payload_type, got.log_id_new))
+        self.assertEqual(got.headers, self.HEADERS)  # 收到的那一帧没被改
+
+
+class WsWordsCase(unittest.TestCase):
+    """要连接、认消息：每一步发出去和认回来的是什么。"""
+
+    def test_asking_for_a_connection(self) -> None:
+        config = {"ReconnectCount": -1, "ReconnectInterval": 120, "ReconnectNonce": 30, "PingInterval": 90}
+        asked, post = answers(packed({"code": 0, "msg": "ok", "data": {"URL": URL, "ClientConfig": config}}),
+                              packed({"code": 0, "data": {"URL": URL}}),
+                              packed({"code": 0, "data": {"URL": URL, "ClientConfig": {"PingInterval": 1}}}))
+        self.assertEqual(feishu_ws.open_connection("cli_app", "s3cret", post=post), Endpoint(URL, SERVICE, 90.0))
+        [(where, body, headers)] = asked
+        self.assertEqual(where, "https://open.feishu.cn/callback/ws/endpoint")
+        self.assertEqual(body, {"AppID": "cli_app", "AppSecret": "s3cret"})
+        self.assertEqual(headers, {"locale": "zh"})
+        # 飞书没说隔多久发一次 ping：按官方 SDK 的两分钟；说得太短的不照办
+        self.assertEqual(feishu_ws.open_connection("cli_app", "s3cret", post=post).ping_s, 120.0)
+        self.assertEqual(feishu_ws.open_connection("cli_app", "s3cret", post=post).ping_s, 5.0)
+
+    def test_a_connection_that_is_not_given(self) -> None:
+        def refused(code: int, msg: str) -> bytes:
+            return packed({"code": code, "msg": msg, "data": {"URL": ""}})
+
+        # 2026-12-19 用编的凭据实际问到的三种回答（都是 HTTP 200）
+        for code, msg in ((1000040345, "app_id or app_secret is invalid"), (1000040346, "app_id is invalid"),
+                          (1000040344, "app_id or app_secret is null")):
+            with self.subTest(code=code), self.assertRaises(WsError) as caught:
+                feishu_ws.open_connection("a", "b", post=answers(refused(code, msg))[1])
+            self.assertTrue(caught.exception.fatal)
+            self.assertIn("App ID 和 App Secret", caught.exception.detail)
+            self.assertIn(msg, caught.exception.detail)
+        with self.assertRaises(WsError) as caught:
+            feishu_ws.open_connection("a", "b", post=answers(refused(1000040399, "something new"))[1])
+        self.assertTrue(caught.exception.fatal)
+        self.assertIn("something new", caught.exception.detail)
+        # 飞书那边的毛病、路不通：过一会儿再试
+        for reply in (refused(1000040343, "internal error"), refused(1, "system busy"), http_error(503),
+                      http_error(429, b"slow down")):
+            with self.subTest(reply=reply), self.assertRaises(WsError) as caught:
+                feishu_ws.open_connection("a", "b", post=answers(reply)[1])
+            self.assertFalse(caught.exception.fatal)
+        with self.assertRaises(WsError) as caught:
+            feishu_ws.open_connection("a", "b", post=answers(urllib.error.URLError("timed out"))[1])
+        self.assertFalse(caught.exception.fatal)
+        self.assertIn("连不上飞书（timed out）", caught.exception.detail)
+
+    def test_an_answer_that_makes_no_sense(self) -> None:
+        for raw in (b"<html>", b"[]", b"{}", b'{"code":"0","data":{"URL":"wss://x?service_id=1"}}', b'{"code":0}',
+                    b'{"code":0,"data":{"URL":"https://x?service_id=1"}}', b'{"code":0,"data":{"URL":"wss://x"}}',
+                    b'{"code":0,"data":{"URL":"wss://x?service_id=abc"}}', b'{"code":0,"data":[1]}'):
+            with self.subTest(raw=raw), self.assertRaises(WsError) as caught:
+                feishu_ws.open_connection("a", "b", post=answers(raw)[1])
+            self.assertFalse(caught.exception.fatal)
+            self.assertIn("看不懂", caught.exception.detail)
+
+    def test_a_handshake_that_is_refused(self) -> None:
+        many = feishu_ws.handshake_refusal(400, {"handshake-status": "514", "handshake-msg": "too many connections",
+                                                 "handshake-autherrcode": "1000040350"})
+        self.assertTrue(many.fatal)
+        self.assertIn("长连接数到上限了", many.detail)
+        self.assertIn("too many connections", many.detail)
+        forbidden = feishu_ws.handshake_refusal(403, {"handshake-status": "403", "handshake-msg": "forbidden"})
+        self.assertTrue(forbidden.fatal)
+        # 别的：重新要一条连接再来
+        expired = feishu_ws.handshake_refusal(400, {"handshake-status": "514", "handshake-msg": "ticket expired",
+                                                    "handshake-autherrcode": "1000040351"})
+        self.assertFalse(expired.fatal)
+        self.assertIn("ticket expired", expired.detail)
+        plain = feishu_ws.handshake_refusal(502, None)
+        self.assertEqual((plain.fatal, plain.detail), (False, "飞书的消息通道没有接受这次连接（HTTP 502）"))
+
+    def test_a_message_read(self) -> None:
+        message = feishu_ws.bot_message(EVENT)
+        self.assertEqual(message, BotMessage(msg_id=MESSAGE_ID, sender_id="ou_boss", kind="text", text="状态",
+                                             group=False, created_ms=1700000000000, reply_to=MESSAGE_ID))
+        # 群里 @机器人：@ 的那一段是个记号，去掉
+        mentions = [{"key": "@_user_1", "id": {"open_id": "ou_bot"}, "name": "打地鼠"}]
+        in_group = feishu_ws.bot_message(event(chat_type="group", mentions=mentions,
+                                               content=json.dumps({"text": "@_user_1 倍率  5万"}, ensure_ascii=False)))
+        self.assertEqual((in_group.group, in_group.text), (True, "倍率 5万"))
+        # 群里没有 @ 任何人的话不是对机器人说的
+        self.assertIsNone(feishu_ws.bot_message(event(chat_type="group")))
+        picture = feishu_ws.bot_message(event(message_type="image", content='{"image_key":"img_1"}'))
+        self.assertEqual((picture.kind, picture.text), ("image", ""))
+        self.assertEqual(feishu_ws.bot_message(event(content="不是 JSON")).text, "")
+        self.assertIsNone(feishu_ws.bot_message(event(create_time="很久以前")).created_ms)
+        self.assertIsNone(feishu_ws.bot_message(event(message_id="")))
+        by_app = copy.deepcopy(EVENT)
+        by_app["event"]["sender"]["sender_type"] = "app"
+        self.assertIsNone(feishu_ws.bot_message(by_app))
+        nobody = copy.deepcopy(EVENT)
+        del nobody["event"]["sender"]["sender_id"]["open_id"]
+        self.assertIsNone(feishu_ws.bot_message(nobody))
+        other = copy.deepcopy(EVENT)
+        other["header"]["event_type"] = "im.chat.updated_v1"
+        self.assertIsNone(feishu_ws.bot_message(other))
+        self.assertIsNone(feishu_ws.bot_message(["状态"]))
+        self.assertIsNone(feishu_ws.bot_message(None))
+
+
+TOKEN = packed({"code": 0, "msg": "ok", "tenant_access_token": "t-1", "expire": 7200})
+SENT = packed({"code": 0, "msg": "success", "data": {"message_id": "om_reply"}})
+
+
+class AppCase(unittest.TestCase):
+    """拿着应用的凭据调开放接口：换 token、回一句话、问一个人的名字。"""
 
     def test_answering(self) -> None:
-        sent: list[tuple[str, dict]] = []
+        asked, post = answers(TOKEN, SENT, SENT)
+        app = feishu.App("cli_app", "s3cret", post=post)
+        app.reply_text(MESSAGE_ID, "开始点击了。")
+        app.reply_text(MESSAGE_ID, "已停止点击。")
+        self.assertEqual(asked[0], ("https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+                                    {"app_id": "cli_app", "app_secret": "s3cret"}, {}))
+        where, body, headers = asked[1]
+        self.assertEqual(where, f"https://open.feishu.cn/open-apis/im/v1/messages/{MESSAGE_ID}/reply")
+        self.assertEqual(body, {"msg_type": "text", "content": '{"text": "开始点击了。"}'})  # content 又包了一层
+        self.assertEqual(headers, {"Authorization": "Bearer t-1"})
+        self.assertEqual(len(asked), 3)  # token 只换了一次
+        self.assertEqual(json.loads(asked[2][1]["content"]), {"text": "已停止点击。"})
 
-        def post(url: str, body: bytes, timeout: float) -> bytes:
-            sent.append((url, json.loads(body)))
-            return OK
+    def test_the_message_id_cannot_lead_elsewhere(self) -> None:
+        asked, post = answers(TOKEN, SENT)
+        feishu.App("cli_app", "s3cret", post=post).reply_text("om/../../x?y=1", "x")
+        self.assertEqual(asked[1][0], "https://open.feishu.cn/open-apis/im/v1/messages/om%2F..%2F..%2Fx%3Fy%3D1/reply")
 
-        dingtalk_stream.reply_text(SESSION, "开始点击了。", post=post)
-        self.assertEqual(sent, [(SESSION, {"msgtype": "text", "text": {"content": "开始点击了。"}})])
-        # 只往钉钉自己的地址回
-        for elsewhere in ("https://example.com/robot/sendBySession?session=1", "http://oapi.dingtalk.com/x",
-                          "https://oapi.dingtalk.com.example.com/x", "https://notdingtalk.com/x", ""):
-            with self.subTest(url=elsewhere), self.assertRaises(DingTalkError):
-                dingtalk_stream.reply_text(elsewhere, "x", post=post)
-        self.assertEqual(len(sent), 1)
-        with self.assertRaises(DingTalkError) as caught:
-            dingtalk_stream.reply_text(SESSION, "x", post=lambda url, body, timeout: b'{"errcode":300001,"errmsg":"session expired"}')
-        self.assertIn("session expired", caught.exception.detail)
+    def test_a_token_is_kept_until_it_is_about_to_run_out(self) -> None:
+        now = [1000.0]
+        asked, post = answers(TOKEN, SENT, SENT, packed({"code": 0, "tenant_access_token": "t-2", "expire": 7200}), SENT)
+        app = feishu.App("cli_app", "s3cret", post=post, clock=lambda: now[0])
+        app.reply_text(MESSAGE_ID, "一")
+        now[0] += 6800  # 还剩六分多钟
+        app.reply_text(MESSAGE_ID, "二")
+        now[0] += 200  # 剩不到五分钟：换新的
+        app.reply_text(MESSAGE_ID, "三")
+        self.assertEqual([headers.get("Authorization") for _, _, headers in asked],
+                         [None, "Bearer t-1", "Bearer t-1", None, "Bearer t-2"])
+
+    def test_a_token_that_is_no_longer_taken_is_changed_once(self) -> None:
+        # 2026-12-19 用编的 token 实际问到的回答：HTTP 400，JSON 里带着 code
+        gone = http_error(400, packed({"code": 99991663, "msg": "Invalid access token for authorization."}))
+        asked, post = answers(TOKEN, gone, packed({"code": 0, "tenant_access_token": "t-2", "expire": 7200}), SENT)
+        feishu.App("cli_app", "s3cret", post=post).reply_text(MESSAGE_ID, "x")
+        self.assertEqual([headers.get("Authorization") for _, _, headers in asked], [None, "Bearer t-1", None, "Bearer t-2"])
+        # 换了还是不认：不再试，照实说
+        again = http_error(400, packed({"code": 99991663, "msg": "Invalid access token for authorization."}))
+        asked, post = answers(TOKEN, again, TOKEN, http_error(400, packed({"code": 99991663, "msg": "still"})))
+        with self.assertRaises(FeishuError) as caught:
+            feishu.App("cli_app", "s3cret", post=post).reply_text(MESSAGE_ID, "x")
+        self.assertIn("99991663", caught.exception.detail)
+        self.assertEqual(len(asked), 4)
+
+    def test_what_stops_an_answer(self) -> None:
+        denied = http_error(400, packed({
+            "code": 99991672,
+            "msg": "Access denied. One of the following scopes is required: [im:message, im:message:send_as_bot]." + "x" * 500,
+        }))
+        with self.assertRaises(FeishuError) as caught:
+            feishu.App("cli_app", "s3cret", post=answers(TOKEN, denied)[1]).reply_text(MESSAGE_ID, "x")
+        self.assertIn("以应用的身份发消息", caught.exception.detail)
+        self.assertIn("im:message:send_as_bot", caught.exception.detail)
+        self.assertLess(len(caught.exception.detail), 400)  # 飞书那句很长的原话只抄开头
+        with self.assertRaises(FeishuError) as caught:
+            feishu.App("cli_app", "s3cret", post=answers(TOKEN, packed({"code": 230002, "msg": "Bot/User can NOT be out of the chat."}))[1]
+                       ).reply_text(MESSAGE_ID, "x")
+        self.assertIn("没有收下这句回话", caught.exception.detail)
+        self.assertIn("230002", caught.exception.detail)
+        # 2026-12-19 用编的凭据实际问到的回答
+        with self.assertRaises(FeishuError) as caught:
+            feishu.App("cli_x", "y", post=answers(packed({"code": 10014, "msg": "app id not exists"}))[1]).reply_text(MESSAGE_ID, "x")
+        self.assertIn("飞书不认这组 App ID 和 App Secret", caught.exception.detail)
+        self.assertIn("app id not exists", caught.exception.detail)
+        for reply, said in ((urllib.error.URLError("timed out"), "连不上飞书"), (http_error(502, b"<html>"), "HTTP 502"),
+                            (b"{}", "看不懂")):
+            with self.subTest(said=said), self.assertRaises(FeishuError) as caught:
+                feishu.App("cli_app", "s3cret", post=answers(reply)[1]).reply_text(MESSAGE_ID, "x")
+            self.assertIn(said, caught.exception.detail)
+
+    def test_asking_for_a_name(self) -> None:
+        asked, post = answers(TOKEN, packed({"code": 0, "data": {"user": {"open_id": "ou_boss", "name": " 老板 "}}}),
+                              packed({"code": 0, "data": {"user": {"open_id": "ou_boss"}}}),
+                              http_error(400, packed({"code": 41050, "msg": "no user authority error"})))
+        app = feishu.App("cli_app", "s3cret", post=post)
+        self.assertEqual(app.user_name("ou_boss"), "老板")
+        where, body, headers = asked[1]
+        self.assertEqual(where, "https://open.feishu.cn/open-apis/contact/v3/users/ou_boss?user_id_type=open_id")
+        self.assertEqual((body, headers), (None, {"Authorization": "Bearer t-1"}))  # 没有请求体：GET
+        self.assertEqual(app.user_name("ou_boss"), "")  # 飞书没给名字
+        with self.assertRaises(FeishuError) as caught:
+            app.user_name("ou_boss")
+        self.assertIn("no user authority error", caught.exception.detail)
 
 
 class FakeSocket:
-    """假的连接：frames 里的东西挨个被收走；收到 StreamError 就抛它（断了）。"""
+    """假的连接：frames 里的东西挨个被收走；收到 WsError 就抛它（断了）。发出去的帧记在 sent 里。"""
 
-    def __init__(self, *frames: str | StreamError) -> None:
-        self.incoming: queue.Queue[str | StreamError] = queue.Queue()
+    def __init__(self, *frames: bytes | WsError) -> None:
+        self.incoming: queue.Queue[bytes | WsError] = queue.Queue()
         for one in frames:
             self.incoming.put(one)
-        self.sent: list[dict] = []
+        self.sent: list[Frame] = []
         self.closed = threading.Event()
 
-    def recv(self, timeout: float) -> str | None:
+    def recv(self, timeout: float) -> bytes | None:
         try:
             item = self.incoming.get(timeout=min(timeout, 0.02))
         except queue.Empty:
             return None
-        if isinstance(item, StreamError):
+        if isinstance(item, WsError):
             raise item
         return item
 
-    def send(self, text: str) -> None:
-        self.sent.append(json.loads(text))
+    def send(self, data: bytes) -> None:
+        self.sent.append(Frame.decode(data))
 
     def close(self) -> None:
         self.closed.set()
+
+    @property
+    def pings(self) -> list[Frame]:
+        return [frame for frame in self.sent if frame.method == CONTROL]
+
+    @property
+    def receipts(self) -> list[Frame]:
+        return [frame for frame in self.sent if frame.method == DATA]
 
 
 def wait_until(check, timeout: float = 5.0) -> bool:
@@ -188,32 +381,33 @@ def wait_until(check, timeout: float = 5.0) -> bool:
     return bool(check())
 
 
-class StreamClientCase(unittest.TestCase):
-    """一直连着的那个线程：收到的回执、交出去的消息，断了、被叫换连接、凭据不对时怎么办。"""
+class WsClientCase(unittest.TestCase):
+    """一直连着的那个线程：发的心跳、回的回执、交出去的消息，断了、凭据不对时怎么办。"""
 
     def setUp(self) -> None:
-        patcher = mock.patch.object(dingtalk_stream, "_RETRY_S", (0.02, 0.02, 0.02, 0.02))
+        patcher = mock.patch.object(feishu_ws, "_RETRY_S", (0.02, 0.02, 0.02, 0.02))
         patcher.start()
         self.addCleanup(patcher.stop)
         self.messages: list[BotMessage] = []
         self.states: list[tuple[str, str | None]] = []
         self.opened: list[tuple[str, str]] = []
         self.sockets: list[FakeSocket] = []
-        self.client = StreamClient("dingapp", "s3cret", on_message=self.messages.append,
-                                   on_state=lambda state, error: self.states.append((state, error)))
+        self.client = WsClient("cli_app", "s3cret", on_message=self.messages.append,
+                               on_state=lambda state, error: self.states.append((state, error)))
         self.addCleanup(self.client.stop)
 
-    def serve(self, *sockets: FakeSocket | StreamError) -> None:
+    def serve(self, *sockets: FakeSocket | WsError, ping_s: float = 120.0) -> None:
         """要连接时依次给出这些；用完了以后的每一次都连不上（不致命）。"""
         ready = list(sockets)
 
-        def open_connection(client_id: str, client_secret: str) -> str:
-            self.opened.append((client_id, client_secret))
-            return ENDPOINT + "?ticket=t"
+        def open_connection(app_id: str, app_secret: str) -> Endpoint:
+            self.opened.append((app_id, app_secret))
+            return Endpoint(URL, SERVICE, ping_s)
 
         def connect(url: str):
-            item = ready.pop(0) if ready else StreamError("没有了")
-            if isinstance(item, StreamError):
+            self.assertEqual(url, URL)
+            item = ready.pop(0) if ready else WsError("没有了")
+            if isinstance(item, WsError):
                 raise item
             self.sockets.append(item)
             return item
@@ -222,35 +416,63 @@ class StreamClientCase(unittest.TestCase):
         self.client.start()
 
     def test_a_message_is_acknowledged_and_handed_over(self) -> None:
-        socket = FakeSocket(frame("SYSTEM", "ping", {"opaque": "abc"}, "m-1"), frame("CALLBACK", BOT_TOPIC, BOT_DATA, "m-2"),
-                            frame("CALLBACK", "/v1.0/card/instances/callback", {"x": 1}, "m-3"), "not json", "[1]")
+        other = copy.deepcopy(EVENT)
+        other["header"]["event_type"] = "im.chat.updated_v1"
+        socket = FakeSocket(pong(), data_frame(packed(EVENT), message_id="m-2"),
+                            data_frame(packed({"x": 1}), kind="card", message_id="m-3"), b"\xff\xff",
+                            data_frame(b"not json", message_id="m-4"), data_frame(packed(other), message_id="m-5"))
         self.serve(socket)
-        self.assertTrue(wait_until(lambda: len(socket.sent) == 3))
-        self.assertEqual(self.opened[0], ("dingapp", "s3cret"))
+        self.assertTrue(wait_until(lambda: len(socket.receipts) == 3))
+        self.assertEqual(self.opened[0], ("cli_app", "s3cret"))
         self.assertEqual(self.states[:2], [("connecting", None), ("connected", None)])
-        self.assertEqual([(ack["code"], ack["headers"]["messageId"]) for ack in socket.sent],
-                         [(200, "m-1"), (200, "m-2"), (200, "m-3")])
-        self.assertEqual(json.loads(socket.sent[0]["data"]), {"opaque": "abc"})  # ping 带的原样回去
-        self.assertEqual([(message.sender_id, message.text) for message in self.messages], [("manager42", "状态")])
+        # 连上就先发一帧心跳
+        first = socket.sent[0]
+        self.assertEqual((first.method, first.service, first.headers), (CONTROL, SERVICE, [("type", "ping")]))
+        # 事件都回执（卡片回调不回）：同一帧送回去，内容换成 code 200
+        self.assertEqual([frame.header("message_id") for frame in socket.receipts], ["m-2", "m-4", "m-5"])
+        receipt = socket.receipts[0]
+        self.assertEqual((receipt.payload, receipt.header("biz_rt"), receipt.header("type")), (b'{"code":200}', "0", "event"))
+        self.assertEqual((receipt.seq_id, receipt.log_id, receipt.service), (7, 9, SERVICE))
+        # 只有发给机器人的消息交出去
+        self.assertEqual([(message.sender_id, message.text) for message in self.messages], [("ou_boss", "状态")])
 
-    def test_told_to_reconnect(self) -> None:
-        first, second = FakeSocket(frame("SYSTEM", "disconnect", {"reason": "x"})), FakeSocket()
-        self.serve(first, second)
-        self.assertTrue(wait_until(lambda: len(self.sockets) == 2))
-        self.assertTrue(first.closed.is_set())
-        self.assertEqual(len(first.sent), 1)  # 叫换连接的那一帧也回执了
-        self.assertEqual(self.states[-1], ("connected", None))
+    def test_a_message_that_comes_in_pieces(self) -> None:
+        whole = packed(event(content=json.dumps({"text": "倍率 5万"}, ensure_ascii=False)))
+        cut = [whole[:40], whole[40:200], whole[200:]]
+        socket = FakeSocket(data_frame(cut[2], message_id="m-1", total=3, index=2),
+                            data_frame(cut[0], message_id="m-1", total=3, index=0),
+                            data_frame(packed(EVENT), message_id="m-2"),  # 中间夹着另一条
+                            data_frame(cut[1], message_id="m-1", total=3, index=1),
+                            data_frame(cut[1], message_id="m-9", total=3, index=7))  # 不像话的：不要
+        self.serve(socket)
+        self.assertTrue(wait_until(lambda: len(self.messages) == 2))
+        self.assertEqual([message.text for message in self.messages], ["状态", "倍率 5万"])
+        time.sleep(0.1)
+        self.assertEqual([frame.header("message_id") for frame in socket.receipts], ["m-2", "m-1"])  # 收齐了才回执，只回一次
+
+    def test_pings_go_on_and_the_pace_is_what_feishu_says(self) -> None:
+        socket = FakeSocket()
+        self.serve(socket, ping_s=0.05)
+        self.assertTrue(wait_until(lambda: len(socket.pings) >= 4))
+        self.assertEqual(socket.receipts, [])
+        # 飞书在 pong 里说了新的间隔：照新的来
+        socket.incoming.put(pong({"ReconnectCount": -1, "ReconnectInterval": 120, "ReconnectNonce": 30, "PingInterval": 300}))
+        time.sleep(0.3)
+        count = len(socket.pings)
+        time.sleep(0.4)
+        self.assertEqual(len(socket.pings), count)
 
     def test_a_dropped_connection_is_made_again(self) -> None:
-        first, second = FakeSocket(StreamError("和钉钉的连接断了")), FakeSocket(frame("CALLBACK", BOT_TOPIC, BOT_DATA))
-        self.serve(StreamError("连不上钉钉"), first, second)
+        first, second = FakeSocket(WsError("和飞书的连接断了")), FakeSocket(data_frame(packed(EVENT)))
+        self.serve(WsError("连不上飞书"), first, second)
         self.assertTrue(wait_until(lambda: len(self.messages) == 1))
-        self.assertEqual(self.states[:3], [("connecting", None), ("failed", "连不上钉钉"), ("connecting", None)])
+        self.assertEqual(self.states[:3], [("connecting", None), ("failed", "连不上飞书"), ("connecting", None)])
         self.assertTrue(first.closed.is_set())
+        self.assertEqual(len(self.opened), 3)  # 每次都重新要一条连接
 
     def test_wrong_credentials_are_not_tried_again(self) -> None:
-        self.serve(StreamError("钉钉不认这组 Client ID 和 Client Secret", fatal=True), FakeSocket())
-        self.assertTrue(wait_until(lambda: ("failed", "钉钉不认这组 Client ID 和 Client Secret") in self.states))
+        self.serve(WsError("飞书不认这组 App ID 和 App Secret", fatal=True), FakeSocket())
+        self.assertTrue(wait_until(lambda: ("failed", "飞书不认这组 App ID 和 App Secret") in self.states))
         time.sleep(0.15)
         self.assertEqual((len(self.opened), self.sockets), (1, []))
 
@@ -260,10 +482,10 @@ class StreamClientCase(unittest.TestCase):
             raise RuntimeError("boom")
 
         self.client._on_message = explode
-        socket = FakeSocket(frame("CALLBACK", BOT_TOPIC, BOT_DATA, "m-1"), frame("CALLBACK", BOT_TOPIC, BOT_DATA, "m-2"))
+        socket = FakeSocket(data_frame(packed(EVENT), message_id="m-1"), data_frame(packed(EVENT), message_id="m-2"))
         self.serve(socket)
         self.assertTrue(wait_until(lambda: len(self.messages) == 2))
-        self.assertEqual(len(socket.sent), 2)
+        self.assertEqual(len(socket.receipts), 2)
 
     def test_stopping(self) -> None:
         socket = FakeSocket()
@@ -343,46 +565,46 @@ class ParseCase(unittest.TestCase):
                 self.assertEqual(amount(text), value)
 
 
-BOSS = RemoteUser("manager42", "老板")
-ON = RemoteConfig(enabled=True, client_id="dingapp", client_secret="s3cret", users=(BOSS,))
+BOSS = RemoteUser("ou_boss", "老板")
+ON = RemoteConfig(enabled=True, app_id="cli_app", app_secret="s3cret", users=(BOSS,))
 
 
 class RemoteConfigCase(unittest.TestCase):
     def test_off_and_empty_at_first(self) -> None:
         config = RemoteConfig()
         self.assertEqual((config.enabled, config.ready, config.users), (False, False, ()))
-        self.assertFalse(config.allows("manager42"))
-        self.assertTrue(ON.ready and ON.allows("manager42") and not ON.allows("someone"))
-        self.assertFalse(RemoteConfig(client_id="a", client_secret="b").ready)  # 填了凭据但没开
+        self.assertFalse(config.allows("ou_boss"))
+        self.assertTrue(ON.ready and ON.allows("ou_boss") and not ON.allows("someone"))
+        self.assertFalse(RemoteConfig(app_id="a", app_secret="b").ready)  # 填了凭据但没开
 
     def test_what_can_be_saved(self) -> None:
         self.assertIsNone(remote_problem(RemoteConfig()))
         self.assertIsNone(remote_problem(ON))
-        self.assertIsNone(remote_problem(RemoteConfig(client_id="dingapp")))  # 没开：填一半也行
-        self.assertIn("先填", remote_problem(RemoteConfig(enabled=True, client_id="dingapp")))
-        self.assertIn("Client ID", remote_problem(RemoteConfig(client_id="ding app")))
-        self.assertIn("Client Secret", remote_problem(RemoteConfig(client_secret="s" * 201)))
-        self.assertIn("重复", remote_problem(RemoteConfig(users=(BOSS, RemoteUser("manager42", "又一个")))))
+        self.assertIsNone(remote_problem(RemoteConfig(app_id="cli_app")))  # 没开：填一半也行
+        self.assertIn("先填", remote_problem(RemoteConfig(enabled=True, app_id="cli_app")))
+        self.assertIn("App ID", remote_problem(RemoteConfig(app_id="cli app")))
+        self.assertIn("App Secret", remote_problem(RemoteConfig(app_secret="s" * 201)))
+        self.assertIn("重复", remote_problem(RemoteConfig(users=(BOSS, RemoteUser("ou_boss", "又一个")))))
         self.assertIn("ID", remote_problem(RemoteConfig(users=(RemoteUser(""),))))
         self.assertIn("最多", remote_problem(RemoteConfig(users=tuple(RemoteUser(str(i)) for i in range(21)))))
 
     def test_read_from_a_file_leniently(self) -> None:
         self.assertEqual(remote_from_json(None), RemoteConfig())
         self.assertEqual(remote_from_json([1]), RemoteConfig())
-        read = remote_from_json({"enabled": True, "client_id": " dingapp\n", "client_secret": "s3cret", "more": 1,
-                                 "users": [{"id": " manager42 ", "name": "老板"}, {"name": "没有 id"}, "x", {"id": 5}]})
+        read = remote_from_json({"enabled": True, "app_id": " cli_app\n", "app_secret": "s3cret", "more": 1,
+                                 "users": [{"id": " ou_boss ", "name": "老板"}, {"name": "没有 id"}, "x", {"id": 5}]})
         self.assertEqual(read, ON)
         self.assertEqual(remote_from_json(ON.to_json()), ON)
         # 开着却没有凭据、名单有重复：整份不要，遥控就是关着
         self.assertEqual(remote_from_json({"enabled": True}), RemoteConfig())
-        self.assertEqual(remote_from_json({"enabled": "yes", "client_id": "a", "client_secret": "b"}),
-                         RemoteConfig(client_id="a", client_secret="b"))
+        self.assertEqual(remote_from_json({"enabled": "yes", "app_id": "a", "app_secret": "b"}),
+                         RemoteConfig(app_id="a", app_secret="b"))
         self.assertEqual(remote_from_json({"users": [{"id": "a"}, {"id": "a"}]}), RemoteConfig())
 
 
-class FakeStream:
-    def __init__(self, client_id: str, client_secret: str, on_message, on_state) -> None:
-        self.credentials = (client_id, client_secret)
+class FakeLink:
+    def __init__(self, app_id: str, app_secret: str, on_message, on_state) -> None:
+        self.credentials = (app_id, app_secret)
         self.on_message, self.on_state = on_message, on_state
         self.stopped = False
 
@@ -390,16 +612,16 @@ class FakeStream:
         self.stopped = True
 
 
-class Streams:
-    """假的「连钉钉」：记下开过的每一条连接。"""
+class Links:
+    """假的「连飞书」：记下开过的每一条连接。"""
 
     def __init__(self) -> None:
-        self.opened: list[FakeStream] = []
+        self.opened: list[FakeLink] = []
 
-    def __call__(self, client_id: str, client_secret: str, on_message, on_state) -> FakeStream:
-        stream = FakeStream(client_id, client_secret, on_message, on_state)
-        self.opened.append(stream)
-        return stream
+    def __call__(self, app_id: str, app_secret: str, on_message, on_state) -> FakeLink:
+        link = FakeLink(app_id, app_secret, on_message, on_state)
+        self.opened.append(link)
+        return link
 
 
 class Replies:
@@ -412,17 +634,30 @@ class Replies:
     def __call__(self, reply_to: str, text: str) -> None:
         self.sent.append((reply_to, text))
         if self.fail is not None:
-            raise DingTalkError(self.fail)
+            raise FeishuError(self.fail)
 
     def wait(self, count: int = 1, timeout: float = 10.0) -> list[str]:
         wait_until(lambda: len(self.sent) >= count, timeout)
         return [text for _, text in self.sent]
 
 
-def said(text: str, *, sender: str = "manager42", name: str = "老板", kind: str = "text", msg_id: str = "",
-         age: float = 0.0) -> BotMessage:
-    return BotMessage(msg_id=msg_id, sender_id=sender, sender_name=name, kind=kind, text=text, group=False,
-                      created_ms=round((time.time() - age) * 1000), reply_to=SESSION)
+class Names:
+    """假的「问名字」：known 里有的给名字，没有的问不到；记下问过谁。"""
+
+    def __init__(self, known: dict[str, str] | None = None) -> None:
+        self.known = known or {}
+        self.asked: list[str] = []
+
+    def __call__(self, sender_id: str) -> str:
+        self.asked.append(sender_id)
+        if sender_id not in self.known:
+            raise FeishuError("查不到这个人的名字")
+        return self.known[sender_id]
+
+
+def said(text: str, *, sender: str = "ou_boss", kind: str = "text", msg_id: str = "", age: float = 0.0) -> BotMessage:
+    return BotMessage(msg_id=msg_id, sender_id=sender, kind=kind, text=text, group=False,
+                      created_ms=round((time.time() - age) * 1000), reply_to=MESSAGE_ID)
 
 
 class Idle:
@@ -435,7 +670,7 @@ class Idle:
 
 
 class RemoteLinkCase(unittest.TestCase):
-    """设置存在哪、什么时候连钉钉、连接的状态。"""
+    """设置存在哪、什么时候连飞书、连接的状态。"""
 
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory(prefix="打地鼠 remote ")
@@ -445,66 +680,67 @@ class RemoteLinkCase(unittest.TestCase):
 
     def make(self) -> Remote:
         remote = Remote(ConfigFiles(self.directory), Idle())
-        remote.open_stream = self.streams = Streams()
+        remote.open_link = self.links = Links()
         remote.reply = self.replies = Replies()
+        remote.name_of = self.names = Names()
         self.addCleanup(remote.close)
         return remote
 
     def test_off_until_switched_on(self) -> None:
         self.remote.start()
-        self.assertEqual(self.streams.opened, [])
+        self.assertEqual(self.links.opened, [])
         self.assertEqual(self.remote.status()["link"]["state"], "off")
-        self.remote.set_config(RemoteConfig(client_id="dingapp", client_secret="s3cret"))  # 填了没开
-        self.assertEqual(self.streams.opened, [])
+        self.remote.set_config(RemoteConfig(app_id="cli_app", app_secret="s3cret"))  # 填了没开
+        self.assertEqual(self.links.opened, [])
         self.remote.set_config(ON)
-        [stream] = self.streams.opened
-        self.assertEqual(stream.credentials, ("dingapp", "s3cret"))
+        [link] = self.links.opened
+        self.assertEqual(link.credentials, ("cli_app", "s3cret"))
         self.assertEqual(self.remote.status()["link"]["state"], "connecting")
-        stream.on_state("connected", None)
+        link.on_state("connected", None)
         self.assertEqual(self.remote.status()["link"]["state"], "connected")
-        stream.on_state("failed", "和钉钉的连接断了")
+        link.on_state("failed", "和飞书的连接断了")
         link = self.remote.status()["link"]
-        self.assertEqual((link["state"], link["error"]), ("failed", "和钉钉的连接断了"))
+        self.assertEqual((link["state"], link["error"]), ("failed", "和飞书的连接断了"))
 
     def test_kept_in_its_own_file_and_read_at_the_next_start(self) -> None:
         with logs_on(), self.assertLogs("whack.remote", level="INFO") as logs:
             self.remote.set_config(ON)
-        self.assertNotIn("s3cret", "\n".join(logs.output))  # Client Secret 不进日志
+        self.assertNotIn("s3cret", "\n".join(logs.output))  # App Secret 不进日志
         self.assertEqual(json.loads((self.directory / "remote.json").read_text(encoding="utf-8")), ON.to_json())
         self.assertFalse((self.directory / "config.json").exists())
         again = self.make()
         self.assertEqual(again.config, ON)
-        self.assertEqual(self.streams.opened, [])  # 建出来还不连
+        self.assertEqual(self.links.opened, [])  # 建出来还不连
         again.start()
-        self.assertEqual(len(self.streams.opened), 1)
+        self.assertEqual(len(self.links.opened), 1)
 
     def test_a_new_connection_only_when_the_switch_or_the_app_changes(self) -> None:
         self.remote.set_config(ON)
-        [first] = self.streams.opened
+        [first] = self.links.opened
         first.on_state("connected", None)
-        someone = RemoteUser("staff7", "小王")
-        self.remote.set_config(RemoteConfig(enabled=True, client_id="dingapp", client_secret="s3cret", users=(BOSS, someone)))
-        self.assertEqual((len(self.streams.opened), first.stopped), (1, False))  # 只改了名单：连接不动
+        someone = RemoteUser("ou_wang", "小王")
+        self.remote.set_config(RemoteConfig(enabled=True, app_id="cli_app", app_secret="s3cret", users=(BOSS, someone)))
+        self.assertEqual((len(self.links.opened), first.stopped), (1, False))  # 只改了名单：连接不动
         self.assertEqual(self.remote.status()["link"]["state"], "connected")
-        self.remote.set_config(RemoteConfig(enabled=True, client_id="dingapp", client_secret="another", users=(BOSS,)))
+        self.remote.set_config(RemoteConfig(enabled=True, app_id="cli_app", app_secret="another", users=(BOSS,)))
         self.assertTrue(first.stopped)
-        second = self.streams.opened[1]
-        self.assertEqual(second.credentials, ("dingapp", "another"))
+        second = self.links.opened[1]
+        self.assertEqual(second.credentials, ("cli_app", "another"))
         first.on_state("failed", "旧连接晚到的一句")  # 不算
         self.assertEqual(self.remote.status()["link"]["state"], "connecting")
-        self.remote.set_config(RemoteConfig(client_id="dingapp", client_secret="another", users=(BOSS,)))  # 关掉
+        self.remote.set_config(RemoteConfig(app_id="cli_app", app_secret="another", users=(BOSS,)))  # 关掉
         self.assertTrue(second.stopped)
-        self.assertEqual((len(self.streams.opened), self.remote.status()["link"]["state"]), (2, "off"))
+        self.assertEqual((len(self.links.opened), self.remote.status()["link"]["state"]), (2, "off"))
 
     def test_connecting_again_when_asked(self) -> None:
         self.remote.reconnect()  # 关着：什么都不做
-        self.assertEqual(self.streams.opened, [])
+        self.assertEqual(self.links.opened, [])
         self.remote.set_config(ON)
-        [first] = self.streams.opened
-        first.on_state("failed", "钉钉不认这组 Client ID 和 Client Secret")
+        [first] = self.links.opened
+        first.on_state("failed", "飞书不认这组 App ID 和 App Secret")
         self.remote.reconnect()
         self.assertTrue(first.stopped)
-        self.assertEqual(len(self.streams.opened), 2)
+        self.assertEqual(len(self.links.opened), 2)
         link = self.remote.status()["link"]
         self.assertEqual((link["state"], link["error"]), ("connecting", None))
 
@@ -514,12 +750,12 @@ class RemoteLinkCase(unittest.TestCase):
         with self.assertRaises(OSError):
             self.remote.set_config(ON)
         self.assertEqual(self.remote.config, RemoteConfig())
-        self.assertEqual(self.streams.opened, [])
+        self.assertEqual(self.links.opened, [])
 
     def test_closing_stops_listening(self) -> None:
         self.remote.set_config(ON)
         self.remote.close()
-        self.assertTrue(self.streams.opened[0].stopped)
+        self.assertTrue(self.links.opened[0].stopped)
         self.assertEqual(self.remote.status()["link"]["state"], "off")
 
 
@@ -529,8 +765,9 @@ class RemoteCase(WhackCase):
     def setUp(self) -> None:
         super().setUp()
         self.remote = self.engine.remote
-        self.remote.open_stream = self.streams = Streams()
+        self.remote.open_link = self.links = Links()
         self.remote.reply = self.replies = Replies()
+        self.remote.name_of = self.names = Names({"ou_wang": "小王"})
         self.remote.set_config(ON)
 
     def plug(self, game: FakeGame) -> None:
@@ -548,22 +785,49 @@ class RemoteCase(WhackCase):
 
     def test_only_the_allowed_are_obeyed(self) -> None:
         self.plug(FakeGame(script=[]))
-        reply = self.tell("连接", sender="staff7", name="小王")
+        reply = self.tell("连接", sender="ou_wang")
         self.assertIn("还没有允许你", reply)
+        self.assertIn("「打地鼠飞书」页", reply)
         self.assertEqual(self.status()["state"], "idle")  # 什么都没做
         status = self.remote.status()
-        self.assertEqual((status["pending"]["id"], status["pending"]["name"]), ("staff7", "小王"))
+        self.assertEqual((status["pending"]["id"], status["pending"]["name"]), ("ou_wang", "小王"))
         self.assertEqual(status["recent"], [])  # 他说了什么不记
         # 页面上点了「允许」：名单里有他了，待允许的那一条也没了
-        users = [BOSS.to_json(), {"id": "staff7", "name": "小王"}]
+        users = [BOSS.to_json(), {"id": "ou_wang", "name": "小王"}]
         response = self.client.put("/api/whack/remote", json={"users": users})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertIsNone(response.json()["pending"])
-        self.assertTrue(self.tell("连接", sender="staff7", name="小王").startswith("设备连上了。"))
+        self.assertTrue(self.tell("连接", sender="ou_wang").startswith("设备连上了。"))
         self.assertEqual(self.status()["state"], "connected")
 
+    def test_names_are_asked_of_feishu_and_remembered(self) -> None:
+        """飞书的消息里没有名字：名单上记着的不问，别的问一次记住；问不到的就用 ID，过一阵才再问。"""
+        self.tell("帮助")
+        self.assertEqual(self.names.asked, [])  # 名单上记着名字
+        self.assertEqual(self.remote.status()["recent"][0]["name"], "老板")
+        self.tell("帮助", sender="ou_wang")
+        self.tell("帮助", sender="ou_wang")
+        self.assertEqual(self.names.asked, ["ou_wang"])
+        # 问不到名字（应用没有那个权限）：照样能允许，只是显示的是 ID
+        self.tell("帮助", sender="ou_li")
+        self.tell("帮助", sender="ou_li")
+        self.assertEqual(self.names.asked, ["ou_wang", "ou_li"])
+        pending = self.remote.status()["pending"]
+        self.assertEqual((pending["id"], pending["name"]), ("ou_li", ""))
+        self.remote.set_config(RemoteConfig(enabled=True, app_id="cli_app", app_secret="s3cret",
+                                            users=(BOSS, RemoteUser("ou_li"), RemoteUser("ou_wang"))))
+        self.tell("帮助", sender="ou_li")
+        self.assertEqual(self.remote.status()["recent"][0]["name"], "ou_li")
+        # 允许的时候没记下名字、后来问到了的：用问到的
+        self.tell("帮助", sender="ou_wang")
+        self.assertEqual(self.remote.status()["recent"][0]["name"], "小王")
+        self.assertEqual(self.names.asked, ["ou_wang", "ou_li"])
+        # 问名字出了别的错也不碍事
+        self.remote.name_of = mock.Mock(side_effect=RuntimeError("boom"))
+        self.assertIn("还没有允许你", self.tell("帮助", sender="ou_zhao"))
+
     def test_nobody_is_allowed_at_first(self) -> None:
-        self.remote.set_config(RemoteConfig(enabled=True, client_id="dingapp", client_secret="s3cret"))
+        self.remote.set_config(RemoteConfig(enabled=True, app_id="cli_app", app_secret="s3cret"))
         self.assertIn("还没有允许你", self.tell("状态"))
 
     def test_an_order_that_came_late_is_not_carried_out(self) -> None:
@@ -605,6 +869,7 @@ class RemoteCase(WhackCase):
         self.assertEqual(self.tell("断开"), "设备已断开。")
         recent = self.remote.status()["recent"]
         self.assertEqual((recent[0]["name"], recent[0]["text"], recent[0]["reply"]), ("老板", "断开", "设备已断开。"))
+        self.assertEqual(self.names.asked, [])
         self.assertEqual((recent[1]["text"], recent[1]["reply"]), ("急停", "已急停：点击停了，设备断开了。要再用先发「连接」。"))
         self.assertEqual(recent[-1]["text"], "状态")  # 最新的在前
         for _ in range(30):
@@ -620,11 +885,11 @@ class RemoteCase(WhackCase):
         self.assertEqual(self.tell("动作 回大厅"), "没有叫「回大厅」的动作，有这些：换房间。")
         # 走一遍真的路：收消息的线程交进来，另一个线程做，做完再回一句
         self.remote.receive(said("换房间", msg_id="msg-1"))
-        self.remote.receive(said("换房间", msg_id="msg-1"))  # 钉钉把同一条又发了一遍
+        self.remote.receive(said("换房间", msg_id="msg-1"))  # 飞书把同一条又发了一遍
         replies = self.replies.wait(2)
         self.assertEqual(replies[0], "开始执行动作「换房间」，做完告诉你。")
         self.assertRegex(replies[1], r"^动作「换房间」做完了（[\d.]+ 秒）。$")
-        self.assertEqual(self.replies.sent[0][0], SESSION)
+        self.assertEqual(self.replies.sent[0][0], MESSAGE_ID)
         self.assertEqual(game.rooms, 1)
         time.sleep(0.3)
         self.assertEqual(len(self.replies.sent), 2)  # 重发的那一条没有再做
@@ -647,13 +912,24 @@ class RemoteCase(WhackCase):
         self.assertEqual(replies[3], "动作「慢慢等」没做完：手动停止")
 
     def test_an_answer_that_cannot_go_does_not_get_in_the_way(self) -> None:
-        self.replies.fail = "连不上钉钉"
+        self.assertIsNone(self.remote.status()["unsent"])
+        self.replies.fail = "应用没有发消息的权限"
         self.plug(FakeGame(script=[]))
         self.remote.receive(said("连接", msg_id="a"))
         self.wait_for(lambda status: status["state"] == "connected")
         self.remote.receive(said("断开", msg_id="b"))
         self.wait_for(lambda status: status["state"] == "idle")
         self.assertEqual(len(self.replies.wait(2)), 2)  # 两句都试着回了，回不出去也照做下一条
+        # 页面上看得到：指令照做了，只是回话没发出去
+        self.assertTrue(wait_until(lambda: self.remote.status()["unsent"] is not None))
+        unsent = self.client.get("/api/whack/remote").json()["unsent"]
+        self.assertEqual(unsent["error"], "应用没有发消息的权限")
+        self.assertRegex(unsent["at"], r"^\d{4}-\d\d-\d\dT")
+        # 之后回成了一句：那条提醒就没了
+        self.replies.fail = None
+        self.remote.receive(said("帮助", msg_id="c"))
+        self.assertEqual(len(self.replies.wait(3)), 3)
+        self.assertTrue(wait_until(lambda: self.remote.status()["unsent"] is None))
 
 
 class RemoteStakeCase(StakeCase):
@@ -662,8 +938,9 @@ class RemoteStakeCase(StakeCase):
     def setUp(self) -> None:
         super().setUp()
         self.remote = self.engine.remote
-        self.remote.open_stream = Streams()
+        self.remote.open_link = Links()
         self.remote.reply = self.replies = Replies()
+        self.remote.name_of = Names()
         self.remote.set_config(ON)
 
     def tell(self, text: str) -> str:
@@ -711,13 +988,13 @@ class RemoteStakeCase(StakeCase):
 class RemoteApiCase(WhackCase):
     def setUp(self) -> None:
         super().setUp()
-        self.engine.remote.open_stream = self.streams = Streams()
+        self.engine.remote.open_link = self.links = Links()
 
     def test_off_at_first(self) -> None:
         body = self.client.get("/api/whack/remote").json()
-        self.assertEqual(body["remote"], {"enabled": False, "client_id": "", "client_secret": "", "users": []})
-        self.assertEqual((body["link"]["state"], body["link"]["error"], body["pending"], body["recent"]),
-                         ("off", None, None, []))
+        self.assertEqual(body["remote"], {"enabled": False, "app_id": "", "app_secret": "", "users": []})
+        self.assertEqual((body["link"]["state"], body["link"]["error"], body["pending"], body["recent"], body["unsent"]),
+                         ("off", None, None, [], None))
         self.assertEqual([(spec["group"], spec["usage"], spec["what"]) for spec in body["commands"]],
                          [(spec.group, spec.usage, spec.what) for spec in COMMANDS])
 
@@ -735,47 +1012,47 @@ class RemoteApiCase(WhackCase):
         self.assertEqual(self.client.get("/api/whack/remote").json()["recent"], [])
 
     def test_saved_and_kept_apart_from_the_tunables(self) -> None:
-        response = self.client.put("/api/whack/remote", json={"client_id": " dingapp ", "client_secret": "s3cret\n"})
+        response = self.client.put("/api/whack/remote", json={"app_id": " cli_app ", "app_secret": "s3cret\n"})
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["remote"], {"enabled": False, "client_id": "dingapp", "client_secret": "s3cret",
+        self.assertEqual(response.json()["remote"], {"enabled": False, "app_id": "cli_app", "app_secret": "s3cret",
                                                      "users": []})
-        self.assertEqual(self.streams.opened, [])
+        self.assertEqual(self.links.opened, [])
         # 只传要改的；打开了就去连
-        body = self.client.put("/api/whack/remote", json={"enabled": True, "users": [{"id": " manager42 ", "name": " 老板 "}]}).json()
+        body = self.client.put("/api/whack/remote", json={"enabled": True, "users": [{"id": " ou_boss ", "name": " 老板 "}]}).json()
         self.assertEqual(body["remote"], ON.to_json())
         self.assertEqual(body["link"]["state"], "connecting")
-        self.assertEqual(self.streams.opened[0].credentials, ("dingapp", "s3cret"))
-        self.streams.opened[0].on_state("connected", None)
+        self.assertEqual(self.links.opened[0].credentials, ("cli_app", "s3cret"))
+        self.links.opened[0].on_state("connected", None)
         self.assertEqual(self.client.get("/api/whack/remote").json()["link"]["state"], "connected")
         # 恢复默认参数不动它；参数里也没有它
         reset = self.client.delete("/api/whack/config")
         self.assertEqual(reset.status_code, 200, reset.text)
-        self.assertNotIn("client_secret", reset.json()["config"])
+        self.assertNotIn("app_secret", reset.json()["config"])
         self.assertEqual(self.client.get("/api/whack/remote").json()["remote"], ON.to_json())
         saved = json.loads((self.temp / "whack" / "remote.json").read_text(encoding="utf-8"))
         self.assertEqual(saved, ON.to_json())
 
     def test_what_cannot_be_saved(self) -> None:
-        for body in ({"enabled": True}, {"client_id": "ding app"}, {"client_secret": "s" * 201},
+        for body in ({"enabled": True}, {"app_id": "cli app"}, {"app_secret": "s" * 201},
                      {"users": [{"id": "a"}, {"id": "a"}]}, {"users": [{"id": ""}]}, {"users": [{"name": "没有 id"}]},
                      {"users": [{"id": str(i)} for i in range(21)]}, {"enabled": "maybe"}, {"secret": "x"},
                      {"users": [{"id": "a", "role": "admin"}]}):
             with self.subTest(body=body):
                 self.assertFails(self.client.put("/api/whack/remote", json=body), 422, "VALIDATION_ERROR")
         self.assertEqual(self.client.get("/api/whack/remote").json()["remote"]["users"], [])
-        self.assertEqual(self.streams.opened, [])
+        self.assertEqual(self.links.opened, [])
 
     def test_connecting_again(self) -> None:
         self.assertEqual(self.client.post("/api/whack/remote/reconnect").json()["link"]["state"], "off")
-        self.client.put("/api/whack/remote", json={"enabled": True, "client_id": "dingapp", "client_secret": "s3cret"})
-        self.streams.opened[0].on_state("failed", "钉钉不认这组 Client ID 和 Client Secret")
+        self.client.put("/api/whack/remote", json={"enabled": True, "app_id": "cli_app", "app_secret": "s3cret"})
+        self.links.opened[0].on_state("failed", "飞书不认这组 App ID 和 App Secret")
         self.assertEqual(self.client.get("/api/whack/remote").json()["link"]["error"],
-                         "钉钉不认这组 Client ID 和 Client Secret")
+                         "飞书不认这组 App ID 和 App Secret")
         body = self.client.post("/api/whack/remote/reconnect").json()
-        self.assertEqual((body["link"]["state"], body["link"]["error"], len(self.streams.opened)), ("connecting", None, 2))
+        self.assertEqual((body["link"]["state"], body["link"]["error"], len(self.links.opened)), ("connecting", None, 2))
 
     def test_the_backend_going_down_stops_listening(self) -> None:
-        self.client.put("/api/whack/remote", json={"enabled": True, "client_id": "dingapp", "client_secret": "s3cret"})
-        [stream] = self.streams.opened
+        self.client.put("/api/whack/remote", json={"enabled": True, "app_id": "cli_app", "app_secret": "s3cret"})
+        [link] = self.links.opened
         self.engine.close()
-        self.assertTrue(stream.stopped)
+        self.assertTrue(link.stopped)

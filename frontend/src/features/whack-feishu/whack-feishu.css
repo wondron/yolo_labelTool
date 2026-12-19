@@ -1,0 +1,208 @@
+/* 打地鼠飞书：一件事一张卡片。上面一行是通知和遥控，下面一行是能发的指令和最近收到的 */
+.fs-page { max-width: 1320px; }
+.fs-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.fs-grid + .fs-grid { margin-top: 14px; }
+.fs-grid-wide { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+@media (max-width: 1180px) {
+  .fs-grid, .fs-grid-wide { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 卡片：标题里有名字、方向和现在的状态 */
+.fs-card-title { display: flex; align-items: center; gap: 8px; min-width: 0; color: #334155; }
+.fs-card-title > span { color: var(--muted); font-size: 12.5px; }
+.fs-card-body { padding: 14px 18px 16px; }
+.fs-lead { margin: 0 0 12px; color: #475569; font-size: 13.5px; line-height: 1.7; }
+.fs-count { color: var(--muted); font-size: 12.5px; }
+.fs-sub {
+  display: flex; align-items: baseline; gap: 8px; margin: 16px 0 4px; padding-top: 14px; border-top: 1px solid #eef2f7;
+  color: #334155; font-size: 14px; font-weight: 700;
+}
+.fs-sub small { color: var(--muted); font-size: 12px; font-weight: 400; }
+.fs-note { margin: 8px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+.fs-note .mg-text-button { display: inline; padding: 0 2px; font-size: inherit; }
+.fs-none { margin: 4px 0; color: var(--muted); font-size: 13px; line-height: 1.8; }
+.fs-bad { color: #a1554a; }
+.fs-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* 带颜色点的状态：好着、没开、正在弄、还差一步、出错了 */
+.fs-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: #f1f4f8;
+  color: #64748b; font-size: 12.5px; font-weight: 600; line-height: 1.5; white-space: nowrap;
+}
+.fs-pill > i { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.fs-tone-on { background: #e9f6ee; color: #2f7d4a; }
+.fs-tone-busy { background: #eaf2ff; color: #2c56a0; }
+.fs-tone-busy > i { animation: fs-pulse 1.2s ease-in-out infinite; }
+.fs-tone-warn { background: #fdf5e2; color: #96600a; }
+.fs-tone-bad { background: #fbeeee; color: #a1554a; }
+@keyframes fs-pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) {
+  .fs-tone-busy > i { animation: none; }
+}
+
+/* 「怎么拿到 Webhook 地址」：收起来的说明 */
+.fs-howto { margin: 0 0 12px; border: 1px solid #e6ebf3; border-radius: 9px; background: #f8fafc; }
+.fs-howto > summary {
+  display: flex; align-items: center; gap: 6px; padding: 8px 12px; color: #475569; font-size: 13px; cursor: pointer;
+  list-style: none;
+}
+.fs-howto > summary::-webkit-details-marker { display: none; }
+.fs-howto > summary:focus-visible { outline: 2px solid #85a8e2; outline-offset: 2px; }
+.fs-howto[open] > summary { border-bottom: 1px solid #e6ebf3; }
+.fs-howto ol { margin: 8px 0 0; padding: 0 14px 0 32px; color: #475569; font-size: 13px; line-height: 1.75; }
+.fs-howto li { margin: 3px 0; }
+.fs-howto p { margin: 6px 0 10px; padding: 0 14px; color: var(--muted); font-size: 12.5px; line-height: 1.75; }
+
+/* 输入框：名字在上，下面一直有一句说明 */
+.fs-field { margin-top: 10px; }
+.fs-field label { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; color: #334155; font-size: 13px; font-weight: 600; }
+.fs-field label small { color: var(--primary); font-size: 12px; font-weight: 400; }
+.fs-field input, .fs-try-row input {
+  width: 100%; height: 34px; padding: 0 10px; border: 1px solid #d7e0ee; border-radius: 8px; background: #fff;
+  color: #223046; font-size: 13px;
+}
+.fs-field input:focus-visible, .fs-try-row input:focus-visible { outline: 2px solid #85a8e2; outline-offset: 1px; }
+.fs-field-edited input { border-color: #9db8ec; background: #f5f8ff; }
+.fs-field input[aria-invalid='true'] { border-color: #e2b4b4; background: #fff8f7; }
+.fs-help { margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.fs-help.fs-bad { color: #a1554a; }
+.fs-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.fs-actions-end { display: inline-flex; gap: 8px; margin-left: auto; }
+
+/* 开关：点了就生效 */
+.fs-toggles { margin-top: 6px; }
+.fs-toggle { display: flex; align-items: center; gap: 10px; padding: 8px 0; cursor: pointer; }
+.fs-toggle + .fs-toggle { border-top: 1px solid #f1f4f8; }
+.fs-toggle-text { flex: 1; min-width: 0; color: #334155; font-size: 13.5px; font-weight: 600; line-height: 1.5; }
+.fs-toggle-text small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.6; }
+.fs-toggle > svg { flex-shrink: 0; color: var(--muted); }
+.fs-switch { position: relative; flex-shrink: 0; width: 36px; height: 20px; }
+.fs-switch input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.fs-switch i { position: absolute; inset: 0; border-radius: 999px; background: #cbd5e1; transition: background .15s; }
+.fs-switch i::after {
+  content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .25); transition: transform .15s;
+}
+.fs-switch input:checked + i { background: var(--primary); }
+.fs-switch input:checked + i::after { transform: translateX(16px); }
+.fs-switch input:focus-visible + i { outline: 2px solid #85a8e2; outline-offset: 2px; }
+.fs-toggle-off, .fs-toggle-off .fs-switch input { cursor: default; }
+.fs-toggle-off .fs-switch i { opacity: .55; }
+
+/* 刚做的那件事怎么样了；通知最近一次发得怎么样 */
+.fs-outcome {
+  display: flex; align-items: flex-start; gap: 6px; margin: 12px 0 0; padding: 8px 10px; border-radius: 8px;
+  font-size: 13px; font-weight: 600; line-height: 1.6; overflow-wrap: anywhere;
+}
+.fs-outcome svg { flex-shrink: 0; margin-top: 4px; }
+.fs-outcome-ok { background: #eef8f1; color: #2f7d4a; }
+.fs-outcome-bad { background: #fdf2f1; color: #a1554a; }
+.fs-last { margin: 10px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.fs-last.fs-bad { color: #a1554a; }
+
+/* 遥控的四步：做完的打勾，轮到的那一步写着怎么做 */
+.fs-steps-box { margin: 0 0 12px; border: 1px solid #e6ebf3; border-radius: 9px; background: #f8fafc; }
+.fs-steps-head {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 12px; border-radius: 9px; color: #334155;
+  font-size: 13px; font-weight: 600; text-align: left;
+}
+.fs-steps-head:focus-visible { outline: 2px solid #85a8e2; outline-offset: 2px; }
+.fs-steps-head svg { color: #9aa3af; transition: transform .15s; }
+.fs-steps-head[aria-expanded='true'] svg { transform: rotate(90deg); }
+.fs-steps-head small { margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 400; }
+.fs-steps { margin: 0; padding: 6px 12px 8px; border-top: 1px solid #e6ebf3; list-style: none; }
+.fs-step { display: flex; gap: 10px; padding: 5px 0; }
+.fs-step > div { min-width: 0; }
+.fs-step-mark {
+  display: grid; place-items: center; flex-shrink: 0; width: 20px; height: 20px; margin-top: 1px; border-radius: 50%;
+  background: #e2e8f0; color: #64748b; font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.fs-step strong { display: block; color: #94a3b8; font-size: 13px; font-weight: 500; line-height: 1.7; }
+.fs-step p { margin: 2px 0 2px; color: #475569; font-size: 12.5px; line-height: 1.75; overflow-wrap: anywhere; }
+.fs-step a { color: var(--primary); text-decoration: underline; }
+.fs-step ol { margin: 2px 0 4px; padding-left: 18px; color: #475569; font-size: 12.5px; line-height: 1.75; overflow-wrap: anywhere; }
+.fs-step li { margin: 2px 0; }
+.fs-step code { padding: 0 4px; border-radius: 4px; background: #eef1f6; color: #3f4b5e; font-size: 11.5px; }
+.fs-step-done .fs-step-mark { background: #dff1e6; color: #2f7d4a; }
+.fs-step-done strong { color: #64748b; }
+.fs-step-now .fs-step-mark { background: var(--primary); color: #fff; }
+.fs-step-now strong { color: #223046; font-weight: 700; }
+
+/* 和飞书的连接；等着被允许的人；允许的人 */
+.fs-link {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 4px; padding: 8px 10px; border-radius: 9px;
+  background: #f6f8fb; color: #334155; font-size: 13px; line-height: 1.6;
+}
+.fs-link > span:not(.fs-pill) { flex: 1; min-width: 180px; overflow-wrap: anywhere; }
+.fs-link > button { flex-shrink: 0; }
+.fs-link-on { background: #f1f9f4; }
+.fs-link-bad { background: #fdf4f3; color: #8f4a40; }
+/* 指令照做了、回话没发出去时的提醒 */
+.fs-unsent {
+  margin: 6px 0 0; padding: 8px 10px; border-radius: 9px; background: #fdf8ec; color: #6b5420; font-size: 12.5px;
+  line-height: 1.65; overflow-wrap: anywhere;
+}
+.fs-pending {
+  display: flex; align-items: center; gap: 12px; margin: 8px 0; padding: 10px 12px; border: 1px solid #f0dfb4;
+  border-radius: 9px; background: #fffaf0;
+}
+.fs-pending p { flex: 1; min-width: 0; color: #5f4a1c; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.fs-pending button { flex-shrink: 0; }
+.fs-users { margin: 0; padding: 0; list-style: none; }
+.fs-users li {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0;
+  border-bottom: 1px solid #f1f4f8;
+}
+.fs-users li:last-child { border-bottom: 0; }
+.fs-users li > span { min-width: 0; overflow-wrap: anywhere; }
+.fs-users strong { color: #334155; font-size: 13.5px; font-weight: 600; }
+.fs-users small { margin-left: 8px; color: var(--muted); font-size: 12px; }
+.fs-users button { flex-shrink: 0; }
+
+/* 试一句 */
+.fs-try { padding: 12px; border: 1px solid #e6ebf3; border-radius: 9px; background: #f8fafc; }
+.fs-try label { display: block; margin-bottom: 5px; color: #334155; font-size: 13px; font-weight: 600; }
+.fs-try-row { display: flex; gap: 8px; }
+.fs-try-row input { flex: 1; min-width: 0; }
+.fs-try-row button { flex-shrink: 0; height: 34px; }
+.fs-try-answer {
+  display: flex; align-items: flex-start; gap: 6px; margin: 8px 0 0; font-size: 13px; font-weight: 600; line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.fs-try-answer svg { flex-shrink: 0; margin-top: 4px; }
+.fs-try-yes { color: #2f7d4a; }
+.fs-try-no { color: #96600a; }
+
+/* 指令表：一类一组，每一句点一下就填到「试一句」里 */
+.fs-commands { width: 100%; margin-top: 12px; border-collapse: collapse; font-size: 13px; text-align: left; }
+.fs-commands thead th {
+  padding: 6px 10px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 12px; font-weight: 500;
+  white-space: nowrap;
+}
+.fs-commands tbody th {
+  width: 1%; padding: 8px 10px; color: #64748b; font-size: 12.5px; font-weight: 600; vertical-align: top; white-space: nowrap;
+}
+.fs-commands td { padding: 5px 10px; color: #374151; line-height: 1.7; vertical-align: top; overflow-wrap: anywhere; }
+.fs-commands td:first-of-type { width: 1%; white-space: nowrap; }
+.fs-commands tbody + tbody tr:first-child > * { border-top: 1px solid #eef2f7; }
+.fs-usage {
+  display: inline-block; padding: 1px 9px; border: 1px solid #d7e2ff; border-radius: 7px; background: #f5f8ff;
+  color: #1d4ed8; font-size: 12.5px; line-height: 1.7; white-space: nowrap;
+}
+.fs-usage:hover { border-color: #b7d1ff; background: #eaf2ff; }
+.fs-usage:focus-visible { outline: 2px solid #85a8e2; outline-offset: 1px; }
+.fs-flows { margin-top: 12px; padding-top: 10px; border-top: 1px solid #eef2f7; }
+.fs-flows .fs-note { margin-top: 0; }
+.fs-flow-names { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; }
+.fs-flow-names .fs-usage { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
+/* 最近的指令：发来的一句，回的一句 */
+.fs-recent { max-height: 560px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.fs-recent li { padding: 9px 0; border-bottom: 1px solid #f1f4f8; }
+.fs-recent li:first-child { padding-top: 0; }
+.fs-recent li:last-child { border-bottom: 0; }
+.fs-recent-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: #334155; font-size: 12.5px; }
+.fs-recent-head time { flex-shrink: 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.fs-said, .fs-replied { margin: 4px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.fs-said { display: table; padding: 3px 10px; border-radius: 10px 10px 10px 2px; background: #eaf2ff; color: #1e3a6e; }
+.fs-replied { padding-left: 10px; border-left: 2px solid #dfe6f0; color: #475569; }

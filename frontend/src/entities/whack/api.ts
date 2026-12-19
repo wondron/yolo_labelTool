@@ -95,26 +95,26 @@ export async function putWhackNotify(patch: Partial<WhackNotify>): Promise<Whack
 export async function testWhackNotify(webhook: string, secret: string): Promise<WhackNotifyState> {
   const action = '发测试消息'
   return checked(toWhackNotifyState(await requestJson('/api/whack/notify/test', {
-    method: 'POST', json: toNotifyPatch({ dingtalkWebhook: webhook, dingtalkSecret: secret }), action,
+    method: 'POST', json: toNotifyPatch({ feishuWebhook: webhook, feishuSecret: secret }), action,
   })), action)
 }
 
 export async function getWhackRemote(signal?: AbortSignal): Promise<WhackRemoteState> {
-  const action = '读取钉钉遥控的设置'
+  const action = '读取飞书遥控的设置'
   return checked(toWhackRemoteState(await requestJson('/api/whack/remote', { signal, action })), action)
 }
 
-/** 只传要改的；users 整个替换。开关或凭据变了后端会换一条和钉钉的连接，可能要等几秒。 */
+/** 只传要改的；users 整个替换。开关或凭据变了后端会换一条和飞书的连接，可能要等几秒。 */
 export async function putWhackRemote(patch: Partial<WhackRemote>): Promise<WhackRemoteState> {
-  const action = '保存钉钉遥控的设置'
+  const action = '保存飞书遥控的设置'
   return checked(toWhackRemoteState(await requestJson('/api/whack/remote', {
     method: 'PUT', json: toRemotePatch(patch), action,
   })), action)
 }
 
-/** 重新连一次钉钉：凭据不对之类的拒绝之后后端不会自己再试，在钉钉那边改好了用它。 */
+/** 重新连一次飞书：凭据不对之类的拒绝之后后端不会自己再试，在飞书那边改好了用它。 */
 export async function reconnectWhackRemote(): Promise<WhackRemoteState> {
-  const action = '重新连接钉钉'
+  const action = '重新连接飞书'
   return checked(toWhackRemoteState(await requestJson('/api/whack/remote/reconnect', { method: 'POST', action })), action)
 }
 

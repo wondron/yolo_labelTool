@@ -8,13 +8,13 @@ import type {
   WhackEventWire, WhackGainRowWire, WhackKeyframesDeleteRequestWire, WhackNotifyPatchWire, WhackNotifySentWire,
   WhackNotifyTestRequestWire, WhackNotifyWire,
   WhackFlowWire, WhackRemoteCommandWire, WhackRemoteHeardWire, WhackRemoteLinkWire, WhackRemotePatchWire,
-  WhackRemotePendingWire, WhackRemoteTryRequestWire, WhackRemoteWire,
+  WhackRemotePendingWire, WhackRemoteTryRequestWire, WhackRemoteUnsentWire, WhackRemoteWire,
 } from '../src/shared/api'
 import { WHACK_CONFIG } from './whack-config'
 import { whackData } from './whack-data'
 import { WHACK_EVENTS, WHACK_GAINS, WHACK_SESSIONS, WHACK_STATS } from './whack-stats'
 
-/** 钉钉遥控的指令表：真后端那张表里的几条。 */
+/** 飞书遥控的指令表：真后端那张表里的几条。 */
 const WHACK_REMOTE_COMMANDS: WhackRemoteCommandWire[] = [
   { group: '查看', usage: '状态', what: '现在在做什么、余额、倍率' },
   { group: '查看', usage: '帮助', what: '列出能发的指令' },
@@ -152,21 +152,23 @@ export class FakeBackend {
   /** 给了时，保存参数的请求等它放行才回（看请求还在路上时页面怎么样）。 */
   whackConfigHold: Promise<void> | null = null
   /** 通知的设置：现在保存的，和最近一次发送的结果。 */
-  whackNotify: WhackNotifyWire = { dingtalk_webhook: '', dingtalk_secret: '', on_stop: true, on_error: true }
+  whackNotify: WhackNotifyWire = { feishu_webhook: '', feishu_secret: '', on_stop: true, on_error: true }
   whackNotifyLast: WhackNotifySentWire | null = null
   /** 保存通知设置、发测试消息时发来的，按先后。 */
   readonly whackNotifyPuts: WhackNotifyPatchWire[] = []
   readonly whackNotifyTests: WhackNotifyTestRequestWire[] = []
-  /** 给了时，测试消息发不出去，这是钉钉不收的原因。 */
+  /** 给了时，测试消息发不出去，这是飞书不收的原因。 */
   whackNotifyRefusal: string | null = null
-  /** 钉钉遥控：现在保存的设置、和钉钉的连接、等着被允许的人、最近的指令（最新的在前）。 */
-  whackRemote: WhackRemoteWire = { enabled: false, client_id: '', client_secret: '', users: [] }
+  /** 飞书遥控：现在保存的设置、和飞书的连接、等着被允许的人、最近的指令（最新的在前）。 */
+  whackRemote: WhackRemoteWire = { enabled: false, app_id: '', app_secret: '', users: [] }
   whackRemoteLink: WhackRemoteLinkWire = { state: 'off', error: null, since: '2026-12-18T22:00:00' }
   whackRemotePending: WhackRemotePendingWire | null = null
   whackRemoteRecent: WhackRemoteHeardWire[] = []
+  /** 给了时，最近一句回话没发出去，这是原因。 */
+  whackRemoteUnsent: WhackRemoteUnsentWire | null = null
   /** 保存遥控设置时发来的，按先后。 */
   readonly whackRemotePuts: WhackRemotePatchWire[] = []
-  /** 给了时，打开遥控后钉钉不让连，这是原因；点了「重新连接」就连上。 */
+  /** 给了时，打开遥控后飞书不让连，这是原因；点了「重新连接」就连上。 */
   whackRemoteRefusal: string | null = null
   /** 点了几次「重新连接」；「试一句」发来的话，按先后。 */
   whackRemoteReconnects = 0
@@ -598,16 +600,16 @@ export class FakeBackend {
       }
       await ok({
         remote: this.whackRemote, link: this.whackRemoteLink, pending: this.whackRemotePending,
-        recent: this.whackRemoteRecent, commands: WHACK_REMOTE_COMMANDS,
+        recent: this.whackRemoteRecent, unsent: this.whackRemoteUnsent, commands: WHACK_REMOTE_COMMANDS,
       })
     } else if (path === '/whack/remote/reconnect' && method === 'POST') {
-      // 人在钉钉那边改好了：这一次连上
+      // 人在飞书那边改好了：这一次连上
       this.whackRemoteReconnects++
       this.whackRemoteRefusal = null
       if (this.whackRemote.enabled) this.whackRemoteLink = { state: 'connected', error: null, since: '2026-12-18T22:40:00' }
       await ok({
         remote: this.whackRemote, link: this.whackRemoteLink, pending: this.whackRemotePending,
-        recent: this.whackRemoteRecent, commands: WHACK_REMOTE_COMMANDS,
+        recent: this.whackRemoteRecent, unsent: this.whackRemoteUnsent, commands: WHACK_REMOTE_COMMANDS,
       })
     } else if (path === '/whack/remote/try' && method === 'POST') {
       // 只认不做：表里的一句、存着的动作的名字认得，别的不认得

@@ -1,15 +1,18 @@
-"""用钉钉给打地鼠发指令（遥控）：在钉钉里给机器人发一句话，这边照着做，再回一句结果。
+"""用飞书给打地鼠发指令（遥控）：在飞书里给机器人发一句话，这边照着做，再回一句结果。
 
-机器人是钉钉「企业内部应用」的机器人，Stream 模式（app.clients.dingtalk_stream）：连接是这台电脑连出去的，
-不用公网地址。它和发通知用的群机器人（app.services.whack.notify）是两回事：那个只能发，这个能收。
+机器人是飞书「企业自建应用」的机器人，用长连接收消息（app.clients.feishu_ws）：连接是这台电脑连出去的，
+不用公网地址；回话走开放接口（app.clients.feishu.App）。它和发通知用的群机器人（app.services.whack.notify）
+是两回事：那个只能发，这个能收。
 
-谁的话才算数：设置里「允许的人」名单上的，按钉钉给的 senderStaffId 认人。名单外的人发来的一概不做，只记下
+谁的话才算数：设置里「允许的人」名单上的，按飞书给的 open_id 认人。名单外的人发来的一概不做，只记下
 最近一个，页面上可以点「允许」把他加进名单。默认关着。隔了两分钟以上才送到的指令不做（后端没开时发的「开始」，
 不该在它开起来以后突然执行）。
 
-设置在数据目录的 remote.json 里，和可调参数分开；Client Secret 是凭据，不进日志。
+飞书的消息里没有发的人的名字：名字是另外问飞书的，应用有「获取用户基本信息」的权限才问得到，问不到就只有 ID。
 
-收消息的线程只管把消息排进队列，另一个线程挨个做：连接设备要好几秒，不能让它挡住对钉钉的回执。
+设置在数据目录的 remote.json 里，和可调参数分开；App Secret 是凭据，不进日志。
+
+收消息的线程只管把消息排进队列，另一个线程挨个做：连接设备要好几秒，不能让它挡住对飞书的回执。
 """
 
 from __future__ import annotations
@@ -26,16 +29,16 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from app.clients import dingtalk_stream
-from app.clients.dingtalk import DingTalkError
-from app.clients.dingtalk_stream import BotMessage, StreamClient
+from app.clients import feishu
+from app.clients.feishu import FeishuError
+from app.clients.feishu_ws import BotMessage, WsClient
 from app.core import errors
 from app.services.whack.config import ConfigFiles, config_problem
 from app.services.whack.hud import STAKES
 
 logger = logging.getLogger("whack.remote")
 
-MAX_CLIENT = 200  # Client ID、Client Secret 最长
+MAX_APP = 200  # App ID、App Secret 最长
 MAX_USERS = 20
 MAX_USER_ID = 100
 MAX_USER_NAME = 100
@@ -45,6 +48,8 @@ _TICK_S = 0.5  # 等一个动作、一次调倍率做完时，隔这么久看一
 _FLOW_WAIT_S = 180.0  # 动作最多等这么久，再久就不回结果了
 _STAKE_WAIT_S = 60.0
 _HEARD_TEXT = 100  # 「最近一条指令」里的原话最多留这么长
+_NAME_RETRY_S = 600.0  # 一个人的名字没问到：隔这么久再问
+_NAMES = 200  # 最多记这么多人的名字
 
 _RECENT = 20  # 留最近这么多条指令给页面看
 
@@ -88,8 +93,8 @@ HELP = "能发的指令：\n" + "\n".join(f"{spec.usage} —— {spec.what}" for
 
 @dataclass(frozen=True, slots=True)
 class RemoteUser:
-    id: str  # 钉钉给的 senderStaffId
-    name: str = ""  # 当时的昵称，只是给人看的
+    id: str  # 飞书给的 open_id（这个人在这个应用下的 ID）
+    name: str = ""  # 当时问到的名字，只是给人看的；没问到是空的
 
     def to_json(self) -> dict[str, Any]:
         return {"id": self.id, "name": self.name}
@@ -98,20 +103,20 @@ class RemoteUser:
 @dataclass(frozen=True, slots=True)
 class RemoteConfig:
     enabled: bool = False
-    client_id: str = ""  # 钉钉应用的 Client ID（原来叫 AppKey）
-    client_secret: str = ""  # 钉钉应用的 Client Secret（原来叫 AppSecret）
+    app_id: str = ""  # 飞书应用的 App ID（cli_ 开头）
+    app_secret: str = ""  # 飞书应用的 App Secret
     users: tuple[RemoteUser, ...] = ()  # 允许发指令的人
 
     @property
     def ready(self) -> bool:
-        """开着，凭据也填了：该连着钉钉。"""
-        return self.enabled and bool(self.client_id) and bool(self.client_secret)
+        """开着，凭据也填了：该连着飞书。"""
+        return self.enabled and bool(self.app_id) and bool(self.app_secret)
 
     def allows(self, sender_id: str) -> bool:
         return any(user.id == sender_id for user in self.users)
 
     def to_json(self) -> dict[str, Any]:
-        return {"enabled": self.enabled, "client_id": self.client_id, "client_secret": self.client_secret,
+        return {"enabled": self.enabled, "app_id": self.app_id, "app_secret": self.app_secret,
                 "users": [user.to_json() for user in self.users]}
 
 
@@ -121,12 +126,12 @@ def _spaced(text: str) -> bool:
 
 def remote_problem(config: RemoteConfig) -> str | None:
     """这份设置为什么不能保存；可以时为 None。"""
-    if len(config.client_id) > MAX_CLIENT or _spaced(config.client_id):
-        return "Client ID 是一串字母和数字，中间没有空格"
-    if len(config.client_secret) > MAX_CLIENT or _spaced(config.client_secret):
-        return "Client Secret 是一串字母和数字，中间没有空格"
-    if config.enabled and not (config.client_id and config.client_secret):
-        return "要打开遥控，先填钉钉应用的 Client ID 和 Client Secret"
+    if len(config.app_id) > MAX_APP or _spaced(config.app_id):
+        return "App ID 是一串字母和数字，中间没有空格"
+    if len(config.app_secret) > MAX_APP or _spaced(config.app_secret):
+        return "App Secret 是一串字母和数字，中间没有空格"
+    if config.enabled and not (config.app_id and config.app_secret):
+        return "要打开遥控，先填飞书应用的 App ID 和 App Secret"
     if len(config.users) > MAX_USERS:
         return f"允许的人最多 {MAX_USERS} 个"
     seen: set[str] = set()
@@ -151,11 +156,11 @@ def remote_from_json(data: Any) -> RemoteConfig:
         if isinstance(entry, dict) and isinstance(entry.get("id"), str):
             name = entry.get("name")
             users.append(RemoteUser(entry["id"].strip(), name.strip() if isinstance(name, str) else ""))
-    client_id, client_secret = data.get("client_id"), data.get("client_secret")
+    app_id, app_secret = data.get("app_id"), data.get("app_secret")
     config = RemoteConfig(
         enabled=data.get("enabled") is True,
-        client_id=client_id.strip() if isinstance(client_id, str) else "",
-        client_secret=client_secret.strip() if isinstance(client_secret, str) else "",
+        app_id=app_id.strip() if isinstance(app_id, str) else "",
+        app_secret=app_secret.strip() if isinstance(app_secret, str) else "",
         users=tuple(users),
     )
     problem = remote_problem(config)
@@ -277,7 +282,7 @@ def explain(command: Command, flow_names: Sequence[str] = ()) -> tuple[bool, str
 
 @dataclass(frozen=True, slots=True)
 class Link:
-    """和钉钉的连接现在怎么样。state：off（没开）、connecting、connected、failed。"""
+    """和飞书的连接现在怎么样。state：off（没开）、connecting、connected、failed。"""
 
     state: str = "off"
     error: str | None = None
@@ -312,6 +317,17 @@ class Heard:
         return {"at": self.at, "name": self.name, "text": self.text, "reply": self.reply}
 
 
+@dataclass(frozen=True, slots=True)
+class Unsent:
+    """最近一句没回出去的话：指令照做了，只是发的人在飞书里看不到回答（多半是应用没有发消息的权限）。"""
+
+    at: str
+    error: str
+
+    def to_json(self) -> dict[str, Any]:
+        return {"at": self.at, "error": self.error}
+
+
 @dataclass(slots=True)
 class _Wait:
     """下了令、还在等结果的一件事：做完了再回一句。"""
@@ -324,16 +340,17 @@ class _Wait:
     message: BotMessage
 
 
-# (Client ID, Client Secret, 收到消息, 连接状态变了) → 已经在收的连接；可替换（测试）
-OpenStream = Callable[[str, str, Callable[[BotMessage], None], Callable[[str, str | None], None]], Any]
-Reply = Callable[[str, str], None]  # (回话地址, 文字)，发不出去抛 DingTalkError
+# (App ID, App Secret, 收到消息, 连接状态变了) → 已经在收的连接；可替换（测试）
+OpenLink = Callable[[str, str, Callable[[BotMessage], None], Callable[[str, str | None], None]], Any]
+Reply = Callable[[str, str], None]  # (回在哪一条消息下面, 文字)，发不出去抛 FeishuError
+NameOf = Callable[[str], str]  # 发的人的 open_id → 名字（飞书没给为空）；问不了抛 FeishuError
 
 
-def _open_stream(client_id: str, client_secret: str, on_message: Callable[[BotMessage], None],
-                 on_state: Callable[[str, str | None], None]) -> StreamClient:
-    stream = StreamClient(client_id, client_secret, on_message=on_message, on_state=on_state)
-    stream.start()
-    return stream
+def _open_link(app_id: str, app_secret: str, on_message: Callable[[BotMessage], None],
+               on_state: Callable[[str, str | None], None]) -> WsClient:
+    link = WsClient(app_id, app_secret, on_message=on_message, on_state=on_state)
+    link.start()
+    return link
 
 
 def _now() -> str:
@@ -355,15 +372,19 @@ class Remote:
         self._link = Link("off", None, _now())
         self._pending: Pending | None = None
         self._recent: deque[Heard] = deque(maxlen=_RECENT)  # 最近的指令，最新的在前
-        self._stream: Any = None
+        self._client: Any = None
         self._token = 0  # 第几条连接：旧连接晚到的状态不算
         self._queue: queue.Queue[BotMessage | None] = queue.Queue(maxsize=_QUEUED)
         self._worker: threading.Thread | None = None
-        self._seen: deque[str] = deque(maxlen=100)  # 做过的消息：钉钉重发的不再做
+        self._seen: deque[str] = deque(maxlen=100)  # 做过的消息：飞书重发的不再做
         self._waits: list[_Wait] = []  # 只在做事的线程里动
-        # 可替换（测试）：怎么连钉钉、怎么回话、现在几点
-        self.open_stream: OpenStream = _open_stream
-        self.reply: Reply = dingtalk_stream.reply_text
+        self._app: feishu.App | None = None  # 回话、问名字用的应用：跟着凭据换
+        self._names: dict[str, tuple[str, float]] = {}  # open_id → (名字, 没问到的话什么时候再问)
+        self._unsent: Unsent | None = None
+        # 可替换（测试）：怎么连飞书、怎么回话、怎么问一个人的名字、现在几点
+        self.open_link: OpenLink = _open_link
+        self.reply: Reply = lambda reply_to, text: self._api().reply_text(reply_to, text)
+        self.name_of: NameOf = lambda sender_id: self._api().user_name(sender_id)
         self.clock: Callable[[], float] = time.time
 
     # -- 设置和状态 --------------------------------------------------------------------------
@@ -379,6 +400,7 @@ class Remote:
                 "link": self._link.to_json(),
                 "pending": None if self._pending is None else self._pending.to_json(),
                 "recent": [heard.to_json() for heard in self._recent],
+                "unsent": None if self._unsent is None else self._unsent.to_json(),
             }
 
     def start(self) -> None:
@@ -396,16 +418,16 @@ class Remote:
                 pending = self._pending
                 if pending is not None and config.allows(pending.id):
                     self._pending = None
-            # Client Secret 不进日志
+            # App Secret 不进日志
             logger.info("whack remote settings changed: %s, app %s, %d allowed", "on" if config.enabled else "off",
-                        "set" if config.client_id and config.client_secret else "not set", len(config.users))
-            same = (before.ready, before.client_id, before.client_secret) == (
-                config.ready, config.client_id, config.client_secret)
+                        "set" if config.app_id and config.app_secret else "not set", len(config.users))
+            same = (before.ready, before.app_id, before.app_secret) == (
+                config.ready, config.app_id, config.app_secret)
             if not same:
                 self._reconnect(config)
 
     def reconnect(self) -> None:
-        """重新连一次钉钉（页面上的「重新连接」）：凭据不对之类的拒绝之后不会自己再试，人去钉钉那边改好了用它。
+        """重新连一次飞书（页面上的「重新连接」）：凭据不对之类的拒绝之后不会自己再试，人去飞书那边改好了用它。
         关着时什么都不做。"""
         with self._switch:
             self._reconnect(self.config)
@@ -427,11 +449,12 @@ class Remote:
     def _disconnect(self) -> None:
         """持 _switch。"""
         with self._lock:
-            stream, self._stream = self._stream, None
+            client, self._client = self._client, None
             self._token += 1
             self._link = Link("off", None, _now())
-        if stream is not None:
-            stream.stop()
+            self._unsent = None
+        if client is not None:
+            client.stop()
 
     def _reconnect(self, config: RemoteConfig) -> None:
         """持 _switch。"""
@@ -441,13 +464,13 @@ class Remote:
         with self._lock:
             token = self._token
             self._link = Link("connecting", None, _now())
-        stream = self.open_stream(config.client_id, config.client_secret, self.receive,
-                                  lambda state, error: self._linked(token, state, error))
+        client = self.open_link(config.app_id, config.app_secret, self.receive,
+                                lambda state, error: self._linked(token, state, error))
         with self._lock:
             if self._token == token:
-                self._stream = stream
+                self._client = client
                 return
-        stream.stop()  # 开的这一下工夫又换了设置
+        client.stop()  # 开的这一下工夫又换了设置
 
     def _linked(self, token: int, state: str, error: str | None) -> None:
         with self._lock:
@@ -459,7 +482,7 @@ class Remote:
     # -- 收 ----------------------------------------------------------------------------------
 
     def receive(self, message: BotMessage) -> None:
-        """收消息的线程调：排进队列就返回。钉钉重发的同一条、排不下的不要。"""
+        """收消息的线程调：排进队列就返回。飞书重发的同一条、排不下的不要。"""
         with self._lock:
             if message.msg_id:
                 if message.msg_id in self._seen:
@@ -494,20 +517,57 @@ class Remote:
     def _say(self, message: BotMessage, text: str) -> None:
         try:
             self.reply(message.reply_to, text)
-        except DingTalkError as exc:
+        except FeishuError as exc:
             logger.warning("whack remote: the answer was not sent: %s", exc.detail)
+            with self._lock:
+                self._unsent = Unsent(_now(), exc.detail)
+            return
+        with self._lock:
+            self._unsent = None
+
+    def _api(self) -> feishu.App:
+        """现在这组凭据的应用；凭据换了就换一个新的（调接口用的 token 跟着凭据走）。"""
+        with self._lock:
+            config = self._config
+            if self._app is None or self._app.credentials != (config.app_id, config.app_secret):
+                self._app = feishu.App(config.app_id, config.app_secret)
+            return self._app
+
+    def _name(self, sender_id: str) -> str:
+        """这个人的名字；问不到为空。问到的一直记着，没问到的过一阵再问（每问一次要等网络）。"""
+        now = time.monotonic()
+        with self._lock:
+            known = self._names.get(sender_id)
+        if known is not None and (known[0] or now < known[1]):
+            return known[0]
+        try:
+            name = self.name_of(sender_id).strip()[:MAX_USER_NAME]
+        except FeishuError as exc:
+            logger.info("whack remote: no name for %s: %s", sender_id, exc.detail)
+            name = ""
+        except Exception:
+            logger.exception("whack remote: asking for the name of %s failed", sender_id)
+            name = ""
+        with self._lock:
+            if len(self._names) >= _NAMES:
+                self._names.clear()
+            self._names[sender_id] = (name, now + _NAME_RETRY_S)
+        return name
 
     # -- 做 ----------------------------------------------------------------------------------
 
     def handle(self, message: BotMessage) -> str:
         """照这条消息做，返回要回的话。名单外的人、隔得太久的、不是文字的不做。"""
         config = self.config
-        who = message.sender_name or message.sender_id
-        if not config.allows(message.sender_id):
+        allowed = next((user for user in config.users if user.id == message.sender_id), None)
+        # 名单上记着名字的不用再问
+        name = allowed.name if allowed is not None and allowed.name else self._name(message.sender_id)
+        who = name or message.sender_id
+        if allowed is None:
             with self._lock:
-                self._pending = Pending(message.sender_id, message.sender_name, _now())
+                self._pending = Pending(message.sender_id, name, _now())
             logger.info("whack remote: a message from %s, who is not allowed: nothing done", who)
-            return "还没有允许你给打地鼠发指令。请在电脑上打开「打地鼠钉钉」页，在「允许的人」里点「允许」。"
+            return "还没有允许你给打地鼠发指令。请在电脑上打开「打地鼠飞书」页，在「允许的人」里点「允许」。"
         if message.kind != "text" or not message.text:
             return "只认文字指令。发「帮助」看有哪些。"
         if message.created_ms is not None:

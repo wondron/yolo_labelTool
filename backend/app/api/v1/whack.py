@@ -88,7 +88,7 @@ from app.services.whack.config import (
     with_default_roles,
     with_default_waits,
 )
-from app.clients.dingtalk import DingTalkError
+from app.clients.feishu import FeishuError
 from app.services.whack.notify import notify_problem
 from app.services.whack.remote import COMMANDS, RemoteUser, explain, parse, remote_problem
 from app.services.whack.flows import (
@@ -259,15 +259,15 @@ def _notify_response(state: ApplicationState) -> WhackNotifyResponse:
 
 
 @router.get("/api/whack/notify", response_model=WhackNotifyResponse, summary="Read where messages are sent",
-            description="通知的设置：自动停止点击、点击中出错或设备断开时，往钉钉群的自定义机器人发一条消息。"
+            description="通知的设置：自动停止点击、点击中出错或设备断开时，往飞书群的自定义机器人发一条消息。"
                         "存在数据目录的 notify.json 里，和可调参数分开（恢复默认参数不动它）。")
 def get_notify(state: StateDep) -> WhackNotifyResponse:
     return _notify_response(state)
 
 
 @router.put("/api/whack/notify", response_model=WhackNotifyResponse, summary="Change where messages are sent",
-            description="只传要改的项，立即生效。dingtalk_webhook 要是钉钉机器人的整条地址"
-                        "（https://oapi.dingtalk.com/robot/send?access_token=…），给空的就是不发；"
+            description="只传要改的项，立即生效。feishu_webhook 要是飞书机器人的整条地址"
+                        "（https://open.feishu.cn/open-apis/bot/v2/hook/…），给空的就是不发；"
                         "不是这样的地址返回 VALIDATION_ERROR（422）。前后的空白会去掉。",
             responses=error_statuses(422))
 def put_notify(state: StateDep, body: WhackNotifyPatch) -> WhackNotifyResponse:
@@ -287,22 +287,22 @@ def put_notify(state: StateDep, body: WhackNotifyPatch) -> WhackNotifyResponse:
 
 @router.post("/api/whack/notify/test", response_model=WhackNotifyResponse, summary="Send a test message now",
              description="现在就发一条测试消息，发完才返回（通常几秒，连不上时最多半分钟）。用请求里给的地址和密钥，没给的用存着的："
-                         "页面上填好了可以先试再保存。地址空着或不对返回 VALIDATION_ERROR（422）；连不上钉钉、"
-                         "钉钉不收（关键词、加签不对，机器人被删了）返回 WHACK_NOTIFY_FAILED（502），detail 里是原因。",
+                         "页面上填好了可以先试再保存。地址空着或不对返回 VALIDATION_ERROR（422）；连不上飞书、"
+                         "飞书不收（关键词、签名不对，机器人被删了）返回 WHACK_NOTIFY_FAILED（502），detail 里是原因。",
              responses=error_statuses(422, 502))
 def post_notify_test(state: StateDep, body: WhackNotifyTestRequest | None = None) -> WhackNotifyResponse:
     notifier = state.whack.notify
     saved = notifier.config
     given = body.model_dump(exclude_none=True) if body is not None else {}
     config = dataclasses.replace(saved, **{name: value.strip() for name, value in given.items()})
-    if not config.dingtalk_webhook:
-        raise errors.validation_error("还没有填钉钉机器人的 Webhook 地址")
+    if not config.feishu_webhook:
+        raise errors.validation_error("还没有填飞书机器人的 Webhook 地址")
     problem = notify_problem(config)
     if problem is not None:
         raise errors.validation_error(problem)
     try:
-        notifier.test(config.dingtalk_webhook, config.dingtalk_secret)
-    except DingTalkError as exc:
+        notifier.test(config.feishu_webhook, config.feishu_secret)
+    except FeishuError as exc:
         raise errors.whack_notify_failed(exc.detail) from exc
     return _notify_response(state)
 
@@ -316,24 +316,24 @@ def _remote_response(state: ApplicationState) -> WhackRemoteResponse:
                                commands=[spec.to_json() for spec in COMMANDS], **remote.status())
 
 
-@router.get("/api/whack/remote", response_model=WhackRemoteResponse, summary="Read the remote control by DingTalk",
-            description="钉钉遥控的设置和现在的情况：在钉钉里给机器人发一句话（「开始」「停止」「换房间」「倍率 5万」…），"
-                        "后端照着做再回一句。机器人是钉钉「企业内部应用」的机器人（Stream 模式），和发通知的群机器人"
+@router.get("/api/whack/remote", response_model=WhackRemoteResponse, summary="Read the remote control by Feishu",
+            description="飞书遥控的设置和现在的情况：在飞书里给机器人发一句话（「开始」「停止」「换房间」「倍率 5万」…），"
+                        "后端照着做再回一句。机器人是飞书「企业自建应用」的机器人（用长连接收消息），和发通知的群机器人"
                         "不是一个。只有 users 里的人发的才做。存在数据目录的 remote.json 里，和可调参数分开。")
 def get_remote(state: StateDep) -> WhackRemoteResponse:
     return _remote_response(state)
 
 
-@router.put("/api/whack/remote", response_model=WhackRemoteResponse, summary="Change the remote control by DingTalk",
-            description="只传要改的项，立即生效；users 整个替换。开关或凭据变了，后端会换一条和钉钉的连接"
+@router.put("/api/whack/remote", response_model=WhackRemoteResponse, summary="Change the remote control by Feishu",
+            description="只传要改的项，立即生效；users 整个替换。开关或凭据变了，后端会换一条和飞书的连接"
                         "（旧的那条要等它停下，最多几秒），连没连上看返回里的 link（刚改完多半还是 connecting，"
-                        "过一两秒再读）。enabled 为 true 而 Client ID 或 Client Secret 空着、users 里有重复的，"
+                        "过一两秒再读）。enabled 为 true 而 App ID 或 App Secret 空着、users 里有重复的，"
                         "返回 VALIDATION_ERROR（422）。前后的空白会去掉。",
             responses=error_statuses(422))
 def put_remote(state: StateDep, body: WhackRemotePatch) -> WhackRemoteResponse:
     remote = state.whack.remote
     changes = body.model_dump(exclude_none=True)
-    for name in ("client_id", "client_secret"):
+    for name in ("app_id", "app_secret"):
         if name in changes:
             changes[name] = changes[name].strip()
     if "users" in changes:
@@ -350,8 +350,8 @@ def put_remote(state: StateDep, body: WhackRemotePatch) -> WhackRemoteResponse:
 
 
 @router.post("/api/whack/remote/reconnect", response_model=WhackRemoteResponse,
-             summary="Connect to DingTalk again",
-             description="重新连一次钉钉：凭据不对、应用没发布之类的拒绝之后后端不会自己再试，在钉钉那边改好了用它。"
+             summary="Connect to Feishu again",
+             description="重新连一次飞书：凭据不对之类的拒绝之后后端不会自己再试，在飞书那边改好了用它。"
                          "遥控关着时什么都不做。连没连上看返回里的 link（多半还是 connecting，过一两秒再读）。")
 def post_remote_reconnect(state: StateDep) -> WhackRemoteResponse:
     state.whack.remote.reconnect()

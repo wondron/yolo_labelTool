@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { BellRing, CircleHelp, LoaderCircle, Save, Send } from 'lucide-react'
 import {
-  DINGTALK_WEBHOOK_PREFIX, putWhackNotify, secretProblem, sentText, testWhackNotify, webhookProblem,
+  FEISHU_WEBHOOK_PREFIX, putWhackNotify, secretProblem, sentText, testWhackNotify, webhookProblem,
   type WhackNotify, type WhackNotifyState,
 } from '../../entities/whack'
 import { errorMessage } from '../../shared/api'
@@ -15,7 +15,7 @@ const EVENTS: readonly { key: 'onStop' | 'onError'; title: string; detail: strin
 ]
 
 /**
- * 「通知」：自动停止点击、点击中出错或设备断开时，往钉钉群的自定义机器人发一条消息。地址和密钥要点「保存」；
+ * 「通知」：自动停止点击、点击中出错或设备断开时，往飞书群的自定义机器人发一条消息。地址和密钥要点「保存」；
  * 「什么时候发」的开关点了就生效；「发一条测试」用正填着的地址和密钥，不用先保存。
  */
 export function NotifyCard({ state, onState, onReload }: {
@@ -31,14 +31,14 @@ export function NotifyCard({ state, onState, onReload }: {
   const [outcome, setOutcome] = useState<Outcome | null>(null)
 
   const saved = state.notify
-  const webhook = webhookEdit ?? saved.dingtalkWebhook
-  const secret = secretEdit ?? saved.dingtalkSecret
+  const webhook = webhookEdit ?? saved.feishuWebhook
+  const secret = secretEdit ?? saved.feishuSecret
   const badWebhook = webhookProblem(webhook)
   const badSecret = secretProblem(secret)
   const invalid = badWebhook !== null || badSecret !== null
   const patch: Partial<WhackNotify> = {}
-  if (webhook.trim() !== saved.dingtalkWebhook) patch.dingtalkWebhook = webhook
-  if (secret.trim() !== saved.dingtalkSecret) patch.dingtalkSecret = secret
+  if (webhook.trim() !== saved.feishuWebhook) patch.feishuWebhook = webhook
+  if (secret.trim() !== saved.feishuSecret) patch.feishuSecret = secret
   const changed = Object.keys(patch).length > 0
   const off = webhook.trim() === ''
   const summary = notifySummary(state)
@@ -58,7 +58,7 @@ export function NotifyCard({ state, onState, onReload }: {
       onState(next)
       setWebhookEdit(null)
       setSecretEdit(null)
-      setOutcome({ ok: true, text: next.notify.dingtalkWebhook === '' ? '已保存：地址空着，不会发消息' : '已保存，立即生效' })
+      setOutcome({ ok: true, text: next.notify.feishuWebhook === '' ? '已保存：地址空着，不会发消息' : '已保存，立即生效' })
     } catch (error) {
       setOutcome({ ok: false, text: errorMessage(error) })
     } finally {
@@ -88,7 +88,7 @@ export function NotifyCard({ state, onState, onReload }: {
       const next = await testWhackNotify(webhook, secret)
       // 存着的设置没变；最近一次的结果是新的
       onState({ ...state, last: next.last })
-      setOutcome({ ok: true, text: `测试消息已发出，去钉钉群里看一下${changed ? '；收到了记得点「保存」' : ''}` })
+      setOutcome({ ok: true, text: `测试消息已发出，去飞书群里看一下${changed ? '；收到了记得点「保存」' : ''}` })
     } catch (error) {
       setOutcome({ ok: false, text: errorMessage(error) })
       onReload()
@@ -98,48 +98,48 @@ export function NotifyCard({ state, onState, onReload }: {
   }
 
   return (
-    <section className="mg-panel dt-card" aria-labelledby="dt-notify-title">
+    <section className="mg-panel fs-card" aria-labelledby="fs-notify-title">
       <header className="mg-panel-heading">
-        <div className="dt-card-title">
+        <div className="fs-card-title">
           <BellRing size={17} aria-hidden="true" />
-          <h2 id="dt-notify-title">通知</h2>
-          <span>电脑 → 钉钉群</span>
+          <h2 id="fs-notify-title">通知</h2>
+          <span>电脑 → 飞书群</span>
         </div>
         <Pill tone={summary.tone}>{summary.label}</Pill>
       </header>
-      <div className="dt-card-body">
-        <p className="dt-lead">自动停止点击、点击中出错或设备断开时，往钉钉群里发一条消息：人不在电脑前也知道。</p>
+      <div className="fs-card-body">
+        <p className="fs-lead">自动停止点击、点击中出错或设备断开时，往飞书群里发一条消息：人不在电脑前也知道。</p>
 
-        <details className="dt-howto" open={saved.dingtalkWebhook === ''}>
+        <details className="fs-howto" open={saved.feishuWebhook === ''}>
           <summary><CircleHelp size={13} aria-hidden="true" />怎么拿到 Webhook 地址</summary>
           <ol>
-            <li>在电脑版钉钉里打开一个群（只有自己的群也行）：群设置 → 机器人 → 添加机器人 → 自定义。</li>
-            <li>安全设置选「自定义关键词」，关键词填「打地鼠」（每条消息都以【打地鼠】开头）；或者选「加签」，把 SEC 开头的密钥填到下面。</li>
+            <li>在飞书里打开一个群（只有自己的群也行）：群设置 → 群机器人 → 添加机器人 → 自定义机器人。</li>
+            <li>安全设置选「自定义关键词」，关键词填「打地鼠」（每条消息都以【打地鼠】开头）；或者选「签名校验」，把密钥填到下面。</li>
             <li>添加完成后复制 Webhook 地址，填到下面，点「发一条测试」；群里收到了再点「保存」。</li>
           </ol>
           <p>
-            {'找不到「自定义」机器人时，换一个企业（团队）内部的群试试：有的群不让加。'
+            {'找不到「自定义机器人」时，换一个只有本企业（团队）成员的群试试：有的群不让加。'
               + '地址和密钥只存在这台电脑上；谁拿到地址都能往群里发消息，不要发给别人。'}
           </p>
         </details>
 
-        <Field id="dt-notify-webhook" type="url" label="Webhook 地址" value={webhook} edited={'dingtalkWebhook' in patch}
-          placeholder={`${DINGTALK_WEBHOOK_PREFIX}…`} problem={badWebhook}
-          help={off ? '空着：不发消息。' : '钉钉群自定义机器人的 Webhook 地址。清空就是不发。'}
-          onChange={value => { setWebhookEdit(value === saved.dingtalkWebhook ? null : value); setOutcome(null) }}
+        <Field id="fs-notify-webhook" type="url" label="Webhook 地址" value={webhook} edited={'feishuWebhook' in patch}
+          placeholder={`${FEISHU_WEBHOOK_PREFIX}…`} problem={badWebhook}
+          help={off ? '空着：不发消息。' : '飞书群自定义机器人的 Webhook 地址。清空就是不发。'}
+          onChange={value => { setWebhookEdit(value === saved.feishuWebhook ? null : value); setOutcome(null) }}
           onEnter={() => void save()} />
-        <Field id="dt-notify-secret" label="加签密钥" value={secret} edited={'dingtalkSecret' in patch}
-          placeholder="SEC…（没选「加签」就空着）" problem={badSecret}
-          help="机器人的安全设置选了「加签」才要填；选的是「自定义关键词」就空着。"
-          onChange={value => { setSecretEdit(value === saved.dingtalkSecret ? null : value); setOutcome(null) }}
+        <Field id="fs-notify-secret" label="签名密钥" value={secret} edited={'feishuSecret' in patch}
+          placeholder="没开「签名校验」就空着" problem={badSecret}
+          help="机器人的安全设置开了「签名校验」才要填；选的是「自定义关键词」就空着。"
+          onChange={value => { setSecretEdit(value === saved.feishuSecret ? null : value); setOutcome(null) }}
           onEnter={() => void save()} />
 
-        <div className="dt-actions">
+        <div className="fs-actions">
           <button type="button" className="mg-btn mg-small mg-secondary" disabled={busy !== null || invalid || off}
             title={off ? '先填 Webhook 地址' : '用上面正填着的地址和密钥发，不用先保存'} onClick={() => void test()}>
             {busy === 'test' ? <LoaderCircle size={14} className="spin" /> : <Send size={14} />}发一条测试
           </button>
-          <span className="dt-actions-end">
+          <span className="fs-actions-end">
             {changed && (
               <button type="button" className="mg-btn mg-small mg-secondary" disabled={busy !== null} onClick={discard}>
                 放弃
@@ -152,8 +152,8 @@ export function NotifyCard({ state, onState, onReload }: {
           </span>
         </div>
 
-        <h3 className="dt-sub">什么时候发</h3>
-        <div className="dt-toggles">
+        <h3 className="fs-sub">什么时候发</h3>
+        <div className="fs-toggles">
           {EVENTS.map(event => (
             // 点了马上动：正在存的那一项先显示成要改成的样子，存不成再回去
             <Toggle key={event.key} title={event.title} detail={event.detail}
@@ -162,14 +162,14 @@ export function NotifyCard({ state, onState, onReload }: {
               onChange={checked => void toggle(event.key, event.title, checked)} />
           ))}
         </div>
-        <p className="dt-note">
+        <p className="fs-note">
           {'消息里有原因、这次点了多久多少下、余额从多少到多少、大怪盈亏。自己按的「停止」「急停」不发，没在点击时断开的也不发。'
             + '发不出去不影响点击。'}
         </p>
 
         <OutcomeLine outcome={outcome} />
         {state.last && (
-          <p className={`dt-last${state.last.ok ? '' : ' dt-bad'}`}>最近一次：{sentText(state.last)}</p>
+          <p className={`fs-last${state.last.ok ? '' : ' fs-bad'}`}>最近一次：{sentText(state.last)}</p>
         )}
       </div>
     </section>

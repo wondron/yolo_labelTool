@@ -6,7 +6,7 @@ import type { Tone } from './status'
 
 /** 带颜色点的一小段状态。 */
 export function Pill({ tone, children }: { tone: Tone; children: ReactNode }) {
-  return <span className={`dt-pill dt-tone-${tone}`}><i aria-hidden="true" />{children}</span>
+  return <span className={`fs-pill fs-tone-${tone}`}><i aria-hidden="true" />{children}</span>
 }
 
 /** 一行开关：左边是名字和说明，右边是开关；点整行都行。点了就生效，不用另外保存。 */
@@ -21,13 +21,13 @@ export function Toggle({ title, detail, checked, disabled = false, busy = false,
 }) {
   const id = useId()
   return (
-    <label className={`dt-toggle${disabled && !busy ? ' dt-toggle-off' : ''}`}>
-      <span className="dt-toggle-text">
+    <label className={`fs-toggle${disabled && !busy ? ' fs-toggle-off' : ''}`}>
+      <span className="fs-toggle-text">
         <span id={`${id}-title`}>{title}</span>
         <small id={`${id}-detail`}>{detail}</small>
       </span>
       {busy && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
-      <span className="dt-switch">
+      <span className="fs-switch">
         <input type="checkbox" role="switch" checked={checked} disabled={disabled} aria-labelledby={`${id}-title`}
           aria-describedby={`${id}-detail`} onChange={event => onChange(event.target.checked)} />
         <i aria-hidden="true" />
@@ -57,12 +57,12 @@ export function Field({ id, label, value, placeholder, help, problem, edited, ty
     onEnter()
   }
   return (
-    <div className={`dt-field${edited ? ' dt-field-edited' : ''}`}>
+    <div className={`fs-field${edited ? ' fs-field-edited' : ''}`}>
       <label htmlFor={id}>{label}{edited && <small>改了，还没保存</small>}</label>
       <input id={id} type={type} inputMode={type === 'url' ? 'url' : undefined} autoComplete="off" spellCheck={false}
         placeholder={placeholder} value={value} aria-invalid={problem !== null} aria-describedby={`${id}-help`}
         onChange={event => onChange(event.target.value)} onKeyDown={onKey} />
-      <p className={`dt-help${problem !== null ? ' dt-bad' : ''}`} id={`${id}-help`}>{problem ?? help}</p>
+      <p className={`fs-help${problem !== null ? ' fs-bad' : ''}`} id={`${id}-help`}>{problem ?? help}</p>
     </div>
   )
 }
@@ -76,6 +76,6 @@ export interface Outcome {
 export function OutcomeLine({ outcome }: { outcome: Outcome | null }) {
   if (!outcome) return null
   return outcome.ok
-    ? <p className="dt-outcome dt-outcome-ok" role="status"><CircleCheck size={14} aria-hidden="true" />{outcome.text}</p>
-    : <p className="dt-outcome dt-outcome-bad" role="alert"><TriangleAlert size={14} aria-hidden="true" />{outcome.text}</p>
+    ? <p className="fs-outcome fs-outcome-ok" role="status"><CircleCheck size={14} aria-hidden="true" />{outcome.text}</p>
+    : <p className="fs-outcome fs-outcome-bad" role="alert"><TriangleAlert size={14} aria-hidden="true" />{outcome.text}</p>
 }

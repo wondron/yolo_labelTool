@@ -4,15 +4,15 @@ import type {
 import { asOneOf, asText, untrusted } from '../../shared/lib'
 
 /**
- * 把打地鼠的事发到手机上（后端 app/services/whack/notify.py）：自动停止点击、点击中出错或设备断开时，往钉钉群的
+ * 把打地鼠的事发到手机上（后端 app/services/whack/notify.py）：自动停止点击、点击中出错或设备断开时，往飞书群的
  * 自定义机器人发一条消息。设置和可调参数分开存，恢复默认参数不动它。
  */
 
 export interface WhackNotify {
-  /** 钉钉群自定义机器人的 Webhook 地址；空的：不发。 */
-  dingtalkWebhook: string
-  /** 机器人的安全设置选了「加签」时的密钥（SEC 开头）；没选就空着。 */
-  dingtalkSecret: string
+  /** 飞书群自定义机器人的 Webhook 地址；空的：不发。 */
+  feishuWebhook: string
+  /** 机器人的安全设置开了「签名校验」时的密钥；没开就空着。 */
+  feishuSecret: string
   /** 自动停止点击时发一条。 */
   onStop: boolean
   /** 点击中出错、设备断开时发一条。 */
@@ -43,10 +43,10 @@ export interface WhackNotifyState {
   last: WhackNotifySent | null
 }
 
-/** 钉钉自定义机器人的地址都以它开头；后端只往这样的地址发。 */
-export const DINGTALK_WEBHOOK_PREFIX = 'https://oapi.dingtalk.com/robot/send?access_token='
+/** 飞书自定义机器人的地址都以它开头；后端只往这样的地址发。 */
+export const FEISHU_WEBHOOK_PREFIX = 'https://open.feishu.cn/open-apis/bot/v2/hook/'
 
-const WEBHOOK = /^https:\/\/oapi\.dingtalk\.com\/robot\/send\?access_token=[0-9A-Za-z_-]{8,200}$/
+const WEBHOOK = /^https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[0-9A-Za-z_-]{8,200}$/
 const MAX_SECRET = 200
 
 function toSent(value: unknown): WhackNotifySent | null {
@@ -61,7 +61,7 @@ export function toWhackNotifyState(value: unknown): WhackNotifyState | null {
   const body = untrusted<WhackNotifyResponseWire>(value)
   const notify = untrusted<WhackNotifyWire>(body?.notify)
   if (
-    !body || !notify || typeof notify.dingtalk_webhook !== 'string' || typeof notify.dingtalk_secret !== 'string'
+    !body || !notify || typeof notify.feishu_webhook !== 'string' || typeof notify.feishu_secret !== 'string'
     || typeof notify.on_stop !== 'boolean' || typeof notify.on_error !== 'boolean'
   ) {
     return null
@@ -70,7 +70,7 @@ export function toWhackNotifyState(value: unknown): WhackNotifyState | null {
   const last = body.last === undefined || body.last === null ? null : toSent(body.last)
   return {
     notify: {
-      dingtalkWebhook: notify.dingtalk_webhook, dingtalkSecret: notify.dingtalk_secret,
+      feishuWebhook: notify.feishu_webhook, feishuSecret: notify.feishu_secret,
       onStop: notify.on_stop, onError: notify.on_error,
     },
     last,
@@ -79,27 +79,27 @@ export function toWhackNotifyState(value: unknown): WhackNotifyState | null {
 
 export function toNotifyPatch(patch: Partial<WhackNotify>): WhackNotifyPatchWire {
   const body: WhackNotifyPatchWire = {}
-  if (patch.dingtalkWebhook !== undefined) body.dingtalk_webhook = patch.dingtalkWebhook.trim()
-  if (patch.dingtalkSecret !== undefined) body.dingtalk_secret = patch.dingtalkSecret.trim()
+  if (patch.feishuWebhook !== undefined) body.feishu_webhook = patch.feishuWebhook.trim()
+  if (patch.feishuSecret !== undefined) body.feishu_secret = patch.feishuSecret.trim()
   if (patch.onStop !== undefined) body.on_stop = patch.onStop
   if (patch.onError !== undefined) body.on_error = patch.onError
   return body
 }
 
-/** 填的地址为什么不是钉钉机器人的 Webhook；空着（不发）和填对了为 null。和后端查的一样。 */
+/** 填的地址为什么不是飞书机器人的 Webhook；空着（不发）和填对了为 null。和后端查的一样。 */
 export function webhookProblem(text: string): string | null {
   const webhook = text.trim()
   if (webhook === '' || WEBHOOK.test(webhook)) return null
-  if (!webhook.startsWith(DINGTALK_WEBHOOK_PREFIX)) {
-    return `地址要以 ${DINGTALK_WEBHOOK_PREFIX} 开头：在群的机器人设置里复制整条 Webhook 地址`
+  if (!webhook.startsWith(FEISHU_WEBHOOK_PREFIX)) {
+    return `地址要以 ${FEISHU_WEBHOOK_PREFIX} 开头：在群的机器人设置里复制整条 Webhook 地址`
   }
-  return '地址不对：access_token= 后面是一长串字母和数字，要整条复制，后面不带别的东西'
+  return '地址不对：hook/ 后面是一串字母、数字和短横线，要整条复制，后面不带别的东西'
 }
 
-/** 填的加签密钥为什么不对；空着（没开加签）和填对了为 null。 */
+/** 填的签名密钥为什么不对；空着（没开签名校验）和填对了为 null。 */
 export function secretProblem(text: string): string | null {
   const secret = text.trim()
-  if (secret.length > MAX_SECRET || /\s/.test(secret)) return '加签密钥是 SEC 开头的一串字母和数字，中间没有空格'
+  if (secret.length > MAX_SECRET || /\s/.test(secret)) return '签名密钥是一串字母和数字，中间没有空格'
   return null
 }
 

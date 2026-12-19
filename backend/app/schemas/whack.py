@@ -15,7 +15,7 @@ from app.services.whack.config import (
     UNCERTAIN_REASONS,
 )
 from app.services.whack.notify import MAX_SECRET, MAX_WEBHOOK
-from app.services.whack.remote import MAX_CLIENT, MAX_USER_ID, MAX_USER_NAME, MAX_USERS
+from app.services.whack.remote import MAX_APP, MAX_USER_ID, MAX_USER_NAME, MAX_USERS
 from app.services.whack.flows import (
     FLOW_LIMITS,
     ID_PATTERN,
@@ -218,8 +218,8 @@ class WhackConfigResponse(BaseModel):
 
 
 class WhackNotifyItem(BaseModel):
-    dingtalk_webhook: str = Field(description="钉钉群自定义机器人的 Webhook 地址；空的：不发")
-    dingtalk_secret: str = Field(description="机器人的安全设置选了「加签」时的密钥（SEC 开头）；没选就空着")
+    feishu_webhook: str = Field(description="飞书群自定义机器人的 Webhook 地址；空的：不发")
+    feishu_secret: str = Field(description="机器人的安全设置开了「签名校验」时的密钥；没开就空着")
     on_stop: bool = Field(description="自动停止点击时发一条")
     on_error: bool = Field(description="点击中出错、设备断开时发一条")
 
@@ -229,8 +229,8 @@ class WhackNotifyPatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    dingtalk_webhook: Annotated[str, Field(max_length=MAX_WEBHOOK)] | None = None
-    dingtalk_secret: Annotated[str, Field(max_length=MAX_SECRET)] | None = None
+    feishu_webhook: Annotated[str, Field(max_length=MAX_WEBHOOK)] | None = None
+    feishu_secret: Annotated[str, Field(max_length=MAX_SECRET)] | None = None
     on_stop: bool | None = None
     on_error: bool | None = None
 
@@ -240,8 +240,8 @@ class WhackNotifyTestRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    dingtalk_webhook: Annotated[str, Field(max_length=MAX_WEBHOOK)] | None = None
-    dingtalk_secret: Annotated[str, Field(max_length=MAX_SECRET)] | None = None
+    feishu_webhook: Annotated[str, Field(max_length=MAX_WEBHOOK)] | None = None
+    feishu_secret: Annotated[str, Field(max_length=MAX_SECRET)] | None = None
 
 
 class WhackNotifySentItem(BaseModel):
@@ -263,14 +263,16 @@ class WhackNotifyResponse(BaseModel):
 class WhackRemoteUser(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    id: Annotated[str, Field(min_length=1, max_length=MAX_USER_ID)] = Field(description="钉钉给的 senderStaffId")
-    name: Annotated[str, Field(max_length=MAX_USER_NAME)] = Field("", description="当时的昵称，只是给人看的")
+    id: Annotated[str, Field(min_length=1, max_length=MAX_USER_ID)] = Field(
+        description="飞书给的 open_id（这个人在这个应用下的 ID）")
+    name: Annotated[str, Field(max_length=MAX_USER_NAME)] = Field(
+        "", description="当时问到的名字，只是给人看的；应用没有「获取用户基本信息」的权限时是空的")
 
 
 class WhackRemoteItem(BaseModel):
-    enabled: bool = Field(description="开着：后端连着钉钉收指令")
-    client_id: str = Field(description="钉钉应用的 Client ID（原来叫 AppKey）")
-    client_secret: str = Field(description="钉钉应用的 Client Secret（原来叫 AppSecret）")
+    enabled: bool = Field(description="开着：后端连着飞书收指令")
+    app_id: str = Field(description="飞书应用的 App ID（cli_ 开头）")
+    app_secret: str = Field(description="飞书应用的 App Secret")
     users: list[WhackRemoteUser] = Field(description="允许发指令的人；别人发来的一概不做")
 
 
@@ -280,14 +282,14 @@ class WhackRemotePatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool | None = None
-    client_id: Annotated[str, Field(max_length=MAX_CLIENT)] | None = None
-    client_secret: Annotated[str, Field(max_length=MAX_CLIENT)] | None = None
+    app_id: Annotated[str, Field(max_length=MAX_APP)] | None = None
+    app_secret: Annotated[str, Field(max_length=MAX_APP)] | None = None
     users: Annotated[list[WhackRemoteUser], Field(max_length=MAX_USERS)] | None = None
 
 
 class WhackRemoteLink(BaseModel):
     state: Literal["off", "connecting", "connected", "failed"] = Field(
-        description="和钉钉的连接：off 没开；connecting 正在连（断了也会自己重连）；connected 连着；failed 没连上")
+        description="和飞书的连接：off 没开；connecting 正在连（断了也会自己重连）；connected 连着；failed 没连上")
     error: str | None = Field(None, description="没连上的原因")
     since: str = Field(description="从什么时候起是这样（本地时间）")
 
@@ -305,6 +307,11 @@ class WhackRemoteHeard(BaseModel):
     reply: str = Field(description="回的话的第一行")
 
 
+class WhackRemoteUnsent(BaseModel):
+    at: str = Field(description="那句话是什么时候回的（本地时间）")
+    error: str = Field(description="没回出去的原因")
+
+
 class WhackRemoteCommand(BaseModel):
     group: str = Field(description="归在哪一类：查看、点击、设备、动作、倍率")
     usage: str = Field(description="怎么写（一个例子）")
@@ -318,6 +325,8 @@ class WhackRemoteResponse(BaseModel):
     pending: WhackRemotePending | None = Field(
         None, description="名单外的人里最近给机器人发过消息的一个：页面上可以把他加进 users；没有为 null")
     recent: list[WhackRemoteHeard] = Field(description="后端启动以来最近的指令，最新的在前，最多 20 条")
+    unsent: WhackRemoteUnsent | None = Field(
+        None, description="最近一句回话没发出去时是它（指令照做了，只是飞书里看不到回答）；之后回成了一句就又是 null")
     commands: list[WhackRemoteCommand] = Field(description="能发哪些指令，按类排好了：页面上的指令表照它画")
 
 

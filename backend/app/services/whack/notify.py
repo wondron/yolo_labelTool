@@ -1,4 +1,4 @@
-"""把打地鼠的事发到手机上：现在只有钉钉群的自定义机器人（app.clients.dingtalk）。
+"""把打地鼠的事发到手机上：现在只有飞书群的自定义机器人（app.clients.feishu）。
 
 发什么由引擎定（自动停止了、点击中出了错），这里管设置和发送。设置在数据目录的 notify.json 里，和可调参数
 （config.json）分开存：恢复默认参数不会把地址清掉，改参数的日志里也不会出现地址和密钥。发送：消息进队列，
@@ -15,8 +15,8 @@ from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime
 from typing import Any, Literal
 
-from app.clients import dingtalk
-from app.clients.dingtalk import DingTalkError
+from app.clients import feishu
+from app.clients.feishu import FeishuError
 from app.services.whack.config import ConfigFiles
 
 logger = logging.getLogger("whack.notify")
@@ -25,22 +25,22 @@ logger = logging.getLogger("whack.notify")
 PREFIX = "【打地鼠】"
 MAX_WEBHOOK = 300
 MAX_SECRET = 200
-_QUEUED = 20  # 最多排这么多条没发的：再多的不要（钉钉每分钟也只收 20 条）
+_QUEUED = 20  # 最多排这么多条没发的：再多的不要
 
 # stop：自动停止了；error：点击中出了错、设备断开了；test：页面上点的「发一条测试」
 Kind = Literal["stop", "error", "test"]
-Send = Callable[[str, str, str], None]  # (Webhook 地址, 加签密钥, 消息)，发不出去抛 DingTalkError
+Send = Callable[[str, str, str], None]  # (Webhook 地址, 签名密钥, 消息)，发不出去抛 FeishuError
 
 
 @dataclass(frozen=True, slots=True)
 class NotifyConfig:
-    dingtalk_webhook: str = ""  # 钉钉群自定义机器人的 Webhook 地址；空的：不发
-    dingtalk_secret: str = ""  # 机器人的安全设置选了「加签」时的密钥（SEC 开头）；没选就空着
+    feishu_webhook: str = ""  # 飞书群自定义机器人的 Webhook 地址；空的：不发
+    feishu_secret: str = ""  # 机器人的安全设置开了「签名校验」时的密钥；没开就空着
     on_stop: bool = True  # 自动停止了发一条
     on_error: bool = True  # 点击中出了错、设备断开了发一条
 
     def wants(self, kind: Kind) -> bool:
-        if not self.dingtalk_webhook:
+        if not self.feishu_webhook:
             return False
         return {"stop": self.on_stop, "error": self.on_error}.get(kind, True)
 
@@ -50,14 +50,14 @@ class NotifyConfig:
 
 def notify_problem(config: NotifyConfig) -> str | None:
     """这份设置为什么不能保存；可以时为 None。地址空着是「不发」，可以。"""
-    if len(config.dingtalk_webhook) > MAX_WEBHOOK:
-        return "钉钉机器人的 Webhook 地址太长了"
-    if config.dingtalk_webhook:
-        problem = dingtalk.webhook_problem(config.dingtalk_webhook)
+    if len(config.feishu_webhook) > MAX_WEBHOOK:
+        return "飞书机器人的 Webhook 地址太长了"
+    if config.feishu_webhook:
+        problem = feishu.webhook_problem(config.feishu_webhook)
         if problem is not None:
             return problem
-    if len(config.dingtalk_secret) > MAX_SECRET or any(char.isspace() for char in config.dingtalk_secret):
-        return "加签密钥是 SEC 开头的一串字母和数字，中间没有空格"
+    if len(config.feishu_secret) > MAX_SECRET or any(char.isspace() for char in config.feishu_secret):
+        return "签名密钥是一串字母和数字，中间没有空格"
     return None
 
 
@@ -110,7 +110,7 @@ class Notifier:
         self._queue: queue.Queue[tuple[Kind, str, str, str] | None] = queue.Queue(maxsize=_QUEUED)
         self._thread: threading.Thread | None = None
         # 可替换（测试）：怎么把一条消息发出去
-        self.send: Send = dingtalk.send_text
+        self.send: Send = feishu.send_text
 
     @property
     def config(self) -> NotifyConfig:
@@ -129,10 +129,10 @@ class Notifier:
             self._files.save_notify(config.to_json())
             self._config = config
         # 地址和密钥不进日志
-        logger.info("whack notify settings changed: dingtalk %s%s, on_stop %s, on_error %s",
-                    "set" if config.dingtalk_webhook else "not set",
-                    " (signed)" if config.dingtalk_secret else "", config.on_stop, config.on_error)
-        if before.dingtalk_webhook and not config.dingtalk_webhook:
+        logger.info("whack notify settings changed: feishu %s%s, on_stop %s, on_error %s",
+                    "set" if config.feishu_webhook else "not set",
+                    " (signed)" if config.feishu_secret else "", config.on_stop, config.on_error)
+        if before.feishu_webhook and not config.feishu_webhook:
             logger.info("whack notify: no webhook any more, nothing will be sent")
 
     def post(self, kind: Kind, text: str) -> bool:
@@ -142,7 +142,7 @@ class Notifier:
             if not config.wants(kind):
                 return False
             try:
-                self._queue.put_nowait((kind, config.dingtalk_webhook, config.dingtalk_secret, PREFIX + text))
+                self._queue.put_nowait((kind, config.feishu_webhook, config.feishu_secret, PREFIX + text))
             except queue.Full:
                 logger.warning("whack notify: too many messages are waiting, this one is dropped: %s",
                                text.splitlines()[0] if text else "")
@@ -153,7 +153,7 @@ class Notifier:
         return True
 
     def test(self, webhook: str, secret: str) -> None:
-        """现在就往这个地址发一条测试消息，等它发完；发不出去抛 DingTalkError。用给的地址和密钥，不看也不改
+        """现在就往这个地址发一条测试消息，等它发完；发不出去抛 FeishuError。用给的地址和密钥，不看也不改
         存着的设置：页面上填好了可以先试再保存。"""
         text = (f"{PREFIX}测试消息\n收到这一条，说明通知已经配好了。之后自动停止点击、点击中出错或设备断开时，"
                 "会往这个群里发一条。")
@@ -179,7 +179,7 @@ class Notifier:
             kind, webhook, secret, text = item
             try:
                 self._send(kind, webhook, secret, text)
-            except DingTalkError:
+            except FeishuError:
                 pass  # 记过了（_send）：发不出去不影响别的
             except Exception:
                 logger.exception("whack notify: sending failed")
@@ -187,7 +187,7 @@ class Notifier:
     def _send(self, kind: Kind, webhook: str, secret: str, text: str) -> None:
         try:
             self.send(webhook, secret, text)
-        except DingTalkError as exc:
+        except FeishuError as exc:
             logger.warning("whack notify: the %s message was not sent: %s", kind, exc.detail)
             with self._lock:
                 self._last = Sent(_now(), kind, False, exc.detail)

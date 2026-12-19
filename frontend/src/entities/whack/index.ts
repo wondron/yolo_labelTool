@@ -16,14 +16,14 @@ export {
 } from './balance'
 export { toWhackGainRow, toWhackGains, gainOf, gainSeconds, type WhackGainRow } from './gains'
 export {
-  DINGTALK_WEBHOOK_PREFIX, NOTIFY_KIND_LABELS, toWhackNotifyState, toNotifyPatch, webhookProblem, secretProblem,
+  FEISHU_WEBHOOK_PREFIX, NOTIFY_KIND_LABELS, toWhackNotifyState, toNotifyPatch, webhookProblem, secretProblem,
   sentText, clockText, type WhackNotify, type WhackNotifyKind, type WhackNotifySent, type WhackNotifyState,
 } from './notify'
 export {
-  toWhackRemoteState, toWhackRemoteTry, toRemotePatch, clientProblem, remoteUserText, linkText, groupCommands,
+  toWhackRemoteState, toWhackRemoteTry, toRemotePatch, appProblem, remoteUserText, linkText, unsentText, groupCommands,
   remoteStage,
   type WhackRemote, type WhackRemoteUser, type WhackRemoteLink, type WhackRemoteLinkState, type WhackRemotePending,
-  type WhackRemoteHeard, type WhackRemoteCommand, type WhackRemoteState, type WhackRemoteTry,
+  type WhackRemoteHeard, type WhackRemoteUnsent, type WhackRemoteCommand, type WhackRemoteState, type WhackRemoteTry,
 } from './remote'
 export {
   toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, toWhackTrashEntry, toWhackUncertainImport,
