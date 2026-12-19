@@ -1,0 +1,1 @@
+export { WhackDingTalkPanel } from './WhackDingTalkPanel'

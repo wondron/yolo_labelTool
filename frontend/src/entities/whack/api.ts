@@ -8,8 +8,13 @@ import {
 import { toFlowsBody, toOperateBody, toWhackFlows, type WhackFlowBook, type WhackFlowStep } from './flows'
 import { toWhackGains, type WhackGainRow } from './gains'
 import { toNotifyPatch, toWhackNotifyState, type WhackNotify, type WhackNotifyState } from './notify'
+import {
+  toRemotePatch, toWhackRemoteState, toWhackRemoteTry, type WhackRemote, type WhackRemoteState, type WhackRemoteTry,
+} from './remote'
 import { toStakeBody, type WhackStakeMethod } from './stake'
-import type { WhackConnectRequestWire, WhackKeyframesDeleteRequestWire } from '../../shared/api'
+import type {
+  WhackConnectRequestWire, WhackKeyframesDeleteRequestWire, WhackRemoteTryRequestWire,
+} from '../../shared/api'
 import {
   toConfigPatch, toHolesBody, toWhackConfigState, toWhackDevices, toWhackEventDetail, toWhackEventsPage,
   toWhackHolesState, toWhackKeptClip, toWhackSessions, toWhackStats, toWhackStatus, toWhackTrend,
@@ -91,6 +96,33 @@ export async function testWhackNotify(webhook: string, secret: string): Promise<
   const action = '发测试消息'
   return checked(toWhackNotifyState(await requestJson('/api/whack/notify/test', {
     method: 'POST', json: toNotifyPatch({ dingtalkWebhook: webhook, dingtalkSecret: secret }), action,
+  })), action)
+}
+
+export async function getWhackRemote(signal?: AbortSignal): Promise<WhackRemoteState> {
+  const action = '读取钉钉遥控的设置'
+  return checked(toWhackRemoteState(await requestJson('/api/whack/remote', { signal, action })), action)
+}
+
+/** 只传要改的；users 整个替换。开关或凭据变了后端会换一条和钉钉的连接，可能要等几秒。 */
+export async function putWhackRemote(patch: Partial<WhackRemote>): Promise<WhackRemoteState> {
+  const action = '保存钉钉遥控的设置'
+  return checked(toWhackRemoteState(await requestJson('/api/whack/remote', {
+    method: 'PUT', json: toRemotePatch(patch), action,
+  })), action)
+}
+
+/** 重新连一次钉钉：凭据不对之类的拒绝之后后端不会自己再试，在钉钉那边改好了用它。 */
+export async function reconnectWhackRemote(): Promise<WhackRemoteState> {
+  const action = '重新连接钉钉'
+  return checked(toWhackRemoteState(await requestJson('/api/whack/remote/reconnect', { method: 'POST', action })), action)
+}
+
+/** 这一句发给机器人会被认成什么：只认，不真的去做。 */
+export async function tryWhackRemote(text: string, signal?: AbortSignal): Promise<WhackRemoteTry> {
+  const action = '试一句指令'
+  return checked(toWhackRemoteTry(await requestJson('/api/whack/remote/try', {
+    method: 'POST', json: { text } satisfies WhackRemoteTryRequestWire, signal, action,
   })), action)
 }
 

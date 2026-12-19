@@ -7,10 +7,22 @@ import type {
   StartTrainRequestWire, TrainExportJobWire, VideoItemWire, WhackBalanceResponseWire, WhackConfigPatchWire,
   WhackEventWire, WhackGainRowWire, WhackKeyframesDeleteRequestWire, WhackNotifyPatchWire, WhackNotifySentWire,
   WhackNotifyTestRequestWire, WhackNotifyWire,
+  WhackFlowWire, WhackRemoteCommandWire, WhackRemoteHeardWire, WhackRemoteLinkWire, WhackRemotePatchWire,
+  WhackRemotePendingWire, WhackRemoteTryRequestWire, WhackRemoteWire,
 } from '../src/shared/api'
 import { WHACK_CONFIG } from './whack-config'
 import { whackData } from './whack-data'
 import { WHACK_EVENTS, WHACK_GAINS, WHACK_SESSIONS, WHACK_STATS } from './whack-stats'
+
+/** 钉钉遥控的指令表：真后端那张表里的几条。 */
+const WHACK_REMOTE_COMMANDS: WhackRemoteCommandWire[] = [
+  { group: '查看', usage: '状态', what: '现在在做什么、余额、倍率' },
+  { group: '查看', usage: '帮助', what: '列出能发的指令' },
+  { group: '点击', usage: '开始', what: '开始点击' },
+  { group: '点击', usage: '停止', what: '停止点击' },
+  { group: '动作', usage: '动作 换房间', what: '执行叫这个名字的动作' },
+  { group: '倍率', usage: '倍率 5万', what: '把游戏里的倍率调到这一档' },
+]
 
 /** An 800×400 grey picture; size matters because boxes are fractions of it. */
 const PICTURE = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="400"><rect width="800" height="400" fill="#888"/></svg>`
@@ -147,6 +159,20 @@ export class FakeBackend {
   readonly whackNotifyTests: WhackNotifyTestRequestWire[] = []
   /** 给了时，测试消息发不出去，这是钉钉不收的原因。 */
   whackNotifyRefusal: string | null = null
+  /** 钉钉遥控：现在保存的设置、和钉钉的连接、等着被允许的人、最近的指令（最新的在前）。 */
+  whackRemote: WhackRemoteWire = { enabled: false, client_id: '', client_secret: '', users: [] }
+  whackRemoteLink: WhackRemoteLinkWire = { state: 'off', error: null, since: '2026-12-18T22:00:00' }
+  whackRemotePending: WhackRemotePendingWire | null = null
+  whackRemoteRecent: WhackRemoteHeardWire[] = []
+  /** 保存遥控设置时发来的，按先后。 */
+  readonly whackRemotePuts: WhackRemotePatchWire[] = []
+  /** 给了时，打开遥控后钉钉不让连，这是原因；点了「重新连接」就连上。 */
+  whackRemoteRefusal: string | null = null
+  /** 点了几次「重新连接」；「试一句」发来的话，按先后。 */
+  whackRemoteReconnects = 0
+  readonly whackRemoteTries: string[] = []
+  /** 存着的动作：遥控发名字就执行的那些。 */
+  whackFlows: WhackFlowWire[] = []
   /** 统计页「每一只」每次读记录时的条件，按先后。 */
   readonly whackEventQueries: URLSearchParams[] = []
   /** 「每一只」的记录：样本那一场；用例可以加上新判定的（id 更大）。 */
@@ -556,6 +582,44 @@ export class FakeBackend {
       this.whackNotifyLast = { at: '2026-12-18T21:30:05', kind: 'test', ok: refusal === null, error: refusal }
       if (refusal !== null) await fail(502, 'WHACK_NOTIFY_FAILED', refusal)
       else await ok({ notify: this.whackNotify, last: this.whackNotifyLast })
+    } else if (path === '/whack/remote') {
+      if (method === 'PUT') {
+        const body = request.postDataJSON() as WhackRemotePatchWire
+        this.whackRemotePuts.push(body)
+        Object.assign(this.whackRemote, body)
+        // 和真后端一样：开着就去连（这里算马上有了结果），关了就断；被允许了的人不再等着
+        const refusal = this.whackRemote.enabled ? this.whackRemoteRefusal : null
+        this.whackRemoteLink = {
+          state: !this.whackRemote.enabled ? 'off' : refusal === null ? 'connected' : 'failed', error: refusal,
+          since: '2026-12-18T22:30:00',
+        }
+        const pending = this.whackRemotePending
+        if (pending && this.whackRemote.users.some(user => user.id === pending.id)) this.whackRemotePending = null
+      }
+      await ok({
+        remote: this.whackRemote, link: this.whackRemoteLink, pending: this.whackRemotePending,
+        recent: this.whackRemoteRecent, commands: WHACK_REMOTE_COMMANDS,
+      })
+    } else if (path === '/whack/remote/reconnect' && method === 'POST') {
+      // 人在钉钉那边改好了：这一次连上
+      this.whackRemoteReconnects++
+      this.whackRemoteRefusal = null
+      if (this.whackRemote.enabled) this.whackRemoteLink = { state: 'connected', error: null, since: '2026-12-18T22:40:00' }
+      await ok({
+        remote: this.whackRemote, link: this.whackRemoteLink, pending: this.whackRemotePending,
+        recent: this.whackRemoteRecent, commands: WHACK_REMOTE_COMMANDS,
+      })
+    } else if (path === '/whack/remote/try' && method === 'POST') {
+      // 只认不做：表里的一句、存着的动作的名字认得，别的不认得
+      const { text } = request.postDataJSON() as WhackRemoteTryRequestWire
+      this.whackRemoteTries.push(text)
+      const known = WHACK_REMOTE_COMMANDS.find(command => command.usage === text)
+      const flow = this.whackFlows.find(entry => entry.name === text)
+      await ok(known ? { understood: true, meaning: known.what }
+        : flow ? { understood: true, meaning: `执行动作「${flow.name}」` }
+          : { understood: false, meaning: '没看懂这一句' })
+    } else if (path === '/whack/flows' && method === 'GET') {
+      await ok({ flows: this.whackFlows, triggers: [] })
     } else if (path === '/whack/sessions') {
       await ok(WHACK_SESSIONS)
     } else if (path === '/whack/gains') {

@@ -11,7 +11,6 @@ import {
 } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { SettingsClasses } from './SettingsClasses'
-import { NO_NOTIFY_EDITS, SettingsNotify, notifyEditCount, type NotifyEdits } from './SettingsNotify'
 import {
   LOWCONF_SKIP_FIELD_ID, NO_EDITS, PARAM_SECTIONS, SETTINGS_TABS, STAKE_FIELD_IDS, UNCERTAIN_FIELD_IDS, buildPatch,
   editsAfterSave, firstInvalid, groupClasses,
@@ -468,8 +467,6 @@ export function SettingsSection({ model }: {
   const [problem, setProblem] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const [edits, setEdits] = useState<SettingsEdits>(NO_EDITS)
-  // 「通知」页上改了没保存的：放在这里，换到别的页签再回来还在
-  const [notifyEdits, setNotifyEdits] = useState<NotifyEdits>(NO_NOTIFY_EDITS)
   const [tab, setTab] = useState<SettingsTab>(loadTab)
   /** What is being sent: the changes, or the order to go back to the defaults. */
   const [busy, setBusy] = useState<'save' | 'reset' | null>(null)
@@ -606,8 +603,7 @@ export function SettingsSection({ model }: {
           <div className="segmented" role="tablist" aria-label="参数分类" onKeyDown={onTabKey}>
             {SETTINGS_TABS.map(entry => {
               const selected = entry.key === tab
-              // 通知不在「保存参数」里：它的小点只说那一页有没保存的
-              const mark = entry.key === 'notify' ? { changed: notifyEditCount(notifyEdits), invalid: 0 } : marks[entry.key]
+              const mark = marks[entry.key]
               const note = mark.invalid > 0 ? `，${mark.invalid} 项填得不对` : mark.changed > 0 ? `，${mark.changed} 项未保存` : ''
               return (
                 <button key={entry.key} ref={element => { tabRefs.current[entry.key] = element }} type="button"
@@ -634,8 +630,6 @@ export function SettingsSection({ model }: {
               onWait={(name, text) => setEdits(now => withWait(now, name, text))}
               onSettleWait={name => setEdits(now => settleWait(now, name, current))}
             />
-          ) : tab === 'notify' ? (
-            <SettingsNotify edits={notifyEdits} onEdits={setNotifyEdits} />
           ) : PARAM_SECTIONS[tab].map(section => (
             <Section key={section.title} section={section}>
               {section.lowconf && (
@@ -694,7 +688,7 @@ export function SettingsSection({ model }: {
 
         {asking ? (
           <div className="wk-params-foot wk-params-ask">
-            <p>全部数字、关键帧截图、低置信度截图（开关和不看的类型）、不确定的画面（开关和勾选的原因）、自动倍率、类别的作用、出场时长和出来后先等都恢复默认？没保存的修改也会丢掉。「通知」页的设置不动。</p>
+            <p>全部数字、关键帧截图、低置信度截图（开关和不看的类型）、不确定的画面（开关和勾选的原因）、自动倍率、类别的作用、出场时长和出来后先等都恢复默认？没保存的修改也会丢掉。</p>
             <span className="wk-params-actions">
               <button type="button" className="mg-btn mg-small mg-secondary" onClick={() => setAsking(false)}>取消</button>
               <button type="button" className="mg-btn mg-small mg-danger" onClick={() => void reset()}>恢复默认</button>

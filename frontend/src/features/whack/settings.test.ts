@@ -63,7 +63,7 @@ describe('the numbers of the panel', () => {
   })
 
   it('has a page for every heading it is put under', () => {
-    expect(SETTINGS_TABS.map(tab => tab.key)).toEqual(['tap', 'stake', 'judge', 'picture', 'classes', 'notify'])
+    expect(SETTINGS_TABS.map(tab => tab.key)).toEqual(['tap', 'stake', 'judge', 'picture', 'classes'])
     expect(Object.keys(PARAM_SECTIONS)).toEqual(['tap', 'stake', 'judge', 'picture'])
   })
 
@@ -445,7 +445,6 @@ describe('what the changes come to', () => {
       judge: { changed: 1, invalid: 0 },
       picture: { changed: 1, invalid: 0 },
       classes: { changed: 2, invalid: 1 },
-      notify: { changed: 0, invalid: 0 },
     })
     expect(totalMark(markTabs(several, STATE))).toEqual({ changed: 5, invalid: 2 })
     expect(totalMark(markTabs(NO_EDITS, STATE))).toEqual({ changed: 0, invalid: 0 })

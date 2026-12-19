@@ -1686,3 +1686,88 @@ export interface WhackNotifyTestRequestWire {
   dingtalk_webhook?: string
   dingtalk_secret?: string
 }
+
+/**
+ * 钉钉遥控（GET / PUT /api/whack/remote）：在钉钉里给机器人发一句话，后端照着做再回一句。机器人是钉钉「企业内部应用」
+ * 的机器人（Stream 模式），和发通知的群机器人不是一个。设置存在数据目录的 remote.json 里，和可调参数分开。
+ */
+export interface WhackRemoteUserWire {
+  /** 钉钉给的 senderStaffId。 */
+  id: string
+  /** 当时的昵称，只是给人看的。 */
+  name?: string
+}
+
+export interface WhackRemoteWire {
+  /** 开着：后端连着钉钉收指令。 */
+  enabled: boolean
+  /** 钉钉应用的 Client ID（原来叫 AppKey）。 */
+  client_id: string
+  /** 钉钉应用的 Client Secret（原来叫 AppSecret）。 */
+  client_secret: string
+  /** 允许发指令的人；别人发来的一概不做。 */
+  users: WhackRemoteUserWire[]
+}
+
+/** off 没开；connecting 正在连（断了也会自己重连）；connected 连着；failed 没连上。 */
+export type WhackRemoteLinkStateWire = 'off' | 'connecting' | 'connected' | 'failed'
+
+export interface WhackRemoteLinkWire {
+  state: WhackRemoteLinkStateWire
+  /** 没连上的原因。 */
+  error?: string | null
+  /** 从什么时候起是这样（本地时间）。 */
+  since: string
+}
+
+/** 名单外的人里最近给机器人发过消息的一个。 */
+export interface WhackRemotePendingWire {
+  id: string
+  name: string
+  at: string
+}
+
+/** 一条指令和回的话的第一行。 */
+export interface WhackRemoteHeardWire {
+  at: string
+  name: string
+  text: string
+  reply: string
+}
+
+/** 能发的一种指令：页面上的指令表照它画，后端加一种这里就多一行。 */
+export interface WhackRemoteCommandWire {
+  /** 归在哪一类：查看、点击、设备、动作、倍率。 */
+  group: string
+  /** 怎么写（一个例子）。 */
+  usage: string
+  /** 做什么。 */
+  what: string
+}
+
+export interface WhackRemoteResponseWire {
+  ok: true
+  remote: WhackRemoteWire
+  link: WhackRemoteLinkWire
+  pending?: WhackRemotePendingWire | null
+  /** 后端启动以来最近的指令，最新的在前，最多 20 条。 */
+  recent: WhackRemoteHeardWire[]
+  /** 能发哪些指令，按类排好了。 */
+  commands: WhackRemoteCommandWire[]
+}
+
+/** PUT /api/whack/remote：只传要改的；users 整个替换。 */
+export type WhackRemotePatchWire = Partial<WhackRemoteWire>
+
+/** POST /api/whack/remote/try：这一句发给机器人会被认成什么；只认，不真的去做。 */
+export interface WhackRemoteTryRequestWire {
+  text: string
+}
+
+export interface WhackRemoteTryResponseWire {
+  ok: true
+  /** 认不认得这一句。 */
+  understood: boolean
+  /** 会做什么；不认得时是哪里不对。 */
+  meaning: string
+}

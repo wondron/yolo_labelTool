@@ -58,6 +58,11 @@ from app.schemas.whack import (
     WhackNotifyResponse,
     WhackNotifySentItem,
     WhackNotifyTestRequest,
+    WhackRemoteItem,
+    WhackRemotePatch,
+    WhackRemoteResponse,
+    WhackRemoteTryRequest,
+    WhackRemoteTryResponse,
     WhackOperateRequest,
     WhackSessionsResponse,
     WhackStakeRequest,
@@ -85,6 +90,7 @@ from app.services.whack.config import (
 )
 from app.clients.dingtalk import DingTalkError
 from app.services.whack.notify import notify_problem
+from app.services.whack.remote import COMMANDS, RemoteUser, explain, parse, remote_problem
 from app.services.whack.flows import (
     FlowError,
     check_flows,
@@ -299,6 +305,66 @@ def post_notify_test(state: StateDep, body: WhackNotifyTestRequest | None = None
     except DingTalkError as exc:
         raise errors.whack_notify_failed(exc.detail) from exc
     return _notify_response(state)
+
+
+# -- 遥控 --------------------------------------------------------------------------------------
+
+
+def _remote_response(state: ApplicationState) -> WhackRemoteResponse:
+    remote = state.whack.remote
+    return WhackRemoteResponse(remote=WhackRemoteItem.model_validate(remote.config.to_json()),
+                               commands=[spec.to_json() for spec in COMMANDS], **remote.status())
+
+
+@router.get("/api/whack/remote", response_model=WhackRemoteResponse, summary="Read the remote control by DingTalk",
+            description="钉钉遥控的设置和现在的情况：在钉钉里给机器人发一句话（「开始」「停止」「换房间」「倍率 5万」…），"
+                        "后端照着做再回一句。机器人是钉钉「企业内部应用」的机器人（Stream 模式），和发通知的群机器人"
+                        "不是一个。只有 users 里的人发的才做。存在数据目录的 remote.json 里，和可调参数分开。")
+def get_remote(state: StateDep) -> WhackRemoteResponse:
+    return _remote_response(state)
+
+
+@router.put("/api/whack/remote", response_model=WhackRemoteResponse, summary="Change the remote control by DingTalk",
+            description="只传要改的项，立即生效；users 整个替换。开关或凭据变了，后端会换一条和钉钉的连接"
+                        "（旧的那条要等它停下，最多几秒），连没连上看返回里的 link（刚改完多半还是 connecting，"
+                        "过一两秒再读）。enabled 为 true 而 Client ID 或 Client Secret 空着、users 里有重复的，"
+                        "返回 VALIDATION_ERROR（422）。前后的空白会去掉。",
+            responses=error_statuses(422))
+def put_remote(state: StateDep, body: WhackRemotePatch) -> WhackRemoteResponse:
+    remote = state.whack.remote
+    changes = body.model_dump(exclude_none=True)
+    for name in ("client_id", "client_secret"):
+        if name in changes:
+            changes[name] = changes[name].strip()
+    if "users" in changes:
+        changes["users"] = tuple(RemoteUser(user["id"].strip(), user["name"].strip()) for user in changes["users"])
+    config = dataclasses.replace(remote.config, **changes)
+    problem = remote_problem(config)
+    if problem is not None:
+        raise errors.validation_error(problem)
+    try:
+        remote.set_config(config)
+    except OSError as exc:
+        raise errors.storage_error(exc) from exc
+    return _remote_response(state)
+
+
+@router.post("/api/whack/remote/reconnect", response_model=WhackRemoteResponse,
+             summary="Connect to DingTalk again",
+             description="重新连一次钉钉：凭据不对、应用没发布之类的拒绝之后后端不会自己再试，在钉钉那边改好了用它。"
+                         "遥控关着时什么都不做。连没连上看返回里的 link（多半还是 connecting，过一两秒再读）。")
+def post_remote_reconnect(state: StateDep) -> WhackRemoteResponse:
+    state.whack.remote.reconnect()
+    return _remote_response(state)
+
+
+@router.post("/api/whack/remote/try", response_model=WhackRemoteTryResponse, summary="See what a sentence would do",
+             description="这一句发给机器人会被认成什么、会做什么：只认，不真的去做（页面上的「试一句」）。"
+                         "动作的名字按现在存着的动作认。")
+def post_remote_try(state: StateDep, body: WhackRemoteTryRequest) -> WhackRemoteTryResponse:
+    names = [flow.name for flow in state.whack.flows]
+    understood, meaning = explain(parse(body.text, names), names)
+    return WhackRemoteTryResponse(understood=understood, meaning=meaning)
 
 
 # -- 洞 ----------------------------------------------------------------------------------------

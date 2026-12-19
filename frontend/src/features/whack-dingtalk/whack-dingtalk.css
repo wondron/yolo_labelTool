@@ -1,0 +1,200 @@
+/* 打地鼠钉钉：一件事一张卡片。上面一行是通知和遥控，下面一行是能发的指令和最近收到的 */
+.dt-page { max-width: 1320px; }
+.dt-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.dt-grid + .dt-grid { margin-top: 14px; }
+.dt-grid-wide { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+@media (max-width: 1180px) {
+  .dt-grid, .dt-grid-wide { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 卡片：标题里有名字、方向和现在的状态 */
+.dt-card-title { display: flex; align-items: center; gap: 8px; min-width: 0; color: #334155; }
+.dt-card-title > span { color: var(--muted); font-size: 12.5px; }
+.dt-card-body { padding: 14px 18px 16px; }
+.dt-lead { margin: 0 0 12px; color: #475569; font-size: 13.5px; line-height: 1.7; }
+.dt-count { color: var(--muted); font-size: 12.5px; }
+.dt-sub {
+  display: flex; align-items: baseline; gap: 8px; margin: 16px 0 4px; padding-top: 14px; border-top: 1px solid #eef2f7;
+  color: #334155; font-size: 14px; font-weight: 700;
+}
+.dt-sub small { color: var(--muted); font-size: 12px; font-weight: 400; }
+.dt-note { margin: 8px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.7; }
+.dt-note .mg-text-button { display: inline; padding: 0 2px; font-size: inherit; }
+.dt-none { margin: 4px 0; color: var(--muted); font-size: 13px; line-height: 1.8; }
+.dt-bad { color: #a1554a; }
+.dt-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* 带颜色点的状态：好着、没开、正在弄、还差一步、出错了 */
+.dt-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; background: #f1f4f8;
+  color: #64748b; font-size: 12.5px; font-weight: 600; line-height: 1.5; white-space: nowrap;
+}
+.dt-pill > i { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.dt-tone-on { background: #e9f6ee; color: #2f7d4a; }
+.dt-tone-busy { background: #eaf2ff; color: #2c56a0; }
+.dt-tone-busy > i { animation: dt-pulse 1.2s ease-in-out infinite; }
+.dt-tone-warn { background: #fdf5e2; color: #96600a; }
+.dt-tone-bad { background: #fbeeee; color: #a1554a; }
+@keyframes dt-pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) {
+  .dt-tone-busy > i { animation: none; }
+}
+
+/* 「怎么拿到 Webhook 地址」：收起来的说明 */
+.dt-howto { margin: 0 0 12px; border: 1px solid #e6ebf3; border-radius: 9px; background: #f8fafc; }
+.dt-howto > summary {
+  display: flex; align-items: center; gap: 6px; padding: 8px 12px; color: #475569; font-size: 13px; cursor: pointer;
+  list-style: none;
+}
+.dt-howto > summary::-webkit-details-marker { display: none; }
+.dt-howto > summary:focus-visible { outline: 2px solid #85a8e2; outline-offset: 2px; }
+.dt-howto[open] > summary { border-bottom: 1px solid #e6ebf3; }
+.dt-howto ol { margin: 8px 0 0; padding: 0 14px 0 32px; color: #475569; font-size: 13px; line-height: 1.75; }
+.dt-howto li { margin: 3px 0; }
+.dt-howto p { margin: 6px 0 10px; padding: 0 14px; color: var(--muted); font-size: 12.5px; line-height: 1.75; }
+
+/* 输入框：名字在上，下面一直有一句说明 */
+.dt-field { margin-top: 10px; }
+.dt-field label { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; color: #334155; font-size: 13px; font-weight: 600; }
+.dt-field label small { color: var(--primary); font-size: 12px; font-weight: 400; }
+.dt-field input, .dt-try-row input {
+  width: 100%; height: 34px; padding: 0 10px; border: 1px solid #d7e0ee; border-radius: 8px; background: #fff;
+  color: #223046; font-size: 13px;
+}
+.dt-field input:focus-visible, .dt-try-row input:focus-visible { outline: 2px solid #85a8e2; outline-offset: 1px; }
+.dt-field-edited input { border-color: #9db8ec; background: #f5f8ff; }
+.dt-field input[aria-invalid='true'] { border-color: #e2b4b4; background: #fff8f7; }
+.dt-help { margin: 4px 0 0; color: var(--muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.dt-help.dt-bad { color: #a1554a; }
+.dt-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.dt-actions-end { display: inline-flex; gap: 8px; margin-left: auto; }
+
+/* 开关：点了就生效 */
+.dt-toggles { margin-top: 6px; }
+.dt-toggle { display: flex; align-items: center; gap: 10px; padding: 8px 0; cursor: pointer; }
+.dt-toggle + .dt-toggle { border-top: 1px solid #f1f4f8; }
+.dt-toggle-text { flex: 1; min-width: 0; color: #334155; font-size: 13.5px; font-weight: 600; line-height: 1.5; }
+.dt-toggle-text small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; line-height: 1.6; }
+.dt-toggle > svg { flex-shrink: 0; color: var(--muted); }
+.dt-switch { position: relative; flex-shrink: 0; width: 36px; height: 20px; }
+.dt-switch input { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.dt-switch i { position: absolute; inset: 0; border-radius: 999px; background: #cbd5e1; transition: background .15s; }
+.dt-switch i::after {
+  content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .25); transition: transform .15s;
+}
+.dt-switch input:checked + i { background: var(--primary); }
+.dt-switch input:checked + i::after { transform: translateX(16px); }
+.dt-switch input:focus-visible + i { outline: 2px solid #85a8e2; outline-offset: 2px; }
+.dt-toggle-off, .dt-toggle-off .dt-switch input { cursor: default; }
+.dt-toggle-off .dt-switch i { opacity: .55; }
+
+/* 刚做的那件事怎么样了；通知最近一次发得怎么样 */
+.dt-outcome {
+  display: flex; align-items: flex-start; gap: 6px; margin: 12px 0 0; padding: 8px 10px; border-radius: 8px;
+  font-size: 13px; font-weight: 600; line-height: 1.6; overflow-wrap: anywhere;
+}
+.dt-outcome svg { flex-shrink: 0; margin-top: 4px; }
+.dt-outcome-ok { background: #eef8f1; color: #2f7d4a; }
+.dt-outcome-bad { background: #fdf2f1; color: #a1554a; }
+.dt-last { margin: 10px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.dt-last.dt-bad { color: #a1554a; }
+
+/* 遥控的四步：做完的打勾，轮到的那一步写着怎么做 */
+.dt-steps-box { margin: 0 0 12px; border: 1px solid #e6ebf3; border-radius: 9px; background: #f8fafc; }
+.dt-steps-head {
+  display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 12px; border-radius: 9px; color: #334155;
+  font-size: 13px; font-weight: 600; text-align: left;
+}
+.dt-steps-head:focus-visible { outline: 2px solid #85a8e2; outline-offset: 2px; }
+.dt-steps-head svg { color: #9aa3af; transition: transform .15s; }
+.dt-steps-head[aria-expanded='true'] svg { transform: rotate(90deg); }
+.dt-steps-head small { margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 400; }
+.dt-steps { margin: 0; padding: 6px 12px 8px; border-top: 1px solid #e6ebf3; list-style: none; }
+.dt-step { display: flex; gap: 10px; padding: 5px 0; }
+.dt-step > div { min-width: 0; }
+.dt-step-mark {
+  display: grid; place-items: center; flex-shrink: 0; width: 20px; height: 20px; margin-top: 1px; border-radius: 50%;
+  background: #e2e8f0; color: #64748b; font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.dt-step strong { display: block; color: #94a3b8; font-size: 13px; font-weight: 500; line-height: 1.7; }
+.dt-step p { margin: 2px 0 2px; color: #475569; font-size: 12.5px; line-height: 1.75; overflow-wrap: anywhere; }
+.dt-step a { color: var(--primary); text-decoration: underline; }
+.dt-step-done .dt-step-mark { background: #dff1e6; color: #2f7d4a; }
+.dt-step-done strong { color: #64748b; }
+.dt-step-now .dt-step-mark { background: var(--primary); color: #fff; }
+.dt-step-now strong { color: #223046; font-weight: 700; }
+
+/* 和钉钉的连接；等着被允许的人；允许的人 */
+.dt-link {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 4px; padding: 8px 10px; border-radius: 9px;
+  background: #f6f8fb; color: #334155; font-size: 13px; line-height: 1.6;
+}
+.dt-link > span:not(.dt-pill) { flex: 1; min-width: 180px; overflow-wrap: anywhere; }
+.dt-link > button { flex-shrink: 0; }
+.dt-link-on { background: #f1f9f4; }
+.dt-link-bad { background: #fdf4f3; color: #8f4a40; }
+.dt-pending {
+  display: flex; align-items: center; gap: 12px; margin: 8px 0; padding: 10px 12px; border: 1px solid #f0dfb4;
+  border-radius: 9px; background: #fffaf0;
+}
+.dt-pending p { flex: 1; min-width: 0; color: #5f4a1c; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.dt-pending button { flex-shrink: 0; }
+.dt-users { margin: 0; padding: 0; list-style: none; }
+.dt-users li {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0;
+  border-bottom: 1px solid #f1f4f8;
+}
+.dt-users li:last-child { border-bottom: 0; }
+.dt-users li > span { min-width: 0; overflow-wrap: anywhere; }
+.dt-users strong { color: #334155; font-size: 13.5px; font-weight: 600; }
+.dt-users small { margin-left: 8px; color: var(--muted); font-size: 12px; }
+.dt-users button { flex-shrink: 0; }
+
+/* 试一句 */
+.dt-try { padding: 12px; border: 1px solid #e6ebf3; border-radius: 9px; background: #f8fafc; }
+.dt-try label { display: block; margin-bottom: 5px; color: #334155; font-size: 13px; font-weight: 600; }
+.dt-try-row { display: flex; gap: 8px; }
+.dt-try-row input { flex: 1; min-width: 0; }
+.dt-try-row button { flex-shrink: 0; height: 34px; }
+.dt-try-answer {
+  display: flex; align-items: flex-start; gap: 6px; margin: 8px 0 0; font-size: 13px; font-weight: 600; line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.dt-try-answer svg { flex-shrink: 0; margin-top: 4px; }
+.dt-try-yes { color: #2f7d4a; }
+.dt-try-no { color: #96600a; }
+
+/* 指令表：一类一组，每一句点一下就填到「试一句」里 */
+.dt-commands { width: 100%; margin-top: 12px; border-collapse: collapse; font-size: 13px; text-align: left; }
+.dt-commands thead th {
+  padding: 6px 10px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 12px; font-weight: 500;
+  white-space: nowrap;
+}
+.dt-commands tbody th {
+  width: 1%; padding: 8px 10px; color: #64748b; font-size: 12.5px; font-weight: 600; vertical-align: top; white-space: nowrap;
+}
+.dt-commands td { padding: 5px 10px; color: #374151; line-height: 1.7; vertical-align: top; overflow-wrap: anywhere; }
+.dt-commands td:first-of-type { width: 1%; white-space: nowrap; }
+.dt-commands tbody + tbody tr:first-child > * { border-top: 1px solid #eef2f7; }
+.dt-usage {
+  display: inline-block; padding: 1px 9px; border: 1px solid #d7e2ff; border-radius: 7px; background: #f5f8ff;
+  color: #1d4ed8; font-size: 12.5px; line-height: 1.7; white-space: nowrap;
+}
+.dt-usage:hover { border-color: #b7d1ff; background: #eaf2ff; }
+.dt-usage:focus-visible { outline: 2px solid #85a8e2; outline-offset: 1px; }
+.dt-flows { margin-top: 12px; padding-top: 10px; border-top: 1px solid #eef2f7; }
+.dt-flows .dt-note { margin-top: 0; }
+.dt-flow-names { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; }
+.dt-flow-names .dt-usage { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
+/* 最近的指令：发来的一句，回的一句 */
+.dt-recent { max-height: 560px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.dt-recent li { padding: 9px 0; border-bottom: 1px solid #f1f4f8; }
+.dt-recent li:first-child { padding-top: 0; }
+.dt-recent li:last-child { border-bottom: 0; }
+.dt-recent-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: #334155; font-size: 12.5px; }
+.dt-recent-head time { flex-shrink: 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.dt-said, .dt-replied { margin: 4px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.dt-said { display: table; padding: 3px 10px; border-radius: 10px 10px 10px 2px; background: #eaf2ff; color: #1e3a6e; }
+.dt-replied { padding-left: 10px; border-left: 2px solid #dfe6f0; color: #475569; }

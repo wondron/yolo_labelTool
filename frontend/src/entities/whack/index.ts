@@ -1,6 +1,7 @@
 export {
   getWhackStatus, getWhackDevices, connectWhack, disconnectWhack, startWhack, stopWhack, estopWhack,
   getWhackConfig, putWhackConfig, resetWhackConfig, getWhackNotify, putWhackNotify, testWhackNotify,
+  getWhackRemote, putWhackRemote, reconnectWhackRemote, tryWhackRemote,
   getWhackHoles, putWhackHoles, resetWhackHoles,
   calibrateWhackHoles, saveWhackClip, getWhackStats, getWhackTrend, getWhackSessions, getWhackBalance, getWhackGains,
   getWhackEvents, getWhackEvent,
@@ -16,8 +17,14 @@ export {
 export { toWhackGainRow, toWhackGains, gainOf, gainSeconds, type WhackGainRow } from './gains'
 export {
   DINGTALK_WEBHOOK_PREFIX, NOTIFY_KIND_LABELS, toWhackNotifyState, toNotifyPatch, webhookProblem, secretProblem,
-  sentText, type WhackNotify, type WhackNotifyKind, type WhackNotifySent, type WhackNotifyState,
+  sentText, clockText, type WhackNotify, type WhackNotifyKind, type WhackNotifySent, type WhackNotifyState,
 } from './notify'
+export {
+  toWhackRemoteState, toWhackRemoteTry, toRemotePatch, clientProblem, remoteUserText, linkText, groupCommands,
+  remoteStage,
+  type WhackRemote, type WhackRemoteUser, type WhackRemoteLink, type WhackRemoteLinkState, type WhackRemotePending,
+  type WhackRemoteHeard, type WhackRemoteCommand, type WhackRemoteState, type WhackRemoteTry,
+} from './remote'
 export {
   toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, toWhackTrashEntry, toWhackUncertainImport,
   toWhackKeyframesChange,

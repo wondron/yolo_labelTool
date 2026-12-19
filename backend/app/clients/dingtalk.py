@@ -59,8 +59,10 @@ def signed_url(webhook: str, secret: str, timestamp_ms: int) -> str:
 
 def _post(url: str, body: bytes, timeout: float) -> bytes:
     """先照系统的代理设置发（和浏览器走的路一样）；设了代理而它连不上时，直连再发一次。"""
+    # Accept：钉钉新的接口（api.dingtalk.com）不写明要 JSON 的话，回的可能是 XML
     request = urllib.request.Request(url, data=body, method="POST",
-                                     headers={"Content-Type": "application/json; charset=utf-8"})
+                                     headers={"Content-Type": "application/json; charset=utf-8",
+                                              "Accept": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.read()
@@ -100,6 +102,12 @@ def send_text(webhook: str, secret: str, text: str, *, timeout: float = TIMEOUT_
     if problem is not None:
         raise DingTalkError(problem)
     url = signed_url(webhook, secret, round(now() * 1000)) if secret else webhook
+    post_text(url, text, timeout=timeout, post=post)
+
+
+def post_text(url: str, text: str, *, timeout: float = TIMEOUT_S, post: Post = _post) -> None:
+    """往钉钉的一个收消息的地址发一条文字：群机器人的 Webhook（send_text），或一条消息带的回话地址
+    （app.clients.dingtalk_stream.reply_text）。地址是不是钉钉的由调的人先查。发不出去、钉钉不收时抛 DingTalkError。"""
     body = json.dumps({"msgtype": "text", "text": {"content": text}}, ensure_ascii=False).encode("utf-8")
     try:
         raw = post(url, body, timeout)

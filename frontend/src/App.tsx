@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  ArrowLeft, ChartColumn, CircleHelp, Clapperboard, Database, Film, FolderCog, FolderOpen, Hammer, Menu, PackageCheck, PanelLeftClose, PanelLeftOpen, RefreshCw, ScanSearch, SquareDashedMousePointer, Tags, UploadCloud,
+  ArrowLeft, ChartColumn, CircleHelp, Clapperboard, Database, Film, FolderCog, FolderOpen, Hammer, Menu, MessagesSquare, PackageCheck, PanelLeftClose, PanelLeftOpen, RefreshCw, ScanSearch, SquareDashedMousePointer, Tags, UploadCloud,
   WandSparkles, Workflow,
 } from 'lucide-react'
 import { Dialog } from './components/Dialog'
@@ -22,10 +22,11 @@ import { VideoImportPanel, useUploadQueue } from './features/video-import'
 import { VideoLibraryPanel } from './features/video-library'
 import { WhackActionsPanel, WhackPanel, showSettingsTab } from './features/whack'
 import { WhackDataPanel, type WhackDataRequest } from './features/whack-data'
+import { WhackDingTalkPanel } from './features/whack-dingtalk'
 import { WhackStatsPanel, showStatsTab } from './features/whack-stats'
 import { useWorkbench } from './features/workbench'
 
-type View = 'annotate' | 'import' | 'videos' | 'classes' | 'auto' | 'dataset' | 'check' | 'detect' | 'whack' | 'whack-actions' | 'whack-stats' | 'whack-data'
+type View = 'annotate' | 'import' | 'videos' | 'classes' | 'auto' | 'dataset' | 'check' | 'detect' | 'whack' | 'whack-actions' | 'whack-stats' | 'whack-data' | 'whack-dingtalk'
 
 const NAVIGATION = [
   { key: 'annotate' as const, name: '标注工作台', icon: SquareDashedMousePointer, description: '逐帧画框，自动保存' },
@@ -40,6 +41,7 @@ const NAVIGATION = [
   { key: 'whack-actions' as const, name: '打地鼠动作', icon: Workflow, description: '把一串点击、滑动存成动作：摆到实时画面上点一下就执行，或绑定触发条件（类别、玩家、倍率、余额）自动执行' },
   { key: 'whack-stats' as const, name: '打地鼠统计', icon: ChartColumn, description: '出现与结果、每类地鼠打掉要几下（众数、占比与样本数）、随时间的变化和每一只的记录' },
   { key: 'whack-data' as const, name: '打地鼠数据', icon: Database, description: '记录按场次或时间段清理，先进回收站，也可以只删关键帧；自动截图；模型拿不准的低置信度截图和记成不确定的画面，拿去标注和训练' },
+  { key: 'whack-dingtalk' as const, name: '打地鼠钉钉', icon: MessagesSquare, description: '通知：自动停止、出错或断开时往钉钉群里发消息；遥控：在钉钉里给机器人发指令（开始、停止、执行动作、调倍率）' },
 ]
 
 /** Where a group of the navigation starts, and its name. */
@@ -219,6 +221,7 @@ export default function App() {
         {connection === 'online' && view === 'whack-data' && <WhackDataPanel onLive={() => navigate('whack')}
           onSettings={() => { showSettingsTab('picture'); navigate('whack') }} onAnnotate={annotateFrame} onReview={review}
           request={dataRequest} onRequestTaken={takeDataRequest} />}
+        {connection === 'online' && view === 'whack-dingtalk' && <WhackDingTalkPanel onActions={() => navigate('whack-actions')} />}
       </main>
     </div>
 

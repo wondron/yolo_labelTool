@@ -103,13 +103,19 @@ export function secretProblem(text: string): string | null {
   return null
 }
 
-/** 「12-18 21:30 测试消息已发出」「12-18 21:30 自动停止的消息没发出去：…」。 */
-export function sentText(sent: WhackNotifySent): string {
-  const date = new Date(sent.at)
-  const when = Number.isNaN(date.getTime()) ? sent.at : [
+/** 后端给的时刻（ISO 8601）写成「12-18 21:30」；读不懂的原样给出。 */
+export function clockText(at: string): string {
+  const date = new Date(at)
+  if (Number.isNaN(date.getTime())) return at
+  return [
     `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`,
     `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`,
   ].join(' ')
+}
+
+/** 「12-18 21:30 测试消息已发出」「12-18 21:30 自动停止的消息没发出去：…」。 */
+export function sentText(sent: WhackNotifySent): string {
+  const when = clockText(sent.at)
   const what = NOTIFY_KIND_LABELS[sent.kind]
   return sent.ok ? `${when} ${what}已发出` : `${when} ${what}没发出去：${sent.error ?? '没有说明原因'}`
 }

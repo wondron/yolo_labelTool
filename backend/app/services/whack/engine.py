@@ -94,6 +94,7 @@ from app.services.whack.hud import (
 from app.services.whack.lowconf import HardFrame, HardFrameKeeper, UnsurePicker
 from app.services.whack.notify import Notifier
 from app.services.whack.payout import Amounts, PayoutWatch, bonus_payout_of, payout_of
+from app.services.whack.remote import Remote
 from app.services.whack.render import encode_jpeg, render
 from app.services.whack.scheduler import Scheduler
 from app.services.whack.store import SessionInfo, WhackStore
@@ -415,6 +416,8 @@ class WhackEngine:
         self.holes: Holes = self._files.load_holes()
         # 把事情发到手机上（钉钉）：自动停止了、点击中出了错。只排队，从不等网络
         self.notify = Notifier(self._files)
+        # 用钉钉发指令（遥控）：设置里开着就连着钉钉收消息。这里只是建出来，等下面都备好了才开始收
+        self.remote = Remote(self._files, self)
         # 动作，以及绑定它们的触发条件（列表的顺序是同时到期时的先后）
         self.flows: list[Flow]
         self.triggers: list[Trigger]
@@ -467,6 +470,7 @@ class WhackEngine:
         self._stake_log: deque[dict[str, Any]] = deque(maxlen=20)
         # 数据管理 正在进行："records"（移出或移回：不允许开始场次）或 "trash"
         self._tidying: str | None = None
+        self.remote.start()
 
     # -- 打开 ------------------------------------------------------------------------------
 
@@ -586,6 +590,7 @@ class WhackEngine:
 
     def close(self) -> None:
         """后端关闭时。"""
+        self.remote.close()  # 先不再收指令
         self.disconnect()
         self.notify.close()
         self.hard.close()
@@ -1102,8 +1107,14 @@ class WhackEngine:
     def _news(run: _Run, session: _Session, head: str) -> str:
         """持锁：发到手机上的一条消息（app.services.whack.notify）。head 说出了什么事，下面是这次点击到这时的数：
         点了多久、多少下，余额从多少到多少，大怪盈亏。"""
+        return "\n".join([head, *WhackEngine._tally(session),
+                          f"设备 {run.device_label}，{datetime.now():%m-%d %H:%M}"])
+
+    @staticmethod
+    def _tally(session: _Session, done: str = "这次点了") -> list[str]:
+        """持锁：一次点击到这时的数，几行字：点了多久、多少下，余额从多少到多少，大怪盈亏。"""
         end = session.t_end if session.t_end is not None else time.perf_counter()
-        lines = [head, f"这次点了 {_duration(end - session.t_start)}，{session.taps:,} 下"]
+        lines = [f"{done} {_duration(end - session.t_start)}，{session.taps:,} 下"]
         start, balance = session.balance_start, session.balance
         if start is not None and balance is not None:
             gain = balance - start
@@ -1111,8 +1122,41 @@ class WhackEngine:
         if session.boss_kills or session.charges.sent:
             lines.append(f"大怪盈亏 {session.boss_net:+,.0f}（倍数 {session.boss_payout:,.0f} − 击打 "
                          f"{session.boss_taps:,}）")
-        lines.append(f"设备 {run.device_label}，{datetime.now():%m-%d %H:%M}")
-        return "\n".join(lines)
+        return lines
+
+    def brief(self) -> str:
+        """现在的情况，几行字（钉钉遥控的「状态」，app.services.whack.remote）：连没连设备、点没点，这一次（没在点时
+        是上一次）点击的数，游戏里的倍率，正在做的动作，页面上的那句提示。"""
+        with self._lock:
+            run, session, latest, config = self._run, self._session, self._latest, self.config
+            if run is None:
+                if self._state is WhackState.CONNECTING:
+                    lines = ["正在连接设备"]
+                elif self._state is WhackState.ERROR:
+                    lines = [f"出错了，设备没连着：{self._error}"]
+                else:
+                    lines = ["没有连接设备"]
+            elif session is not None:
+                lines = ["正在点击", *self._tally(session, "已经点了")]
+            else:
+                lines = ["设备连着，没在点击"]
+            if session is None and self._ended is not None:
+                lines.extend(self._tally(self._ended, "上一次点了"))
+            if run is not None:
+                if run.hud_fits and run.hud.stake is not None:
+                    lines.append(f"游戏里的倍率 {run.hud.stake:,}，自动倍率{'开' if config.stake_auto else '关'}着")
+                if session is None and run.hud_fits and latest is not None:
+                    balance = run.hud.balance_at(latest.frame.t)
+                    if balance is not None:
+                        lines.append(f"余额 {_money(balance)}")
+                if run.flow is not None:
+                    lines.append(f"正在执行动作「{run.flow.flow.name}」")
+                if run.stake_job is not None:
+                    lines.append(f"正在把倍率调到 {run.stake_job.target:,}")
+                lines.append(f"设备 {run.device_label}")
+            if self._notice:
+                lines.append(f"提示：{self._notice}")
+            return "\n".join(lines)
 
     def _stop_why(self, run: _Run, session: _Session, balance: int | None, t: float, now: float,
                   config: WhackConfig) -> tuple[str, str] | None:
