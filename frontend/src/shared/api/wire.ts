@@ -1645,3 +1645,44 @@ export interface WhackUncertainFramesResponseWire {
   /** 记成不确定的原因不在设置的 uncertain_reasons 里：不放。 */
   other_reason: number
 }
+
+/** GET、PUT /api/whack/notify 和 POST /api/whack/notify/test：把打地鼠的事发到钉钉的设置。 */
+export interface WhackNotifyWire {
+  /** 钉钉群自定义机器人的 Webhook 地址；空的：不发。 */
+  dingtalk_webhook: string
+  /** 机器人的安全设置选了「加签」时的密钥（SEC 开头）；没选就空着。 */
+  dingtalk_secret: string
+  /** 自动停止点击时发一条。 */
+  on_stop: boolean
+  /** 点击中出错、设备断开时发一条。 */
+  on_error: boolean
+}
+
+/** stop：自动停止；error：点击中出错；test：测试消息。 */
+export type WhackNotifyKindWire = 'stop' | 'error' | 'test'
+
+/** 一次发送的结果。 */
+export interface WhackNotifySentWire {
+  /** 发的时刻（本地时间）。 */
+  at: string
+  kind: WhackNotifyKindWire
+  ok: boolean
+  /** 没发出去的原因。 */
+  error?: string | null
+}
+
+export interface WhackNotifyResponseWire {
+  ok: true
+  notify: WhackNotifyWire
+  /** 后端启动以来最近一次发送的结果；还没发过为 null。 */
+  last?: WhackNotifySentWire | null
+}
+
+/** PUT /api/whack/notify：只传要改的。 */
+export type WhackNotifyPatchWire = Partial<WhackNotifyWire>
+
+/** POST /api/whack/notify/test：用这里给的地址和密钥发，没给的用存着的。 */
+export interface WhackNotifyTestRequestWire {
+  dingtalk_webhook?: string
+  dingtalk_secret?: string
+}

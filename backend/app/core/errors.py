@@ -93,6 +93,7 @@ ERROR_CODES: dict[str, ErrorSpec] = {
     "WHACK_FLOW_NOT_FOUND": ErrorSpec(404),
     "WHACK_FLOW_MISFIT": ErrorSpec(409),
     "WHACK_STAKE_UNREADABLE": ErrorSpec(409),
+    "WHACK_NOTIFY_FAILED": ErrorSpec(502),
     "KEYFRAME_NOT_FOUND": ErrorSpec(404),
     # -- 它的记录被移出和移回（数据管理）
     "WHACK_TRASH_NOT_FOUND": ErrorSpec(404),
@@ -390,6 +391,11 @@ def keyframe_not_found(detail: str) -> AppError:
 def whack_stake_unreadable(detail: str) -> AppError:
     """无法从这个屏幕读出游戏的倍率（屏幕形状不同、没有数字）：不设置它。"""
     return AppError("WHACK_STAKE_UNREADABLE", detail)
+
+
+def whack_notify_failed(detail: str) -> AppError:
+    """消息没发出去：连不上钉钉，或者钉钉不收（地址、关键词、加签不对）。"""
+    return AppError("WHACK_NOTIFY_FAILED", detail)
 
 
 def whack_trash_not_found(detail: str) -> AppError:

@@ -53,6 +53,11 @@ from app.schemas.whack import (
     WhackHolesResponse,
     WhackKeyframesDeleteRequest,
     WhackKeyframesDeleteResponse,
+    WhackNotifyItem,
+    WhackNotifyPatch,
+    WhackNotifyResponse,
+    WhackNotifySentItem,
+    WhackNotifyTestRequest,
     WhackOperateRequest,
     WhackSessionsResponse,
     WhackStakeRequest,
@@ -78,6 +83,8 @@ from app.services.whack.config import (
     with_default_roles,
     with_default_waits,
 )
+from app.clients.dingtalk import DingTalkError
+from app.services.whack.notify import notify_problem
 from app.services.whack.flows import (
     FlowError,
     check_flows,
@@ -231,6 +238,67 @@ def put_config(state: StateDep, body: WhackConfigPatch) -> WhackConfigResponse:
 def delete_config(state: StateDep) -> WhackConfigResponse:
     state.whack.set_config(WhackConfig())
     return _config_response(state)
+
+
+# -- 通知 --------------------------------------------------------------------------------------
+
+
+def _notify_response(state: ApplicationState) -> WhackNotifyResponse:
+    notifier = state.whack.notify
+    last = notifier.last
+    return WhackNotifyResponse(
+        notify=WhackNotifyItem.model_validate(notifier.config.to_json()),
+        last=None if last is None else WhackNotifySentItem.model_validate(last.to_json()),
+    )
+
+
+@router.get("/api/whack/notify", response_model=WhackNotifyResponse, summary="Read where messages are sent",
+            description="通知的设置：自动停止点击、点击中出错或设备断开时，往钉钉群的自定义机器人发一条消息。"
+                        "存在数据目录的 notify.json 里，和可调参数分开（恢复默认参数不动它）。")
+def get_notify(state: StateDep) -> WhackNotifyResponse:
+    return _notify_response(state)
+
+
+@router.put("/api/whack/notify", response_model=WhackNotifyResponse, summary="Change where messages are sent",
+            description="只传要改的项，立即生效。dingtalk_webhook 要是钉钉机器人的整条地址"
+                        "（https://oapi.dingtalk.com/robot/send?access_token=…），给空的就是不发；"
+                        "不是这样的地址返回 VALIDATION_ERROR（422）。前后的空白会去掉。",
+            responses=error_statuses(422))
+def put_notify(state: StateDep, body: WhackNotifyPatch) -> WhackNotifyResponse:
+    notifier = state.whack.notify
+    changes = {name: value.strip() if isinstance(value, str) else value
+               for name, value in body.model_dump(exclude_none=True).items()}
+    config = dataclasses.replace(notifier.config, **changes)
+    problem = notify_problem(config)
+    if problem is not None:
+        raise errors.validation_error(problem)
+    try:
+        notifier.set_config(config)
+    except OSError as exc:
+        raise errors.storage_error(exc) from exc
+    return _notify_response(state)
+
+
+@router.post("/api/whack/notify/test", response_model=WhackNotifyResponse, summary="Send a test message now",
+             description="现在就发一条测试消息，发完才返回（通常几秒，连不上时最多半分钟）。用请求里给的地址和密钥，没给的用存着的："
+                         "页面上填好了可以先试再保存。地址空着或不对返回 VALIDATION_ERROR（422）；连不上钉钉、"
+                         "钉钉不收（关键词、加签不对，机器人被删了）返回 WHACK_NOTIFY_FAILED（502），detail 里是原因。",
+             responses=error_statuses(422, 502))
+def post_notify_test(state: StateDep, body: WhackNotifyTestRequest | None = None) -> WhackNotifyResponse:
+    notifier = state.whack.notify
+    saved = notifier.config
+    given = body.model_dump(exclude_none=True) if body is not None else {}
+    config = dataclasses.replace(saved, **{name: value.strip() for name, value in given.items()})
+    if not config.dingtalk_webhook:
+        raise errors.validation_error("还没有填钉钉机器人的 Webhook 地址")
+    problem = notify_problem(config)
+    if problem is not None:
+        raise errors.validation_error(problem)
+    try:
+        notifier.test(config.dingtalk_webhook, config.dingtalk_secret)
+    except DingTalkError as exc:
+        raise errors.whack_notify_failed(exc.detail) from exc
+    return _notify_response(state)
 
 
 # -- 洞 ----------------------------------------------------------------------------------------

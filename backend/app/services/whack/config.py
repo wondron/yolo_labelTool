@@ -554,7 +554,8 @@ DEFAULT_HOLES = Holes(frame_width=1280, frame_height=592, radius=0.09, points=DE
 class ConfigFiles:
     """数据目录中的 config.json、holes.json 和 flows.json（动作和触发条件）；整体写入，然后重命名
     （绝不会写一半）。hud.json，如果有人放了一个在那里，说明在另一种形状的屏幕上游戏的控件在哪里
-    （见 app.services.whack.hud）；它只被读取。"""
+    （见 app.services.whack.hud）；它只被读取。notify.json 是通知的设置（往哪里发消息，见
+    app.services.whack.notify）：和 config.json 分开，恢复默认参数不动它。"""
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
@@ -592,6 +593,13 @@ class ConfigFiles:
     def load_hud(self) -> Hud:
         data = self._read("hud.json")
         return DEFAULT_HUD if data is None else (hud_from_json(data) or DEFAULT_HUD)
+
+    def load_notify(self) -> Any:
+        """通知的设置，照文件里写的原样给出（没有这个文件为 None）；怎么解释见 app.services.whack.notify。"""
+        return self._read("notify.json")
+
+    def save_notify(self, data: dict[str, Any]) -> None:
+        self._write("notify.json", data)
 
     def load_flows(self) -> tuple[list[Flow], list[Trigger]]:
         """动作和绑定它们的触发条件。"""

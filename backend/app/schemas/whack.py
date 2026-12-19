@@ -14,6 +14,7 @@ from app.services.whack.config import (
     MAX_SKIP_NAME,
     UNCERTAIN_REASONS,
 )
+from app.services.whack.notify import MAX_SECRET, MAX_WEBHOOK
 from app.services.whack.flows import (
     FLOW_LIMITS,
     ID_PATTERN,
@@ -210,6 +211,49 @@ class WhackConfigResponse(BaseModel):
     defaults: WhackConfigItem
     limits: dict[str, tuple[float, float]]
     classes: list[WhackClassItem]  # 模型的类别，以及每个类别的作用
+
+
+# -- 通知 --------------------------------------------------------------------------------------
+
+
+class WhackNotifyItem(BaseModel):
+    dingtalk_webhook: str = Field(description="钉钉群自定义机器人的 Webhook 地址；空的：不发")
+    dingtalk_secret: str = Field(description="机器人的安全设置选了「加签」时的密钥（SEC 开头）；没选就空着")
+    on_stop: bool = Field(description="自动停止点击时发一条")
+    on_error: bool = Field(description="点击中出错、设备断开时发一条")
+
+
+class WhackNotifyPatch(BaseModel):
+    """只包含要改动的内容。地址给空的就是不发。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dingtalk_webhook: Annotated[str, Field(max_length=MAX_WEBHOOK)] | None = None
+    dingtalk_secret: Annotated[str, Field(max_length=MAX_SECRET)] | None = None
+    on_stop: bool | None = None
+    on_error: bool | None = None
+
+
+class WhackNotifyTestRequest(BaseModel):
+    """发一条测试消息用的地址和密钥；不给的用存着的。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    dingtalk_webhook: Annotated[str, Field(max_length=MAX_WEBHOOK)] | None = None
+    dingtalk_secret: Annotated[str, Field(max_length=MAX_SECRET)] | None = None
+
+
+class WhackNotifySentItem(BaseModel):
+    at: str = Field(description="发的时刻（本地时间）")
+    kind: Literal["stop", "error", "test"] = Field(description="stop：自动停止；error：点击中出错；test：测试消息")
+    ok: bool
+    error: str | None = Field(None, description="没发出去的原因")
+
+
+class WhackNotifyResponse(BaseModel):
+    ok: bool = True
+    notify: WhackNotifyItem
+    last: WhackNotifySentItem | None = Field(None, description="后端启动以来最近一次发送的结果；还没发过为 null")
 
 
 # -- 洞 ----------------------------------------------------------------------------------------

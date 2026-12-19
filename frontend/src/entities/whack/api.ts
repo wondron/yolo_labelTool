@@ -7,6 +7,7 @@ import {
 } from './data'
 import { toFlowsBody, toOperateBody, toWhackFlows, type WhackFlowBook, type WhackFlowStep } from './flows'
 import { toWhackGains, type WhackGainRow } from './gains'
+import { toNotifyPatch, toWhackNotifyState, type WhackNotify, type WhackNotifyState } from './notify'
 import { toStakeBody, type WhackStakeMethod } from './stake'
 import type { WhackConnectRequestWire, WhackKeyframesDeleteRequestWire } from '../../shared/api'
 import {
@@ -71,6 +72,26 @@ export async function putWhackConfig(patch: Partial<WhackConfig>): Promise<Whack
 export async function resetWhackConfig(): Promise<WhackConfigState> {
   const action = '恢复默认参数'
   return checked(toWhackConfigState(await requestJson('/api/whack/config', { method: 'DELETE', action })), action)
+}
+
+export async function getWhackNotify(signal?: AbortSignal): Promise<WhackNotifyState> {
+  const action = '读取通知设置'
+  return checked(toWhackNotifyState(await requestJson('/api/whack/notify', { signal, action })), action)
+}
+
+export async function putWhackNotify(patch: Partial<WhackNotify>): Promise<WhackNotifyState> {
+  const action = '保存通知设置'
+  return checked(toWhackNotifyState(await requestJson('/api/whack/notify', {
+    method: 'PUT', json: toNotifyPatch(patch), action,
+  })), action)
+}
+
+/** 现在就发一条测试消息，发完才返回；用给的地址和密钥，不改存着的设置。 */
+export async function testWhackNotify(webhook: string, secret: string): Promise<WhackNotifyState> {
+  const action = '发测试消息'
+  return checked(toWhackNotifyState(await requestJson('/api/whack/notify/test', {
+    method: 'POST', json: toNotifyPatch({ dingtalkWebhook: webhook, dingtalkSecret: secret }), action,
+  })), action)
 }
 
 export async function getWhackHoles(signal?: AbortSignal): Promise<WhackHolesState> {

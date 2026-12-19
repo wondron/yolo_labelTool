@@ -343,6 +343,32 @@
 .wk-class-wait-label { grid-column: 3; justify-self: end; margin-top: 4px; color: var(--muted); font-size: 12px; }
 .wk-class-wait { grid-column: 4; margin-top: 4px; }
 
+/* 「通知」页：地址很长，名字在上、输入框占满一行；说明一直显示 */
+.wk-notify-field { margin-top: 8px; }
+.wk-notify-field label { display: block; margin-bottom: 4px; color: #334155; font-size: 13px; }
+.wk-notify-field input {
+  width: 100%; height: 30px; padding: 0 8px; border: 1px solid #d7e0ee; border-radius: 7px; background: #fff;
+  color: #223046; font-size: 12.5px;
+}
+.wk-notify-field.wk-param-edited input { border-color: #9db8ec; background: #f5f8ff; }
+.wk-notify-field input[aria-invalid='true'] { border-color: #e2b4b4; background: #fff8f7; }
+.wk-notify-help { margin: 3px 0 0; color: var(--muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.wk-notify-bad { color: #a1554a; }
+.wk-notify-when { margin: 4px 0 0; padding: 0; list-style: none; }
+.wk-notify-when label {
+  display: flex; align-items: flex-start; gap: 7px; padding: 4px 0; color: #334155; font-size: 13px; line-height: 1.5;
+  cursor: pointer;
+}
+.wk-notify-when input { flex-shrink: 0; width: 14px; height: 14px; margin: 3px 0 0; accent-color: var(--primary); }
+.wk-notify-when small { display: block; color: var(--muted); font-size: 12px; }
+.wk-notify-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+.wk-notify-result {
+  display: flex; align-items: flex-start; gap: 5px; margin: 10px 0 0; color: #2f7d4a; font-size: 13px; font-weight: 600;
+  line-height: 1.6;
+}
+.wk-notify-result svg { flex-shrink: 0; margin-top: 4px; }
+.wk-notify-last { overflow-wrap: anywhere; }
+
 /* The foot: what is not saved, and saving it; it stays while the page above it scrolls */
 .wk-params-foot {
   display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 10px;

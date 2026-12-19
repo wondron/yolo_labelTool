@@ -92,6 +92,7 @@ from app.services.whack.hud import (
     wanted,
 )
 from app.services.whack.lowconf import HardFrame, HardFrameKeeper, UnsurePicker
+from app.services.whack.notify import Notifier
 from app.services.whack.payout import Amounts, PayoutWatch, bonus_payout_of, payout_of
 from app.services.whack.render import encode_jpeg, render
 from app.services.whack.scheduler import Scheduler
@@ -412,6 +413,8 @@ class WhackEngine:
         self._files = ConfigFiles(settings.data_dir)
         self.config: WhackConfig = self._files.load_config()
         self.holes: Holes = self._files.load_holes()
+        # 把事情发到手机上（钉钉）：自动停止了、点击中出了错。只排队，从不等网络
+        self.notify = Notifier(self._files)
         # 动作，以及绑定它们的触发条件（列表的顺序是同时到期时的先后）
         self.flows: list[Flow]
         self.triggers: list[Trigger]
@@ -584,6 +587,7 @@ class WhackEngine:
     def close(self) -> None:
         """后端关闭时。"""
         self.disconnect()
+        self.notify.close()
         self.hard.close()
         self.store.close()
 
@@ -592,7 +596,11 @@ class WhackEngine:
         with self._lock:
             if self._run is not run:
                 return
+            session = self._session
             self._end_session(time.perf_counter())
+            if error and session is not None:
+                # 点击中出的错：人多半不在电脑前。没在点击时断开的不发（多半是自己拔的线）
+                self.notify.post("error", self._news(run, session, f"点击中出错，已经停下：{error}"))
             self._run, self._latest = None, None
             self._state = WhackState.ERROR if error else WhackState.IDLE
             # 自动倍率 没能恢复低倍率（关着时：为龙头调过，没调回龙头出来之前的）：游戏停留在它当时使用的倍率
@@ -1087,7 +1095,24 @@ class WhackEngine:
         logger.info("whack session %d: %s: stopping", session.id, reason)
         self.stop()
         self._notice = notice
+        self.notify.post("stop", self._news(run, session, notice))
         return True
+
+    @staticmethod
+    def _news(run: _Run, session: _Session, head: str) -> str:
+        """持锁：发到手机上的一条消息（app.services.whack.notify）。head 说出了什么事，下面是这次点击到这时的数：
+        点了多久、多少下，余额从多少到多少，大怪盈亏。"""
+        end = session.t_end if session.t_end is not None else time.perf_counter()
+        lines = [head, f"这次点了 {_duration(end - session.t_start)}，{session.taps:,} 下"]
+        start, balance = session.balance_start, session.balance
+        if start is not None and balance is not None:
+            gain = balance - start
+            lines.append(f"余额 {_money(start)} → {_money(balance)}（{'赚' if gain >= 0 else '亏'}了 {_money(abs(gain))}）")
+        if session.boss_kills or session.charges.sent:
+            lines.append(f"大怪盈亏 {session.boss_net:+,.0f}（倍数 {session.boss_payout:,.0f} − 击打 "
+                         f"{session.boss_taps:,}）")
+        lines.append(f"设备 {run.device_label}，{datetime.now():%m-%d %H:%M}")
+        return "\n".join(lines)
 
     def _stop_why(self, run: _Run, session: _Session, balance: int | None, t: float, now: float,
                   config: WhackConfig) -> tuple[str, str] | None:
@@ -2217,6 +2242,15 @@ class WhackEngine:
             "boss_paid": session.boss_paid, "boss_payout": round(session.boss_payout, 1),
             "balance_start": session.balance_start, "balance": session.balance,
         }
+
+
+def _duration(seconds: float) -> str:
+    """「1 小时 5 分」「12 分 30 秒」「45 秒」。"""
+    whole = max(0, round(seconds))
+    hours, minutes, rest = whole // 3600, whole % 3600 // 60, whole % 60
+    if hours:
+        return f"{hours} 小时 {minutes} 分"
+    return f"{minutes} 分 {rest} 秒" if minutes else f"{rest} 秒"
 
 
 def _money(coins: int) -> str:

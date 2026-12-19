@@ -5,9 +5,12 @@ import {
   type WhackStakeMethod, type WhackUncertainReason,
 } from '../../entities/whack'
 
-/** The pages of the parameters panel: four of numbers and choices, one of the model's classes. */
-export type SettingsTab = 'tap' | 'stake' | 'judge' | 'picture' | 'classes'
-export type ParamTab = Exclude<SettingsTab, 'classes'>
+/**
+ * The pages of the parameters panel: four of numbers and choices, one of the model's classes.
+ * 最后一页「通知」不是参数：往钉钉发消息的设置，单独存、单独保存（SettingsNotify）。
+ */
+export type SettingsTab = 'tap' | 'stake' | 'judge' | 'picture' | 'classes' | 'notify'
+export type ParamTab = Exclude<SettingsTab, 'classes' | 'notify'>
 
 export const SETTINGS_TABS: readonly { key: SettingsTab; label: string }[] = [
   { key: 'tap', label: '点击' },
@@ -15,6 +18,7 @@ export const SETTINGS_TABS: readonly { key: SettingsTab; label: string }[] = [
   { key: 'judge', label: '判定' },
   { key: 'picture', label: '画面' },
   { key: 'classes', label: '类别' },
+  { key: 'notify', label: '通知' },
 ]
 
 export interface ParamField {
@@ -581,6 +585,8 @@ export function markTabs(edits: SettingsEdits, state: WhackConfigState): Record<
   const marks: Record<SettingsTab, TabMark> = {
     tap: { changed: 0, invalid: 0 }, stake: { changed: 0, invalid: 0 }, judge: { changed: 0, invalid: 0 },
     picture: { changed: 0, invalid: 0 }, classes: { changed: 0, invalid: 0 },
+    // 通知的设置不在「保存参数」里：它自己那一页保存，这里总是 0
+    notify: { changed: 0, invalid: 0 },
   }
   for (const [key, text] of Object.entries(edits.texts) as [WhackNumberKey, string][]) {
     const typed = typedNumber(key, text, state)

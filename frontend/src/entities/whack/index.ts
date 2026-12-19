@@ -1,6 +1,7 @@
 export {
   getWhackStatus, getWhackDevices, connectWhack, disconnectWhack, startWhack, stopWhack, estopWhack,
-  getWhackConfig, putWhackConfig, resetWhackConfig, getWhackHoles, putWhackHoles, resetWhackHoles,
+  getWhackConfig, putWhackConfig, resetWhackConfig, getWhackNotify, putWhackNotify, testWhackNotify,
+  getWhackHoles, putWhackHoles, resetWhackHoles,
   calibrateWhackHoles, saveWhackClip, getWhackStats, getWhackTrend, getWhackSessions, getWhackBalance, getWhackGains,
   getWhackEvents, getWhackEvent,
   getWhackFlows, putWhackFlows, runWhackFlow, cancelWhackFlow, operateWhack, setWhackStake,
@@ -13,6 +14,10 @@ export {
   type WhackStakeRun, type WhackStakeLevel,
 } from './balance'
 export { toWhackGainRow, toWhackGains, gainOf, gainSeconds, type WhackGainRow } from './gains'
+export {
+  DINGTALK_WEBHOOK_PREFIX, NOTIFY_KIND_LABELS, toWhackNotifyState, toNotifyPatch, webhookProblem, secretProblem,
+  sentText, type WhackNotify, type WhackNotifyKind, type WhackNotifySent, type WhackNotifyState,
+} from './notify'
 export {
   toSelectionBody, toWhackData, toWhackDataChange, toWhackDataPreview, toWhackTrashEntry, toWhackUncertainImport,
   toWhackKeyframesChange,

@@ -5,7 +5,8 @@ import type {
   LabelCheckDifferenceWire, LabelCheckFrameWire, LabelCheckJobWire,
   SaveAnnotationRequestWire, StartAutoLabelRequestWire, StartExportRequestWire, StartLabelCheckRequestWire,
   StartTrainRequestWire, TrainExportJobWire, VideoItemWire, WhackBalanceResponseWire, WhackConfigPatchWire,
-  WhackEventWire, WhackGainRowWire, WhackKeyframesDeleteRequestWire,
+  WhackEventWire, WhackGainRowWire, WhackKeyframesDeleteRequestWire, WhackNotifyPatchWire, WhackNotifySentWire,
+  WhackNotifyTestRequestWire, WhackNotifyWire,
 } from '../src/shared/api'
 import { WHACK_CONFIG } from './whack-config'
 import { whackData } from './whack-data'
@@ -138,6 +139,14 @@ export class FakeBackend {
   readonly whackConfigPuts: WhackConfigPatchWire[] = []
   /** 给了时，保存参数的请求等它放行才回（看请求还在路上时页面怎么样）。 */
   whackConfigHold: Promise<void> | null = null
+  /** 通知的设置：现在保存的，和最近一次发送的结果。 */
+  whackNotify: WhackNotifyWire = { dingtalk_webhook: '', dingtalk_secret: '', on_stop: true, on_error: true }
+  whackNotifyLast: WhackNotifySentWire | null = null
+  /** 保存通知设置、发测试消息时发来的，按先后。 */
+  readonly whackNotifyPuts: WhackNotifyPatchWire[] = []
+  readonly whackNotifyTests: WhackNotifyTestRequestWire[] = []
+  /** 给了时，测试消息发不出去，这是钉钉不收的原因。 */
+  whackNotifyRefusal: string | null = null
   /** 统计页「每一只」每次读记录时的条件，按先后。 */
   readonly whackEventQueries: URLSearchParams[] = []
   /** 「每一只」的记录：样本那一场；用例可以加上新判定的（id 更大）。 */
@@ -533,6 +542,20 @@ export class FakeBackend {
         this.whackConfig.config = structuredClone(this.whackConfig.defaults)
       }
       await ok(this.whackConfig)
+    } else if (path === '/whack/notify') {
+      if (method === 'PUT') {
+        const body = request.postDataJSON() as WhackNotifyPatchWire
+        this.whackNotifyPuts.push(body)
+        Object.assign(this.whackNotify, body)
+      }
+      await ok({ notify: this.whackNotify, last: this.whackNotifyLast })
+    } else if (path === '/whack/notify/test' && method === 'POST') {
+      // 和真后端一样：用发来的地址和密钥，不改保存的；发没发出去都记成最近一次
+      this.whackNotifyTests.push(request.postDataJSON() as WhackNotifyTestRequestWire)
+      const refusal = this.whackNotifyRefusal
+      this.whackNotifyLast = { at: '2026-12-18T21:30:05', kind: 'test', ok: refusal === null, error: refusal }
+      if (refusal !== null) await fail(502, 'WHACK_NOTIFY_FAILED', refusal)
+      else await ok({ notify: this.whackNotify, last: this.whackNotifyLast })
     } else if (path === '/whack/sessions') {
       await ok(WHACK_SESSIONS)
     } else if (path === '/whack/gains') {
