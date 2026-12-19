@@ -326,6 +326,7 @@ class _Animal:
     born: float
     hits: int
     taps: int = 0
+    gone_at: float | None = None  # 已经被打倒（或到了出场时长），还照原样站到这时候（FakeGame.linger）：点它不扣钱
 
 
 @dataclass(slots=True)
@@ -363,6 +364,9 @@ class FakeGame(Controller):
     hit_length: float = 0.5  # 大怪的「X打掉」在它所站的位置
     reward_delay: float = 0.3  # 然后这么长时间什么都没有
     reward_length: float = 0.8
+    # 大怪被打倒、或者到了出场时长以后，还照原样在画面上站这么久才不见（「X打掉」从它不见时算起）：这段时间落在它
+    # 身上的点击游戏不收钱，记在 free 里
+    linger: float = 0.0
     # 奖励后面有「奖励结算」的大怪：类别 → 牌子上最后停在多少金币。奖励消失后隔 settle_delay 出来，
     # 显示 settle_length（没列出的大怪没有结算页，像白熊）
     settlements: dict[int, int] = field(default_factory=dict)
@@ -388,6 +392,7 @@ class FakeGame(Controller):
     rooms: int = 0  # 剩下的房间
     table: Table | None = None  # 游戏自己的控件；None：它不画控件，只有一个价格
     costs: list[tuple[int, int]] = field(default_factory=list)  # 落在动物上的每次点击的 (class, stake)
+    free: list[int] = field(default_factory=list)  # 落在已经倒下（linger）的大怪上、没收钱的每次点击的 class
     taps: list[tuple[float, float]] = field(default_factory=list)
     tapped_at: list[float] = field(default_factory=list)  # 每次点击的游戏时间
     swipes: list[tuple[float, float, float, float]] = field(default_factory=list)
@@ -463,9 +468,14 @@ class FakeGame(Controller):
                 while self._next_banner < len(self.banners) and self.banners[self._next_banner] <= now:
                     self._effects.append(_Effect(DRAGON, BANNER_BOX, now, now + self.banner_length))
                     self._next_banner += 1
-                for animal in [a for a in self._animals if now - a.born >= a.spawn.lifetime]:
+                for animal in [a for a in self._animals if a.gone_at is not None and now >= a.gone_at]:
                     self._animals.remove(animal)
+                for animal in [a for a in self._animals if a.gone_at is None and now - a.born >= a.spawn.lifetime]:
                     self.escapes.append(Kill(animal.spawn.class_id, animal.taps))
+                    if self.linger > 0 and animal.spawn.hole < 0:
+                        animal.gone_at = now + self.linger  # 退场的那一小段：还看得见，点了不收钱
+                    else:
+                        self._animals.remove(animal)
                 self._effects = [e for e in self._effects if e.end > now]
                 shown = [detection(a.spawn.class_id, a.box) for a in self._animals]
                 shown += [detection(e.class_id, e.box, 0.8) for e in self._effects if e.start <= now]
@@ -521,6 +531,9 @@ class FakeGame(Controller):
             for animal in [] if on_control else self._animals:
                 x1, y1, x2, y2 = animal.box
                 if x1 <= fx <= x2 and y1 <= fy <= y2:
+                    if animal.gone_at is not None:
+                        self.free.append(animal.spawn.class_id)
+                        break
                     if table is not None:
                         self.costs.append((animal.spawn.class_id, table.stake))
                         if table.charge and table.balance is not None:
@@ -528,9 +541,13 @@ class FakeGame(Controller):
                     animal.taps += 1
                     animal.hits -= 1
                     if animal.hits <= 0:
-                        self._animals.remove(animal)
                         self.kills.append(Kill(animal.spawn.class_id, animal.taps))
                         boss = BOSS_EFFECTS.get(animal.spawn.class_id)
+                        if self.linger > 0 and boss is not None:
+                            animal.gone_at = now + self.linger  # 倒下了还照原样站一会儿：特效从它不见时算起
+                            now = animal.gone_at
+                        else:
+                            self._animals.remove(animal)
                         if animal.spawn.class_id == DRAGON_HEAD:  # 龙头：没有「打掉」和奖励，紧接着就是结算
                             at = now + self.dragon_delay
                             self._effects.append(_Effect(SETTLEMENT, SETTLE_BOX, at, at + self.settle_length,

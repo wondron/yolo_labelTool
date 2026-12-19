@@ -5,8 +5,9 @@
     start()        一个场次：循环开始点击，其中每只地鼠都被记录
     stop()         场次在正在进行的点击之后结束；仍在场上的地鼠记为不确定。到了自动停止的条件时，循环自己
                    这样停下（_auto_stop）：点满 stop_minutes 分钟；本次点击里大怪的「倍数 − 击打数」（读到的
-                   倍数之和减去点在大怪上的下数）达到 stop_profit；余额比本金（开始点击后第一次读到的余额）多出
-                   或少了设的金额、百分比；余额不够点一下
+                   倍数之和减去点在大怪上实际扣了钱的下数，按余额对出来：app.services.whack.charge；龙头、小怪
+                   不算）达到 stop_profit；余额比本金（开始点击后第一次读到的余额）多出或少了设的金额、百分比；
+                   余额不够点一下
     estop()        紧急停止：手指立即抬起，场次结束并释放设备
     disconnect()   一切停止
 
@@ -57,6 +58,7 @@ from app.core import errors
 from app.core.config.settings import AutoLabelSettings, WhackSettings
 from app.core.enums import ClassRole, MoleOutcome, WhackState
 from app.services.whack.calibrate import cluster_holes
+from app.services.whack.charge import Charges
 from app.services.whack.cleanup import Cleanup, Selection
 from app.services.whack.clip import ClipBuffer, ClipFrame
 from app.services.whack.config import (
@@ -95,6 +97,7 @@ from app.services.whack.render import encode_jpeg, render
 from app.services.whack.scheduler import Scheduler
 from app.services.whack.store import SessionInfo, WhackStore
 from app.services.whack.tracker import (
+    DRAGON_SLOT,
     EFFECT_ROLES,
     TARGET_ROLES,
     Bonus,
@@ -250,7 +253,7 @@ class _Paid:
     class_name: str | None
     bonus: bool = False  # 随机奖励：牌子上是宝库开出的
     plaque: bool = False  # 白熊、龙龟：赢了多少写在奖励之后左下角的「白熊龙龟结算」上，不在结算页上
-    session_id: int | None = None  # 哪个场次的：读到的倍数记进它的「倍数 − 击打数」
+    session_id: int | None = None  # 哪个场次的：读到的倍数记进它的「倍数 − 击打数」；龙头、随机奖励不记，为 None
 
 
 _PAID_KEPT = 8  # 最多记着这么多个还没读到结算的：更早的，它们的奖励页早就过去了
@@ -347,9 +350,10 @@ class _Session:
     stolen: int = 0  # 被别人打掉
     escaped: int = 0  # 超时
     uncertain: int = 0
-    # 大怪的「倍数 − 击打数」（stop_profit）：点在大怪上的下数；我们打掉的大怪（奖励是我们的，记成不确定的也算），
-    # 其中读到了倍数的只数，和它们的倍数之和
-    boss_taps: int = 0
+    # 大怪的「倍数 − 击打数」（stop_profit），只算大怪，龙头、小怪不算。击打数是点在大怪上实际扣了钱的下数，按余额
+    # 对出来（charges：发出去的每一下记给它，每一帧确认的余额也给它）；我们打掉的大怪（奖励是我们的，记成不确定的
+    # 也算），其中读到了倍数的只数，和它们的倍数之和
+    charges: Charges = field(default_factory=Charges)
     boss_kills: int = 0
     boss_paid: int = 0
     boss_payout: float = 0.0
@@ -373,8 +377,13 @@ class _Session:
         return self.t_holding is not None or self.due is not None
 
     @property
+    def boss_taps(self) -> int:
+        """击打数：点在大怪上实际扣了钱的下数（对不出来的、刚点出去还在等余额的按扣了钱算）。"""
+        return self.charges.taps
+
+    @property
     def boss_net(self) -> float:
-        """大怪赚了多少个倍率：读到的倍数之和减去点在大怪上的下数。"""
+        """大怪赚了多少个倍率：读到的倍数之和减去击打数。"""
         return self.boss_payout - self.boss_taps
 
 
@@ -730,10 +739,14 @@ class WhackEngine:
         if session.balance is not None and session.t_balance is not None:
             # 最后读到的余额：这一场的曲线停在它上面，哪怕它离上一笔不到 _BALANCE_SAMPLE_S
             self._sample_balance(session, session.t_balance, session.balance, last=True)
+        charges = session.charges
+        charges.flush()  # 最后几下等不到余额了：按扣了钱算
         self.store.end_session(session.id, t)
         logger.info("whack session %d ended: %d taps, %d killed, %d stolen, %d escaped, %d uncertain, "
                     "balance %s → %s", session.id, session.taps, session.killed, session.stolen, session.escaped,
                     session.uncertain, session.balance_start, session.balance)
+        logger.info("whack session %d: the bosses took %d taps: %d charged, %d free, %d not told from the balance "
+                    "(counted as charged)", session.id, charges.sent, charges.paid, charges.free, charges.unread)
 
     def _record(self, settled: Settled) -> None:
         config = self.config
@@ -745,6 +758,7 @@ class WhackEngine:
         # 没有结算页，等奖励之后左下角的「白熊龙龟结算」读完再补，模型不认识那一类时按默认倍数记
         run = self._run
         ours = settled.slot < 0 and settled.effect_role is ClassRole.KILL_SELF
+        counted = ours and settled.slot != DRAGON_SLOT  # 「倍数 − 击打数」只算大怪：龙头的倍数照样读、照样存，不算进去
         plain = settled.class_name in NO_SETTLEMENT
         plaque = plain and run is not None and run.tracker.reads_plaques
         stake: int | None = None
@@ -762,7 +776,7 @@ class WhackEngine:
             self.store.error = exc.detail
         if ours and (plaque or not plain) and mole_id is not None and run is not None:
             self._await_payout(run, settled.uid, _Paid(mole_id, stake, settled.class_name, plaque=plaque,
-                                                       session_id=settled.session_id))
+                                                       session_id=settled.session_id if counted else None))
         for session in (self._session, self._ended):
             if session is not None and session.id == settled.session_id:
                 if settled.outcome is MoleOutcome.KILLED and settled.effect_role is ClassRole.KILL_OTHER:
@@ -773,7 +787,7 @@ class WhackEngine:
                     session.escaped += 1
                 else:
                     session.uncertain += 1
-                if ours:
+                if counted:
                     session.boss_kills += 1
                     if payout is not None:  # 白熊、龙龟按默认倍数记的
                         session.boss_paid += 1
@@ -1044,8 +1058,10 @@ class WhackEngine:
                             run.tap_busy = True
                             run.tap_stake = have
                             session.taps += 1
-                            if target.slot < 0:
-                                session.boss_taps += 1
+                            # 击打数按扣的钱算：倍率比平时的高、只点大怪的时候（BOSSES），这一下扣没扣钱从余额上分得清；
+                            # 和小怪同一档点的分不清，照旧按发出去的算。龙头不算大怪，只用来对掉它自己扣的钱
+                            session.charges.tap(now, have, boss=target.slot < 0 and target.slot != DRAGON_SLOT,
+                                                readable=run.stake_may == BOSSES)
                             order = click
         if order is not None:
             run.orders.put(order)
@@ -1058,6 +1074,7 @@ class WhackEngine:
         balance = self._see_balance(run, session, t)
         if balance is not None:
             self._sample_balance(session, t, balance)
+            session.charges.balance(t, balance)  # 点在大怪上的哪几下扣了钱：按这一帧确认的余额对
         if session.due is None:
             why = self._stop_why(run, session, balance, t, now, config)
             if why is None:
@@ -2195,8 +2212,9 @@ class WhackEngine:
             "id": session.id, "started_at": session.started_at, "ended_at": session.ended_at,
             "elapsed_s": round(end - session.t_start, 1), "taps": session.taps, "killed": session.killed,
             "stolen": session.stolen, "escaped": session.escaped, "uncertain": session.uncertain,
-            "boss_taps": session.boss_taps, "boss_kills": session.boss_kills, "boss_paid": session.boss_paid,
-            "boss_payout": round(session.boss_payout, 1),
+            "boss_taps": session.boss_taps, "boss_sent": session.charges.sent,
+            "boss_unread": session.charges.unread, "boss_kills": session.boss_kills,
+            "boss_paid": session.boss_paid, "boss_payout": round(session.boss_payout, 1),
             "balance_start": session.balance_start, "balance": session.balance,
         }
 

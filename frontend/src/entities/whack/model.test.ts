@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackConfigWire, WhackStakeWire, WhackStatusWire } from '../../shared/api'
 import {
-  DRAGON_SLOT, REASON_LABELS, UNCERTAIN_REASONS, balanceStopText, bonusNote, bonusSource, bossNet, moneyText,
+  DRAGON_SLOT, REASON_LABELS, UNCERTAIN_REASONS, balanceStopText, bonusNote, bonusSource, bossFree, bossNet, moneyText,
   sessionGain, signedWhole, uncertainReasonsOf, lowconfSkipOf,
   clampTunable, evidenceNote, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, payoutCell,
   parseWait, payoutSource, payoutText, reasonLabel, resultOf, waitText,
@@ -151,16 +151,31 @@ describe('whack status', () => {
   })
 
   it('counts what the bosses made', () => {
+    // 击打数是实际扣了钱的下数：发出去 131 下，其中 11 下游戏没收钱；5 下对不出来、按发出去的算在击打数里
     const mapped = toWhackStatus(status({
-      session: { ...SESSION, boss_taps: 120, boss_kills: 3, boss_paid: 2, boss_payout: 254.5 }, stop_profit: 100,
+      session: {
+        ...SESSION, boss_taps: 120, boss_sent: 131, boss_unread: 5, boss_kills: 3, boss_paid: 2, boss_payout: 254.5,
+      },
+      stop_profit: 100,
     }))!
-    expect(mapped.session).toMatchObject({ bossTaps: 120, bossKills: 3, bossPaid: 2, bossPayout: 254.5 })
+    expect(mapped.session).toMatchObject({
+      bossTaps: 120, bossSent: 131, bossUnread: 5, bossKills: 3, bossPaid: 2, bossPayout: 254.5,
+    })
     expect(bossNet(mapped.session!)).toBe(134.5)
     expect(signedWhole(bossNet(mapped.session!))).toBe('+135')
+    expect(bossFree(mapped.session!)).toBe(11)
     expect(mapped.stopProfit).toBe(100)
+    // 刚点出去的几下先按扣了钱算，对出来之前击打数不会比发出去的多；真多了也不写成负的
+    expect(bossFree({ ...mapped.session!, bossSent: 118 })).toBe(0)
+    // 不报发出去的下数的后端：击打数就是发出去的，没扣钱的有几下不知道
+    const before = toWhackStatus(status({
+      session: { ...SESSION, boss_taps: 120, boss_kills: 3, boss_paid: 2, boss_payout: 254.5 },
+    }))!
+    expect(before.session).toMatchObject({ bossTaps: 120, bossSent: null, bossUnread: 0 })
+    expect(bossFree(before.session!)).toBeNull()
     // 旧后端不报这几个数、也没有自动停止：当 0
     const older = toWhackStatus(status())!
-    expect(older.session).toMatchObject({ bossTaps: 0, bossKills: 0, bossPaid: 0, bossPayout: 0 })
+    expect(older.session).toMatchObject({ bossTaps: 0, bossSent: null, bossKills: 0, bossPaid: 0, bossPayout: 0 })
     expect(older.stopProfit).toBe(0)
   })
 

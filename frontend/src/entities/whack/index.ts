@@ -52,7 +52,7 @@ export {
   reasonLabel,
   evidenceNote, payoutText, payoutCell,
   payoutSource, regionHoles, slotLabel, KEY_CLASS, PLAIN_BOSSES, bonusNote, bonusSource,
-  percent, bossNet, signedWhole, sessionGain, moneyText, balanceStopText, NO_AUTO_STOP, isWhackActive,
+  percent, bossNet, bossFree, signedWhole, sessionGain, moneyText, balanceStopText, NO_AUTO_STOP, isWhackActive,
   isWhackTapping, lowconfOfSession, deviceLabel, statusTitle,
   isDeviceUsable, deviceEntryLabel, deviceStateLabel, clampTunable, holesForFrame, lifetimeText, parseLifetime,
   MAX_LIFETIME_MS, waitText, parseWait, MAX_BOSS_WAIT_MS,

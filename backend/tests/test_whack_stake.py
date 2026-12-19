@@ -776,8 +776,8 @@ class DragonCase(StakeCase):
 
     def test_a_dragon_head_is_tapped_after_its_wait_and_paid_by_its_settlement(self) -> None:
         """自动倍率关着，游戏里本来就是打龙头的倍率 100：不用调。出来后先等（这里 0.6 s）；打掉后结算牌子上的
-        9,500 加上三块宝藏 10,000（倍率的 100 倍）是 19,500，除以倍率 100 是 195 倍。它和大怪一样记：槽位 -100，
-        算进大怪的下数和倍数。"""
+        9,500 加上三块宝藏 10,000（倍率的 100 倍）是 19,500，除以倍率 100 是 195 倍。它和大怪一样记：槽位 -100；
+        大怪的「倍数 − 击打数」只算大怪，它的下数和倍数不算进去。"""
         game = self.dragon()
         response = self.client.put("/api/whack/config", json={**FAST_CONFIG, "class_wait_ms": {"龙头": 600}})
         self.assertEqual(response.status_code, 200, response.text)
@@ -793,8 +793,9 @@ class DragonCase(StakeCase):
         self.assertEqual((recent["slot"], recent["outcome"], recent["effect_role"], recent["effect_class"]),
                          (DRAGON_SLOT, "killed", "kill_self", "奖励结算"))
         self.assertEqual((recent["reward"], recent["reward_stake"], recent["payout"]), (19_500, 100, 195.0))
-        self.assertEqual({name: status["session"][name] for name in ("boss_taps", "boss_kills", "boss_paid", "boss_payout")},
-                         {"boss_taps": 6, "boss_kills": 1, "boss_paid": 1, "boss_payout": 195.0})
+        self.assertEqual({name: status["session"][name]
+                          for name in ("boss_taps", "boss_sent", "boss_kills", "boss_paid", "boss_payout")},
+                         {"boss_taps": 0, "boss_sent": 0, "boss_kills": 0, "boss_paid": 0, "boss_payout": 0.0})
         taps = self.on_head(game)
         self.assertEqual(len(taps), 6)
         self.assertGreaterEqual(taps[0], 2.0 + 0.6 - 1e-6)  # 出来后先等
@@ -825,7 +826,7 @@ class DragonCase(StakeCase):
         [recent] = [item for item in status["recent"] if item["class_name"] == "龙头"]
         self.assertEqual((recent["outcome"], recent["reason"], recent["effect_role"], recent["payout"]),
                          ("killed", None, "kill_self", 195.0))
-        self.assertEqual((status["session"]["boss_kills"], status["session"]["boss_payout"]), (1, 195.0))
+        self.assertEqual((status["session"]["boss_kills"], status["session"]["boss_payout"]), (0, 0.0))  # 龙头不算大怪
         self.assertGreaterEqual(self.on_head(game)[0], 2.0 + 1.5 - 1e-6)  # 从它出来算先等
         self.client.post("/api/whack/stop")
         [event] = [event for event in self.events(session) if event["class_name"] == "龙头"]
@@ -1125,7 +1126,8 @@ class BalanceCurveCase(StakeCase):
 
 class ProfitStopCase(StakeCase):
     """大怪的「倍数 − 击打数」：本次点击里我们打掉的大怪读到的倍数之和，减去点在大怪上的下数；达到 stop_profit
-    就自动停止点击，和按「停止」一样。"""
+    就自动停止点击，和按「停止」一样。这里自动倍率关着，大怪和小怪按同一档点：扣的钱分不出是谁的，击打数就是
+    发出去的下数（按扣的钱算的见 ChargedTapsCase）。"""
 
     BOSS_FIGURES = ("boss_taps", "boss_kills", "boss_paid", "boss_payout")
     play = PayoutCase.play
@@ -1136,6 +1138,7 @@ class ProfitStopCase(StakeCase):
         status = self.wait_for(lambda status: status["session"]["boss_paid"] == 1, timeout=15)
         self.assertEqual({key: status["session"][key] for key in self.BOSS_FIGURES},
                          {"boss_taps": 4, "boss_kills": 1, "boss_paid": 1, "boss_payout": 123.4})
+        self.assertEqual((status["session"]["boss_sent"], status["session"]["boss_unread"]), (4, 4))
         self.assertEqual(sum(1 for class_id, _ in game.costs if class_id == LION), 4)
         self.assertGreater(status["session"]["taps"], 4)  # 点小狗的不算
         time.sleep(0.3)
@@ -1179,6 +1182,65 @@ class ProfitStopCase(StakeCase):
         self.assertEqual(self.status()["stop_profit"], 500)
         for bad in (-1, 1_000_001, 2.5):
             self.assertFails(self.client.put("/api/whack/config", json={"stop_profit": bad}), 422, "VALIDATION_ERROR")
+
+
+class ChargedTapsCase(StakeCase):
+    """击打数按扣的钱算，端到端：自动倍率开着、升到打大怪的倍率（只点大怪）以后，点在大怪上的每一下扣没扣钱拿
+    画面上的余额对（app.services.whack.charge）。假游戏的大怪被打倒、或者到了出场时长以后还照原样站一会儿
+    （FakeGame.linger），这段时间点它不收钱：真机上大怪刚被打倒、超时退场时就是这样，画面上和平常分不出来。"""
+
+    def counted(self, game: FakeGame, class_id: int) -> dict:
+        """等这只大怪的每一下都有了结论：击打数等于游戏真收了钱的下数。"""
+        charged = sum(1 for cost, _ in game.costs if cost == class_id)
+        status = self.wait_for(lambda status: (status["session"] or status["last_session"])["boss_taps"] == charged
+                               and len(game.free) > 0, timeout=20)
+        return status["session"] or status["last_session"]
+
+    def test_taps_on_a_boss_already_knocked_out_are_not_counted(self) -> None:
+        """白熊 14 下打倒，倒下以后还站 1.2 秒：这段时间照样在点（发出去的多出好几下），余额不再少，不算击打。
+        升倍率之前按平时的倍率点的那几下分不清，按发出去的算（那时它还活着，游戏也都收了钱）。"""
+        game = self.game([Spawn(0.3, -3, BEAR, 14, lifetime=LONG)], charge=True)
+        game.linger = 1.2
+        self.auto()
+        self.connect(game)
+        self.begin()
+        self.wait_for(lambda status: status["session"]["boss_kills"] == 1, timeout=20)
+        session = self.counted(game, BEAR)
+        stakes = [stake for cost, stake in game.costs if cost == BEAR]
+        self.assertEqual((len(stakes), stakes[-1]), (14, 1000))  # 打倒它的那一下已经是打大怪的倍率
+        self.assertGreaterEqual(len(game.free), 3)
+        self.assertEqual(session["boss_taps"], 14)
+        self.assertGreaterEqual(session["boss_sent"], 14 + len(game.free))
+        self.assertEqual(session["boss_unread"], stakes.count(100))
+
+    def test_taps_on_a_boss_that_is_leaving_are_not_counted(self) -> None:
+        """白熊到了出场时长，退场的那 1 秒还看得见、照样在点：游戏不收钱，不算击打。"""
+        game = self.game([Spawn(0.3, -3, BEAR, 999, lifetime=3.0)], charge=True)
+        game.linger = 1.0
+        self.auto()
+        self.connect(game)
+        self.begin()
+        self.settle(game)
+        session = self.counted(game, BEAR)
+        charged = sum(1 for cost, _ in game.costs if cost == BEAR)
+        self.assertGreaterEqual(len(game.free), 3)
+        self.assertEqual((session["boss_taps"], session["boss_kills"]), (charged, 0))
+        self.assertGreaterEqual(session["boss_sent"], charged + len(game.free))
+        self.assertEqual(game.table.balance, 843_000 - sum(stake for _, stake in game.costs))
+
+    def test_the_stop_goes_by_the_taps_that_were_charged(self) -> None:
+        """狮子 14 下打倒、赢回 20 倍，倒下以后又白点了 1.2 秒：按扣的钱算是 20 − 14 = +6，设 5 就停；按发出去的
+        下数算是亏的，到不了。"""
+        game = self.game([Spawn(0.3, -2, LION, 14, lifetime=LONG)], charge=True)
+        game.linger, game.settlements = 1.2, {LION: 20_000}
+        self.auto(stop_profit=5)
+        self.connect(game, GameDetector(game, names=SETTLED_NAMES))
+        self.begin()
+        status = self.wait_for(lambda status: status["session"] is None, timeout=20)
+        last = status["last_session"]
+        self.assertEqual((last["boss_taps"], last["boss_kills"], last["boss_paid"], last["boss_payout"]), (14, 1, 1, 20.0))
+        self.assertLess(last["boss_payout"] - last["boss_sent"], 5)  # 按发出去的下数算还没到
+        self.assertEqual(status["notice"], "大怪的「倍数 − 击打数」到了 +6（设的是 5），已自动停止点击")
 
 
 class BossWaitCase(StakeCase):

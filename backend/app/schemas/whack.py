@@ -68,8 +68,8 @@ class WhackConfigItem(BaseModel):
     max_clicks_per_mole: int = Field(description="每只小怪最多点几下")
     max_clicks_per_boss: int = Field(description="每只大怪最多点几下")
     max_clicks_per_dragon: int = Field(description="每只龙头（横幅之后进场的龙）最多点几下")
-    stop_profit: int = Field(description="本次点击里，我们打掉的大怪的倍数之和减去点在大怪上的下数，达到这个数就自动停止点击"
-                                         "（和按「停止」一样）；0：不自动停")
+    stop_profit: int = Field(description="本次点击里，我们打掉的大怪的倍数之和减去点在大怪上实际扣了钱的下数（龙头不算），"
+                                         "达到这个数就自动停止点击（和按「停止」一样）；0：不自动停")
     stop_minutes: int = Field(description="点击满多少分钟就自动停止；0：不按时间停")
     stop_gain_wan: int = Field(description="余额比本金（开始点击后第一次读到的余额）多出多少万就自动停止；0：不用这一条")
     stop_gain_pct: int = Field(description="余额比本金多出本金的百分之多少就自动停止；0：不用这一条")
@@ -451,8 +451,12 @@ class WhackSessionItem(BaseModel):
     stolen: int = Field(description="被抢")
     escaped: int = Field(description="超时")
     uncertain: int
-    boss_taps: int = Field(0, description="点在大怪上的下数")
-    boss_kills: int = Field(0, description="我们打掉的大怪（奖励是我们的，记成不确定的也算）")
+    boss_taps: int = Field(0, description="击打数：点在大怪上实际扣了钱的下数（扣的钱 ÷ 倍率，按余额对出来；"
+                                          "对不出来的、刚点出去还在等余额的按扣了钱算）。只算大怪，龙头、小怪不算")
+    boss_sent: int = Field(0, description="点在大怪上发出去的下数；减去 boss_taps 是没扣钱的")
+    boss_unread: int = Field(0, description="boss_taps 里从余额上对不出来、按发出去算的下数（和小怪同一档点的、"
+                                            "倍率不知道的、扣的钱被奖励盖住的）")
+    boss_kills: int = Field(0, description="我们打掉的大怪（奖励是我们的，记成不确定的也算；龙头不算）")
     boss_paid: int = Field(0, description="其中读到了倍数的")
     boss_payout: float = Field(0.0, description="它们的倍数加起来；减去 boss_taps 就是大怪赚了多少个倍率")
     balance_start: int | None = Field(None, description="本金：开始点击后第一次读到的余额；还没读到时为 null")

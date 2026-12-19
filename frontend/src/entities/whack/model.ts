@@ -323,9 +323,16 @@ export interface WhackSession {
   /** 超时 */
   escaped: number
   uncertain: number
-  /** 点在大怪上的下数 */
+  /**
+   * 击打数：点在大怪上实际扣了钱的下数（扣的钱 ÷ 倍率，后端按余额对出来；对不出来的、刚点出去还在等余额的按扣了钱
+   * 算）。只算大怪，龙头、小怪不算
+   */
   bossTaps: number
-  /** 我们打掉的大怪（奖励是我们的，记成不确定的也算） */
+  /** 点在大怪上发出去的下数；旧后端不报，为 null（那时 bossTaps 就是发出去的下数） */
+  bossSent: number | null
+  /** bossTaps 里从余额上对不出来、按发出去算的下数 */
+  bossUnread: number
+  /** 我们打掉的大怪（奖励是我们的，记成不确定的也算；龙头不算） */
   bossKills: number
   /** 其中读到了倍数的 */
   bossPaid: number
@@ -337,9 +344,17 @@ export interface WhackSession {
   balance: number | null
 }
 
-/** 大怪赚了多少个倍率：读到的倍数之和减去点在大怪上的下数（「参数 → 点击 → 自动停止」比的就是它）。 */
+/** 大怪赚了多少个倍率：读到的倍数之和减去击打数（「参数 → 点击 → 自动停止」比的就是它）。 */
 export function bossNet(session: WhackSession): number {
   return session.bossPayout - session.bossTaps
+}
+
+/**
+ * 点在大怪上、游戏没收钱的下数：发出去的减去击打数（大怪刚被打倒、超时退场时还在点的那些）。旧后端不报发出去的
+ * 下数，为 null。
+ */
+export function bossFree(session: WhackSession): number | null {
+  return session.bossSent === null ? null : Math.max(0, session.bossSent - session.bossTaps)
 }
 
 /** 「+1,234」「−35」「0」：赚了（亏了）多少个倍率，取整，带正负号（真正的减号）。 */
@@ -609,12 +624,14 @@ function toSession(value: unknown): WhackSession | null {
   }
   // 大怪的那几个数旧后端没有：当 0
   const bossTaps = asCount(body.boss_taps) ?? 0
+  const bossSent = asCount(body.boss_sent)
+  const bossUnread = asCount(body.boss_unread) ?? 0
   const bossKills = asCount(body.boss_kills) ?? 0
   const bossPaid = asCount(body.boss_paid) ?? 0
   const bossPayout = asFiniteNumber(body.boss_payout) ?? 0
   return {
     id, startedAt, endedAt: asText(body.ended_at), elapsedS, taps, killed, stolen, escaped, uncertain,
-    bossTaps, bossKills, bossPaid, bossPayout,
+    bossTaps, bossSent, bossUnread, bossKills, bossPaid, bossPayout,
     balanceStart: asCount(body.balance_start), balance: asCount(body.balance),
   }
 }

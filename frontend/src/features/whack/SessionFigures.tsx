@@ -1,5 +1,5 @@
 import {
-  balanceStopText, bossNet, moneyText, percent, sessionGain, signedWhole, type WhackAutoStop, type WhackSession,
+  balanceStopText, bossFree, bossNet, moneyText, percent, sessionGain, signedWhole, type WhackAutoStop, type WhackSession,
 } from '../../entities/whack'
 import { formatDuration } from '../../shared/lib'
 
@@ -12,10 +12,15 @@ function Figure({ label, value, note, title }: { label: string; value: string; n
   )
 }
 
-/** 大怪赚了多少个倍率怎么来的：倍数之和 − 击打数，还没读到倍数的有几只，设了自动停止的话到多少停。 */
+/**
+ * 大怪赚了多少个倍率怎么来的：倍数之和 − 击打数（实际扣了钱的下数），另有几下点了没扣钱，还没读到倍数的有几只，
+ * 设了自动停止的话到多少停。
+ */
 function bossNote(shown: WhackSession, running: boolean, stopProfit: number): string {
   const parts = [`倍数 ${shown.bossPayout.toLocaleString('zh-CN', { maximumFractionDigits: 0 })} − 击打 `
     + shown.bossTaps.toLocaleString('zh-CN')]
+  const free = bossFree(shown)
+  if (free !== null && free > 0) parts.push(`另有 ${free.toLocaleString('zh-CN')} 下没扣钱`)
   const unread = shown.bossKills - shown.bossPaid
   if (unread > 0) parts.push(`${unread} 只的倍数还没读到`)
   if (running && stopProfit > 0) parts.push(`达到 +${stopProfit.toLocaleString('zh-CN')} 自动停`)
@@ -79,8 +84,12 @@ export function SessionFigures({ session, last, stopProfit, autoStop }: {
           + '到了就自动停止点击'}
         note={shown ? gainNote(shown, session !== null, autoStop) : stops || '余额 − 本金'} />
       <Figure label="大怪盈亏" value={shown ? signedWhole(bossNet(shown)) : '—'}
-        title={'大怪赚了多少个倍率：本次点击里我们打掉的大怪读到的倍数加起来，减去点在大怪上的下数（一下花一个倍率）。'
-          + '只算大怪；倍率不同的大怪直接相加，不按金额折算；倍数还没读到（或没读出来）的不算赢。'
+        title={'大怪赚了多少个倍率：本次点击里我们打掉的大怪读到的倍数加起来，减去击打数（一下花一个倍率）。'
+          + '击打数按实际扣的钱算（扣的钱 ÷ 倍率）：大怪刚被打倒、超时退场时还在点的那些下，游戏不收钱，不算；'
+          + '点出去半秒左右才对得出来，这之前先按扣了钱算。和小怪同一档点的（没开自动倍率、桌上有别人、'
+          + '还没升到打大怪的倍率时）扣的钱分不清是谁的，按发出去的下数算'
+          + (shown && shown.bossUnread > 0 ? `（这一次有 ${shown.bossUnread.toLocaleString('zh-CN')} 下是这样算的）` : '')
+          + '。只算大怪，龙头、小怪和钥匙不算；倍率不同的大怪直接相加，不按金额折算；倍数还没读到（或没读出来）的不算赢。'
           + '「参数 → 点击 → 自动停止」设了数时，达到就自动停止点击'}
         note={shown ? bossNote(shown, session !== null, stopProfit)
           : stopProfit > 0 ? `达到 +${stopProfit.toLocaleString('zh-CN')} 自动停` : '倍数 − 击打数'} />
