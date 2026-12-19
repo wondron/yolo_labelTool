@@ -21,8 +21,8 @@ from app.services.whack.config import ConfigFiles
 
 logger = logging.getLogger("whack.notify")
 
-# 每条消息都以它开头：机器人的安全设置选「自定义关键词」时，关键词填「打地鼠」就行
-PREFIX = "【打地鼠】"
+# 每条通知和测试消息都带上飞书机器人的自定义关键词。
+PREFIX = f"【{feishu.WEBHOOK_KEYWORD}】"
 MAX_WEBHOOK = 300
 MAX_SECRET = 200
 _QUEUED = 20  # 最多排这么多条没发的：再多的不要
@@ -136,7 +136,7 @@ class Notifier:
             logger.info("whack notify: no webhook any more, nothing will be sent")
 
     def post(self, kind: Kind, text: str) -> bool:
-        """排一条消息去发，马上返回（从不等网络）：设置里要这一种、也排得上为 True。text 不用带开头的「【打地鼠】」。"""
+        """排一条消息去发，马上返回（从不等网络）：设置里要这一种、也排得上为 True。text 不用带消息前缀。"""
         with self._lock:
             config = self._config
             if not config.wants(kind):

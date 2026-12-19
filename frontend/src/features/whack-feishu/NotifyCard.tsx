@@ -114,7 +114,7 @@ export function NotifyCard({ state, onState, onReload }: {
           <summary><CircleHelp size={13} aria-hidden="true" />怎么拿到 Webhook 地址</summary>
           <ol>
             <li>在飞书里打开一个群（只有自己的群也行）：群设置 → 群机器人 → 添加机器人 → 自定义机器人。</li>
-            <li>安全设置选「自定义关键词」，关键词填「打地鼠」（每条消息都以【打地鼠】开头）；或者选「签名校验」，把密钥填到下面。</li>
+            <li>安全设置选「自定义关键词」，关键词填「来财」（每条消息都以【来财】开头）；或者选「签名校验」，把密钥填到下面。</li>
             <li>添加完成后复制 Webhook 地址，填到下面，点「发一条测试」；群里收到了再点「保存」。</li>
           </ol>
           <p>

@@ -30,6 +30,7 @@ from collections.abc import Callable
 from typing import Any
 
 HOST = "https://open.feishu.cn"
+WEBHOOK_KEYWORD = "来财"
 WEBHOOK_PREFIX = HOST + "/open-apis/bot/v2/hook/"
 _WEBHOOK = re.compile(re.escape(WEBHOOK_PREFIX) + r"[0-9A-Za-z_-]{8,200}")
 TOKEN_URL = HOST + "/open-apis/auth/v3/tenant_access_token/internal"
@@ -130,7 +131,7 @@ def sign(secret: str, timestamp_s: int) -> str:
 # 飞书不收时的 code → 是哪一种毛病（19001 是 2026-12-19 实际问到的，其余来自飞书的文档）
 _WEBHOOK_CODES = {19001: "address", 19021: "sign", 19022: "ip", 19024: "keyword", 11232: "fast"}
 _WEBHOOK_HINTS = {
-    "keyword": "机器人的安全设置是「自定义关键词」，消息里没有带着它：把关键词设成「打地鼠」",
+    "keyword": f"机器人的安全设置是「自定义关键词」，消息里没有带着它：把关键词设成「{WEBHOOK_KEYWORD}」",
     "sign": "签名校验没对上：机器人开了「签名校验」就把密钥填到页面上；已经填了，检查有没有抄全、电脑的时间准不准",
     "ip": "机器人的安全设置是「IP 白名单」，这台电脑的出口地址不在里面",
     "address": "Webhook 地址不对，或者这个机器人已经被删掉了",

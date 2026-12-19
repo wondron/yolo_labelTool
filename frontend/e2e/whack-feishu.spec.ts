@@ -33,6 +33,7 @@ test('通知：填飞书群机器人的地址，先发一条测试再保存；�
   await expect(card.getByText('空着：不发消息。')).toBeVisible()
   // 还没设置：怎么拿到地址的说明是展开着的
   await expect(card.getByText('群设置 → 群机器人 → 添加机器人 → 自定义机器人')).toBeVisible()
+  await expect(card.getByText('关键词填「来财」（每条消息都以【来财】开头）')).toBeVisible()
   await expect(send).toBeDisabled()
   await expect(save).toBeDisabled()
 
@@ -67,9 +68,9 @@ test('通知：填飞书群机器人的地址，先发一条测试再保存；�
   await expect(state).toHaveText('开着：自动停止时发到群里')
 
   // 飞书不收：原因写在页面上，「最近一次」和卡片上的状态跟着变
-  backend.whackNotifyRefusal = '机器人的安全设置是「自定义关键词」，消息里没有带着它：把关键词设成「打地鼠」'
+  backend.whackNotifyRefusal = '机器人的安全设置是「自定义关键词」，消息里没有带着它：把关键词设成「来财」'
   await send.click()
-  await expect(card.getByRole('alert').filter({ hasText: '发测试消息失败' })).toContainText('把关键词设成「打地鼠」')
+  await expect(card.getByRole('alert').filter({ hasText: '发测试消息失败' })).toContainText('把关键词设成「来财」')
   await expect(card.getByText('最近一次：12-18 21:30 测试消息没发出去')).toBeVisible()
   await expect(state).toHaveText('最近一次没发出去')
   expect(backend.whackRemotePuts).toEqual([])

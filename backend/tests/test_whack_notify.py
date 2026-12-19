@@ -83,10 +83,10 @@ class FeishuCase(unittest.TestCase):
 
     def test_the_message_as_feishu_wants_it(self) -> None:
         calls, post = self.post()
-        feishu.send_text(WEBHOOK, "", "【打地鼠】测试", post=post)
+        feishu.send_text(WEBHOOK, "", "【来财】测试", post=post)
         [(url, body, headers, timeout)] = calls
         self.assertEqual(url, WEBHOOK)
-        self.assertEqual(body, {"msg_type": "text", "content": {"text": "【打地鼠】测试"}})  # 没开签名校验：不带签名
+        self.assertEqual(body, {"msg_type": "text", "content": {"text": "【来财】测试"}})  # 没开签名校验：不带签名
         self.assertEqual((headers, timeout), ({}, feishu.TIMEOUT_S))
 
     def test_signed_with_the_secret(self) -> None:
@@ -101,7 +101,7 @@ class FeishuCase(unittest.TestCase):
 
     def test_what_feishu_refuses_says_where_to_look(self) -> None:
         for answer, said in (
-            (b'{"code":19024,"data":{},"msg":"Key Words Not Found"}', "关键词"),
+            (b'{"code":19024,"data":{},"msg":"Key Words Not Found"}', "把关键词设成「来财」"),
             (b'{"code":19021,"data":{},"msg":"sign match fail or timestamp is not within one hour from current time"}',
              "签名校验"),
             (b'{"code":19022,"data":{},"msg":"Ip Not Allowed"}', "IP 白名单"),
@@ -111,7 +111,7 @@ class FeishuCase(unittest.TestCase):
             (b'{"code":9499,"data":{},"msg":"too many request"}', "太频繁"),
             (b'{"code":99999,"data":{},"msg":"key words not found in content"}', "关键词"),  # 没见过的 code：看那句话
             (b'{"code":9499,"data":{},"msg":"Bad Request"}', "没有收下"),
-            (b'{"StatusCode":19024,"StatusMessage":"Key Words Not Found"}', "关键词"),  # 旧的写法
+            (b'{"StatusCode":19024,"StatusMessage":"Key Words Not Found"}', "把关键词设成「来财」"),  # 旧的写法
         ):
             with self.subTest(answer=answer):
                 _, post = self.post(answer)
@@ -251,7 +251,7 @@ class NotifierCase(unittest.TestCase):
         self.notifier.test(WEBHOOK, "k3yabc")
         [(webhook, secret, text)] = self.outbox.sent
         self.assertEqual((webhook, secret), (WEBHOOK, "k3yabc"))
-        self.assertTrue(text.startswith(PREFIX + "测试消息"))
+        self.assertTrue(text.startswith("【来财】测试消息"))
         self.assertEqual((self.notifier.last.kind, self.notifier.last.ok), ("test", True))
         self.assertEqual(self.notifier.config, NotifyConfig())
         self.outbox.fail = "关键词不对"
@@ -371,7 +371,7 @@ class NotifyEngineCase(StakeCase):
         self.assertEqual((webhook, secret), (WEBHOOK, ""))
         lines = text.split("\n")
         self.assertEqual(lines[0], PREFIX + status["notice"])
-        self.assertEqual(lines[0], "【打地鼠】大怪的「倍数 − 击打数」到了 +119（设的是 119），已自动停止点击")
+        self.assertEqual(lines[0], "【来财】大怪的「倍数 − 击打数」到了 +119（设的是 119），已自动停止点击")
         self.assertRegex(lines[1], rf"^这次点了 \d+ 秒，{status['last_session']['taps']:,} 下$")
         self.assertRegex(lines[2], r"^余额 .+ → .+（[赚亏]了 .+）$")
         self.assertEqual(lines[3], "大怪盈亏 +119（倍数 123 − 击打 4）")
@@ -397,7 +397,7 @@ class NotifyEngineCase(StakeCase):
         status = self.wait_for(lambda status: status["state"] == "error", timeout=15)
         [(_, _, text)] = self.outbox.wait()
         lines = text.split("\n")
-        self.assertEqual(lines[0], f"【打地鼠】点击中出错，已经停下：{status['error']}")
+        self.assertEqual(lines[0], f"【来财】点击中出错，已经停下：{status['error']}")
         self.assertRegex(lines[1], r"^这次点了 \d+ 秒，[\d,]+ 下$")
         self.assertTrue(lines[-1].startswith("设备 fake phone，"))
 
