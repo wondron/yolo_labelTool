@@ -37,7 +37,7 @@ Send = Callable[[str, str, str], None]  # (Webhook 地址, 签名密钥, 消息)
 class NotifyConfig:
     feishu_webhook: str = ""  # 飞书群自定义机器人的 Webhook 地址；空的：不发
     feishu_secret: str = ""  # 机器人的安全设置开了「签名校验」时的密钥；没开就空着
-    on_stop: bool = True  # 自动停止了发一条
+    on_stop: bool = True  # 自动停止后发本场总结
     on_error: bool = True  # 点击中出了错、设备断开了发一条
     boss_net_threshold: int = 0  # 本次大怪盈亏每多赚或多亏这么多就提醒一次，0 关闭
 
@@ -171,6 +171,9 @@ class Notifier:
             if not config.wants(kind):
                 return False
             try:
+                # 盈亏提醒可能密集到达，留一个位置给本场总结或异常通知。
+                if kind == "boss_net" and self._queue.qsize() >= _QUEUED - 1:
+                    raise queue.Full
                 self._queue.put_nowait((kind, config.feishu_webhook, config.feishu_secret, PREFIX + text))
             except queue.Full:
                 logger.warning("whack notify: too many messages are waiting, this one is dropped: %s",

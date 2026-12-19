@@ -18,6 +18,7 @@ from pathlib import Path
 from app.clients import feishu
 from app.clients.feishu import FeishuError
 from app.services.whack.config import ConfigFiles
+from app.services.whack.engine import WhackEngine, _Session
 from app.services.whack.notify import PREFIX, BossNetAlerts, NotifyConfig, Notifier, notify_from_json, notify_problem
 from tests.test_whack_api import WhackCase
 from tests.test_whack_stake import LONG, StakeCase
@@ -275,6 +276,18 @@ class NotifierCase(unittest.TestCase):
         self.assertFalse(accepted[-1])
         self.assertLessEqual(sum(accepted), 21)  # 正在发的一条，加上排着的 20 条
 
+    def test_threshold_alerts_leave_room_for_a_stop_report(self) -> None:
+        self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK, boss_net_threshold=1))
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.notifier.send = lambda *args: (gate.wait(5), self.outbox(*args))
+        accepted = [self.notifier.post("boss_net", "提醒") for _ in range(40)]
+        self.assertFalse(accepted[-1])
+        self.assertTrue(self.notifier.post("stop", "本场总结"))
+        gate.set()
+        self.notifier.close()
+        self.assertEqual(self.outbox.sent[-1][2], PREFIX + "本场总结")
+
     def test_a_test_message_goes_now_with_what_is_given(self) -> None:
         """「发一条测试」用页面上填的，不看存着的（这里存着的是空的），也不改它。"""
         self.notifier.test(WEBHOOK, "k3yabc")
@@ -386,6 +399,24 @@ class NotifyApiCase(WhackCase):
         self.assertEqual((last["kind"], last["ok"], last["error"]), ("test", False, "机器人的安全设置是「自定义关键词」"))
 
 
+class StopReportCase(unittest.TestCase):
+    def test_actual_time_across_midnight_and_balance_change(self) -> None:
+        session = _Session(7, 20.0, "2026-12-18T23:20:00-07:00", t_end=3930.0,
+                           ended_at="2026-12-19T00:25:10-07:00", balance_start=1_000_000, balance=1_123_456)
+        report = WhackEngine._stop_report(session, "时间到", "平板")
+        self.assertIn("本场用时 1 小时 5 分 10 秒", report)
+        self.assertIn("本场盈亏 +123,456 金币（+12.35%）", report)
+        self.assertIn("起止时间 12-18 23:20:00 → 12-19 00:25:10", report)
+
+    def test_unknown_balance_is_not_break_even(self) -> None:
+        session = _Session(8, 1.0, "2026-12-19T00:00:00-07:00", t_end=61.0, ended_at="2026-12-19T00:01:00-07:00")
+        self.assertIn("未读到余额", WhackEngine._stop_report(session, "时间到", "平板"))
+        session.balance_start = session.balance = 0
+        self.assertIn("本场盈亏 0 金币（持平）", WhackEngine._stop_report(session, "时间到", "平板"))
+        session.balance = 10
+        self.assertIn("本场盈亏 +10 金币\n", WhackEngine._stop_report(session, "时间到", "平板"))
+
+
 class NotifyEngineCase(StakeCase):
     """引擎什么时候发：大怪盈亏达标、自动停止、点击中出错。自己按的停止、没在点击时断开的不发。"""
 
@@ -451,17 +482,29 @@ class NotifyEngineCase(StakeCase):
         [(webhook, secret, text)] = self.outbox.wait()
         self.assertEqual((webhook, secret), (WEBHOOK, ""))
         lines = text.split("\n")
-        self.assertEqual(lines[0], PREFIX + status["notice"])
-        self.assertEqual(lines[0], "【来财】大怪的「倍数 − 击打数」到了 +119（设的是 119），已自动停止点击")
-        self.assertRegex(lines[1], rf"^这次点了 \d+ 秒，{status['last_session']['taps']:,} 下$")
-        self.assertRegex(lines[2], r"^余额 .+ → .+（[赚亏]了 .+）$")
-        self.assertEqual(lines[3], "大怪盈亏 +119（倍数 123 − 击打 4）")
-        self.assertRegex(lines[4], r"^设备 fake phone，\d\d-\d\d \d\d:\d\d$")
-        self.assertEqual(len(lines), 5)
+        ended = status["last_session"]
+        self.assertEqual(lines[0], f"【来财】自动停止 · 第 {ended['id']} 场总结")
+        self.assertRegex(lines[1], r"^本场用时 \d+ 秒$")
+        self.assertIn("本场盈亏", lines[2])
+        self.assertEqual(lines[3], f"余额 {ended['balance_start']:,} → {ended['balance']:,} 金币")
+        self.assertEqual(lines[5], f"共点击 {ended['taps']:,} 下，打掉 {ended['killed']:,} 只")
+        self.assertEqual(lines[6], "大怪盈亏 +119（倍数 123 − 击打 4）")
+        self.assertEqual(lines[7], "停止原因 " + status["notice"])
+        self.assertEqual(lines[8], "设备 fake phone")
         time.sleep(0.3)
         self.assertEqual(len(self.outbox.sent), 1)  # 只发一条
         last = self.client.get("/api/whack/notify").json()["last"]
         self.assertEqual((last["kind"], last["ok"]), ("stop", True))
+
+    def test_auto_stop_reports_a_loss_in_coins_without_a_boss(self) -> None:
+        game, _ = self.play([], stop_loss_pct=20)
+        self.wait_for(lambda status: status["session"]["balance_start"] == 843_000)
+        game.table.balance = 600_000
+        self.wait_for(lambda status: status["session"] is None)
+        [(_, _, report)] = self.outbox.wait()
+        self.assertIn("本场盈亏 -243,000 金币（-28.83%）", report)
+        self.assertIn("余额 843,000 → 600,000 金币", report)
+        self.assertNotIn("大怪盈亏", report)
 
     def test_stopping_by_hand_is_not_told(self) -> None:
         self.play(self.LION_AND_DOG)

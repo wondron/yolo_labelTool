@@ -10,7 +10,7 @@ import { notifySummary } from './status'
 
 /** 会发消息的几种情况：以后多一种，在这里加一行（后端的设置里也要有这一项）。 */
 const EVENTS: readonly { key: 'onStop' | 'onError'; title: string; detail: string }[] = [
-  { key: 'onStop', title: '自动停止点击时', detail: '点满时间、赚或亏到了设的数、大怪盈亏到了设的数、余额不够点一下' },
+  { key: 'onStop', title: '自动停止点击时', detail: '发送一条本场总结，汇报实际用时、盈亏金额、起止余额、点击数和停止原因。' },
   { key: 'onError', title: '点击中出错、设备断开时', detail: '点击失败、手机连接断了、循环出错' },
 ]
 

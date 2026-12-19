@@ -1105,7 +1105,7 @@ class WhackEngine:
         logger.info("whack session %d: %s: stopping", session.id, reason)
         self.stop()
         self._notice = notice
-        self.notify.post("stop", self._news(run, session, notice))
+        self.notify.post("stop", self._stop_report(session, notice, run.device_label))
         return True
 
     def _notify_boss_net(self, run: _Run, session: _Session) -> None:
@@ -1116,6 +1116,34 @@ class WhackEngine:
         head = session.boss_net_alerts.update(session.boss_net, config.boss_net_threshold)
         if head is not None:
             self.notify.post("boss_net", self._news(run, session, head))
+
+    @staticmethod
+    def _stop_report(session: _Session, notice: str, device: str) -> str:
+        """自动停止后按结束时的场次快照汇报。发送排队的时间不计入用时。"""
+        assert session.t_end is not None and session.ended_at is not None
+        start = datetime.fromisoformat(session.started_at)
+        end = datetime.fromisoformat(session.ended_at)
+        lines = [
+            f"自动停止 · 第 {session.id} 场总结",
+            f"本场用时 {_duration(session.t_end - session.t_start)}",
+        ]
+        principal, balance = session.balance_start, session.balance
+        if principal is None or balance is None:
+            lines.append("本场盈亏 暂无法计算（未读到余额）")
+        else:
+            gain = balance - principal
+            if gain == 0:
+                lines.append("本场盈亏 0 金币（持平）")
+            else:
+                share = f"（{gain / principal:+.2%}）" if principal > 0 else ""
+                lines.append(f"本场盈亏 {gain:+,} 金币{share}")
+            lines.append(f"余额 {principal:,} → {balance:,} 金币")
+        lines.append(f"起止时间 {start:%m-%d %H:%M:%S} → {end:%m-%d %H:%M:%S}")
+        lines.append(f"共点击 {session.taps:,} 下，打掉 {session.killed:,} 只")
+        if session.boss_kills or session.charges.sent:
+            lines.append(WhackEngine._boss_line(session))
+        lines.extend([f"停止原因 {notice}", f"设备 {device}"])
+        return "\n".join(lines)
 
     @staticmethod
     def _news(run: _Run, session: _Session, head: str) -> str:
@@ -1134,9 +1162,13 @@ class WhackEngine:
             gain = balance - start
             lines.append(f"余额 {_money(start)} → {_money(balance)}（{'赚' if gain >= 0 else '亏'}了 {_money(abs(gain))}）")
         if session.boss_kills or session.charges.sent:
-            lines.append(f"大怪盈亏 {session.boss_net:+,.0f}（倍数 {session.boss_payout:,.0f} − 击打 "
-                         f"{session.boss_taps:,}）")
+            lines.append(WhackEngine._boss_line(session))
         return lines
+
+    @staticmethod
+    def _boss_line(session: _Session) -> str:
+        return (f"大怪盈亏 {session.boss_net:+,.0f}（倍数 {session.boss_payout:,.0f} − 击打 "
+                f"{session.boss_taps:,}）")
 
     def brief(self) -> str:
         """现在的情况，几行字（飞书遥控的「状态」，app.services.whack.remote）：连没连设备、点没点，这一次（没在点时
@@ -2303,11 +2335,11 @@ class WhackEngine:
 
 
 def _duration(seconds: float) -> str:
-    """「1 小时 5 分」「12 分 30 秒」「45 秒」。"""
+    """「1 小时 5 分 10 秒」「12 分 30 秒」「45 秒」。"""
     whole = max(0, round(seconds))
     hours, minutes, rest = whole // 3600, whole % 3600 // 60, whole % 60
     if hours:
-        return f"{hours} 小时 {minutes} 分"
+        return f"{hours} 小时 {minutes} 分 {rest} 秒"
     return f"{minutes} 分 {rest} 秒" if minutes else f"{rest} 秒"
 
 

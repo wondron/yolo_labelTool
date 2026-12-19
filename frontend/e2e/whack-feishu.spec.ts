@@ -74,6 +74,7 @@ test('通知：填飞书群机器人的地址，先发一条测试再保存；�
   await expect(state).toHaveText('没设置')
   await expect(address).toHaveValue('')
   await expect(card.getByText('空着：不发消息。')).toBeVisible()
+  await expect(card.getByText(/本场总结，汇报实际用时、盈亏金额/)).toBeVisible()
   // 还没设置：怎么拿到地址的说明是展开着的
   await expect(card.getByText('群设置 → 群机器人 → 添加机器人 → 自定义机器人')).toBeVisible()
   await expect(card.getByText('关键词填「来财」（每条消息都以【来财】开头）')).toBeVisible()
