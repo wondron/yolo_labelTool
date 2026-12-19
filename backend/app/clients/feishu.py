@@ -21,13 +21,14 @@ import hashlib
 import hmac
 import json
 import re
+import ssl
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 HOST = "https://open.feishu.cn"
 WEBHOOK_KEYWORD = "来财"
@@ -53,21 +54,71 @@ class FeishuError(Exception):
         self.detail = detail
 
 
+_tls_lock = threading.Lock()
+_tls: dict[str, ssl.SSLContext] = {}  # "https"、"wss" 各一个
+
+
+def tls_context(use: Literal["https", "wss"] = "https") -> ssl.SSLContext:
+    """连飞书用的 TLS 上下文：HTTPS 请求（https）和长连接（wss，app.clients.feishu_ws）各一个，建一次，一直用。
+
+    不留着的话，Python 3.11 的 urllib 每发一个请求、websockets 每连一次都会新建一个，而新建要把 Windows 的证书库
+    读一遍：2026-12-19 在开发机上量是 8–19 毫秒，这段时间不放开解释器的锁（GIL），别的线程都跑不了。打地鼠的循环和
+    点击线程也在里面：点击中每发一条通知、每重连一次飞书，它们就要停这么久。
+
+    第一次调用时建（就是上面那 8–19 毫秒）：发通知的线程、收指令的线程一开起来就先调一次（Notifier.warm_up、
+    feishu_ws.warm_up），不等到点击中；之后只是取出来。哪个线程调都行。两个上下文的设置和原来各自新建的一样：握手时
+    发出去的东西没变，证书和主机名照常校验。
+
+    里面的证书是建它那一刻系统里有的：后来才装上的根证书见 tls_failed；后来从系统里删掉的，要到后端重启才不再信。"""
+    with _tls_lock:
+        context = _tls.get(use)
+        if context is None:
+            context = ssl.create_default_context()
+            if use == "https":  # http.client 给自己建的上下文设的两项；websockets 用的是原样的默认上下文
+                context.set_alpn_protocols(["http/1.1"])
+                if context.post_handshake_auth is not None:
+                    context.post_handshake_auth = True
+            _tls[use] = context
+        return context
+
+
+def tls_failed(context: ssl.SSLContext, error: BaseException) -> None:
+    """用 context 没连成时调。原因是对方的证书没通过校验的话，这个上下文不再用，下次连接重新读一遍系统的证书库：
+    上下文建好以后系统里才装上的根证书，它里面没有。别的原因（连不上、超时）不动它。"""
+    reason = getattr(error, "reason", error)  # urllib 把原因包在 URLError.reason 里
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        with _tls_lock:
+            for use in [use for use, kept in _tls.items() if kept is context]:
+                del _tls[use]
+
+
 def _post(url: str, body: bytes | None, headers: dict[str, str], timeout: float) -> bytes:
-    """先照系统的代理设置发（和浏览器走的路一样）；设了代理而它连不上时，直连再发一次。"""
-    request = urllib.request.Request(url, data=body, method="GET" if body is None else "POST",
-                                     headers={"Content-Type": "application/json; charset=utf-8", **headers})
+    """先照系统现在的代理设置发（和浏览器走的路一样）；设了代理而它连不上时，直连再发一次。"""
+
+    def send(proxies: dict[str, str]) -> bytes:
+        # 请求每次新建：urllib 走代理时会把请求里的主机改成代理的，同一个请求再拿去「直连」，连的还是代理。
+        # opener 也每次新建：urllib 默认的那个只在第一次用时读一回代理设置，之后系统里开关代理它都不知道
+        request = urllib.request.Request(url, data=body, method="GET" if body is None else "POST",
+                                         headers={"Content-Type": "application/json; charset=utf-8", **headers})
+        context = tls_context()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies),
+                                             urllib.request.HTTPSHandler(context=context))
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                return response.read()
+        except OSError as exc:
+            tls_failed(context, exc)
+            raise
+
+    proxies = urllib.request.getproxies()
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return response.read()
+        return send(proxies)
     except urllib.error.HTTPError:
         raise  # 飞书回答了：不是路不通
     except OSError:
-        if not urllib.request.getproxies():
-            raise
-    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with direct.open(request, timeout=timeout) as response:
-        return response.read()
+        if not proxies.get(urllib.parse.urlsplit(url).scheme):
+            raise  # 这个请求本来就没走代理
+    return send({})
 
 
 def _object(raw: bytes) -> dict[str, Any] | None:

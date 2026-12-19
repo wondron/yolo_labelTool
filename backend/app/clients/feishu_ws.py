@@ -21,6 +21,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import threading
@@ -29,7 +30,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from app.clients import feishu
 from app.clients.feishu import FeishuError, Post
@@ -46,6 +47,7 @@ _RETRY_S = (3.0, 10.0, 30.0, 60.0)
 _POLL_S = 1.0  # 没有东西来时，隔这么久看一眼要不要停、该不该发 ping
 _PART_S = 5.0  # 拆开送来的消息，隔这么久还没收齐就不要了
 _MAX_PARTS = 64
+_WRITTEN_S = 5.0  # 升级请求这么久还没写出去，收的线程也不再等（见 _connection_type）
 
 CONTROL, DATA = 0, 1  # Frame.method
 # 要连接时飞书回的 code：那边忙，过一会儿再试（官方 SDK 也是这么分的）
@@ -313,6 +315,41 @@ def handshake_refusal(status: object, headers: Any) -> WsError:
     return WsError(f"飞书的消息通道没有接受这次连接（HTTP {status}）{tail}")
 
 
+@functools.cache
+def _connection_type() -> type:
+    """websockets 的连接，改了一处：升级请求写出去以后，收的线程才开始读。
+
+    websockets 的同步连接一建好就有一个线程在读，升级请求由调用的线程写，两边用的是同一条 TLS 连接。TLS 握手
+    刚完，服务端会发来会话票据；读的线程处理它的那一下 OpenSSL 要动到写的那一头，这时另一个线程正好在写的话，
+    写的东西会丢（飞书收不到请求，这边等到超时才知道），进程也可能直接崩掉。票据和请求隔得开就没事，所以平时
+    碰不上；2026-12-19 在本机的假服务上（往返不到一毫秒，两样正好撞在一起）量过：原来的做法 1640 次连接里 109 次
+    握手不成、进程崩了 2 回；像这里这样写完再读，600 次里一次都没有。
+    用到时才建这个类：没装 websockets 的环境里，别的功能不受影响。
+    """
+    from websockets.sync.client import ClientConnection
+
+    class Connection(ClientConnection):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._written = threading.Event()  # 父类的构造里就把读的线程开起来了：先有它
+            super().__init__(*args, **kwargs)
+
+        def recv_events(self) -> None:
+            self._written.wait(_WRITTEN_S)  # 等不到也照常读：那就是 websockets 原来的做法
+            super().recv_events()
+
+        def send_data(self) -> None:
+            try:
+                super().send_data()
+            finally:
+                self._written.set()
+
+        def close_socket(self) -> None:
+            self._written.set()  # 请求还没写就不连了：读的线程别白等
+            super().close_socket()
+
+    return Connection
+
+
 def connect(url: str, *, timeout: float = TIMEOUT_S) -> Socket:
     """连上 open_connection 给的地址。先照系统的代理设置连；设了代理而它连不上时，直连再试一次。"""
     # 用到时才导入：没装 websockets 的环境里，别的功能不受影响
@@ -327,19 +364,41 @@ def connect(url: str, *, timeout: float = TIMEOUT_S) -> Socket:
         return handshake_refusal(getattr(response, "status_code", "?"), getattr(response, "headers", None))
 
     broken = (OSError, TimeoutError, WebSocketException)
+
+    def attempt(proxy: Literal[True] | None) -> Socket:
+        # TLS 上下文用留着的那个：不给的话 websockets 每连一次新建一个，那要把系统的证书库读一遍，期间别的线程
+        # （打地鼠的循环、点击线程）都跑不了，见 feishu.tls_context
+        context = feishu.tls_context("wss")
+        try:
+            return _WebSocket(dial(url, open_timeout=timeout, proxy=proxy, ssl=context,
+                                   create_connection=_connection_type()), broken)
+        except InvalidStatus as exc:
+            raise refused(exc) from exc
+        except broken as exc:
+            feishu.tls_failed(context, exc)
+            raise
+
     try:
-        return _WebSocket(dial(url, open_timeout=timeout, proxy=True), broken)
-    except InvalidStatus as exc:
-        raise refused(exc) from exc
+        return attempt(True)
     except broken as exc:
         if not urllib.request.getproxies():
             raise WsError(f"连不上飞书的消息通道（{exc}）：检查这台电脑的网络和代理") from exc
     try:
-        return _WebSocket(dial(url, open_timeout=timeout, proxy=None), broken)
-    except InvalidStatus as exc:
-        raise refused(exc) from exc
+        return attempt(None)
     except broken as exc:
         raise WsError(f"连不上飞书的消息通道（{exc}）：检查这台电脑的网络和代理") from exc
+
+
+def warm_up() -> None:
+    """连飞书要用、头一回用时别的线程得等一下的东西，现在就备好：两个 TLS 上下文（见 feishu.tls_context：要连接
+    地址是 HTTPS 请求，连上去是 wss）和 websockets 这个包。收消息的线程一开起来就调，不等到真连上的那一刻：
+    后端启动时网络不通的话，连上可能是在点击中。"""
+    feishu.tls_context()
+    feishu.tls_context("wss")
+    try:
+        import websockets.sync.client  # noqa: F401
+    except ImportError:
+        pass  # 缺这个包的事由 connect 来说
 
 
 # -- 消息 --------------------------------------------------------------------------------------
@@ -419,9 +478,10 @@ class WsClient:
         self._thread: threading.Thread | None = None
         # 拆开送来、还没收齐的消息：message_id → (等到什么时候, 各段)
         self._parts: dict[str, tuple[float, list[bytes | None]]] = {}
-        # 可替换（测试）：怎么要连接、怎么连上
+        # 可替换（测试）：怎么要连接、怎么连上、线程一开起来先备好什么
         self.open: Callable[[str, str], Endpoint] = open_connection
         self.connect: Callable[[str], Socket] = connect
+        self.warm_up: Callable[[], object] = warm_up
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="whack-remote-link", daemon=True)
@@ -435,6 +495,10 @@ class WsClient:
             thread.join(timeout)
 
     def _run(self) -> None:
+        try:
+            self.warm_up()
+        except Exception:
+            logger.exception("feishu ws: getting ready to connect failed")
         failures = 0
         while not self._stop.is_set():
             self._on_state("connecting", None)

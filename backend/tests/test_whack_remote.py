@@ -5,14 +5,18 @@
 from __future__ import annotations
 
 import copy
+import importlib.util
 import io
 import json
 import queue
+import socket
+import ssl
 import tempfile
 import threading
 import time
 import unittest
 import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -245,6 +249,154 @@ class WsWordsCase(unittest.TestCase):
         self.assertIsNone(feishu_ws.bot_message(None))
 
 
+@unittest.skipUnless(importlib.util.find_spec("websockets"), "这个环境里没有 websockets 这个包")
+class WsConnectCase(unittest.TestCase):
+    """连上长连接的那一步（feishu_ws.connect）：websockets 的 connect 换成假的，看交给它的是什么。"""
+
+    def setUp(self) -> None:
+        self.proxies = {"https": "http://127.0.0.1:1"}  # 系统里设着代理
+        patcher = mock.patch("websockets.sync.client.connect")
+        self.dial = patcher.start()
+        self.addCleanup(patcher.stop)
+        for patcher in (mock.patch.object(urllib.request, "getproxies", lambda: self.proxies),
+                        # 从还没建过 TLS 上下文的样子开始；完了把原来留着的放回去
+                        mock.patch.dict(feishu._tls, clear=True)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_the_kept_tls_context_is_handed_over(self) -> None:
+        """不给的话 websockets 每连一次新建一个 TLS 上下文：那要把系统的证书库读一遍，期间别的线程（打地鼠的
+        循环、点击线程）都跑不了。代理连不上时直连再试，用的还是留着的那一个。"""
+        connection = mock.Mock()
+        self.dial.side_effect = [OSError("proxy down"), connection]
+        link = feishu_ws.connect(URL, timeout=3.0)
+        context = feishu.tls_context("wss")
+        self.assertIsInstance(context, ssl.SSLContext)
+        kind = feishu_ws._connection_type()
+        self.assertEqual(self.dial.call_args_list, [
+            mock.call(URL, open_timeout=3.0, proxy=True, ssl=context, create_connection=kind),
+            mock.call(URL, open_timeout=3.0, proxy=None, ssl=context, create_connection=kind)])
+        self.assertIsNot(context, feishu.tls_context())  # HTTPS 请求用的是另一个
+        link.send(b"x")
+        connection.send.assert_called_once_with(b"x")
+        self.dial.side_effect = None
+        feishu_ws.connect(URL)  # 断了再连：还是它
+        self.assertIs(self.dial.call_args.kwargs["ssl"], context)
+
+    def test_a_certificate_that_fails_has_them_read_again_for_the_next_attempt(self) -> None:
+        self.dial.side_effect = [ssl.SSLCertVerificationError(1, "certificate verify failed"), mock.Mock()]
+        feishu_ws.connect(URL)
+        first, second = (call.kwargs["ssl"] for call in self.dial.call_args_list)
+        self.assertIsNot(second, first)
+        self.assertIs(feishu.tls_context("wss"), second)
+
+    def test_the_connection_that_writes_before_it_reads_is_asked_for(self) -> None:
+        self.dial.return_value = mock.Mock()
+        feishu_ws.connect(URL)
+        kind = self.dial.call_args.kwargs["create_connection"]
+        self.assertIs(kind, feishu_ws._connection_type())
+        from websockets.sync.client import ClientConnection
+
+        self.assertTrue(issubclass(kind, ClientConnection))
+
+    def test_no_way_through(self) -> None:
+        self.dial.side_effect = OSError("refused")
+        with self.assertRaises(WsError) as caught:
+            feishu_ws.connect(URL)
+        self.assertEqual((caught.exception.fatal, self.dial.call_count), (False, 2))  # 走代理一次，直连一次
+        self.assertIn("连不上飞书的消息通道（refused）", caught.exception.detail)
+        self.dial.reset_mock()
+        self.proxies = {}  # 没设代理：试一次就知道了
+        with self.assertRaises(WsError) as caught:
+            feishu_ws.connect(URL)
+        self.assertEqual((caught.exception.fatal, self.dial.call_count), (False, 1))
+
+    def test_a_refusal_is_not_tried_again_around_the_proxy(self) -> None:
+        """握手时飞书回答了、只是不接受：不是路不通，原因照回答头里说的写。"""
+        from websockets.datastructures import Headers
+        from websockets.exceptions import InvalidStatus
+        from websockets.http11 import Response
+
+        headers = Headers({"handshake-status": "403", "handshake-msg": "forbidden"})
+        self.dial.side_effect = InvalidStatus(Response(400, "Bad Request", headers))
+        with self.assertRaises(WsError) as caught:
+            feishu_ws.connect(URL)
+        self.assertEqual((caught.exception.fatal, self.dial.call_count), (True, 1))
+        self.assertIn("forbidden", caught.exception.detail)
+
+
+class _Watched:
+    """套接字，记下先读还是先写。写得慢一点：读的线程要抢先的话，有的是时间。"""
+
+    def __init__(self, sock: socket.socket, seen: list[str]) -> None:
+        self._sock, self._seen = sock, seen
+
+    def recv(self, size: int) -> bytes:
+        self._seen.append("read")
+        return self._sock.recv(size)
+
+    def sendall(self, data: bytes) -> None:
+        time.sleep(0.05)
+        self._sock.sendall(data)
+        self._seen.append("written")
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._sock, name)
+
+
+@unittest.skipUnless(importlib.util.find_spec("websockets"), "后端的环境里没有 websockets")
+class WsConnectionCase(unittest.TestCase):
+    """连长连接用的那种 websockets 连接（feishu_ws._connection_type）：升级请求写出去以后，收的线程才开始读。
+    websockets 原来的连接一建好就有一个线程在读，请求由另一个线程写；TLS 握手刚完、服务端的会话票据到的那一刻
+    两边撞上的话，请求会丢，进程也可能崩。这里用本机上一个不加密的 WebSocket 服务和一对连着的套接字来试。"""
+
+    def unconnected(self) -> tuple[object, socket.socket]:
+        """一条建好了、升级请求还没写的连接，和它的对端。"""
+        from websockets.client import ClientProtocol
+        from websockets.uri import parse_uri
+
+        near, far = socket.socketpair()
+        self.addCleanup(far.close)
+        connection = feishu_ws._connection_type()(near, ClientProtocol(parse_uri("ws://127.0.0.1/")))
+        self.addCleanup(connection.close_socket)
+        return connection, far
+
+    def test_the_request_is_written_before_anything_is_read(self) -> None:
+        from websockets.sync.client import connect
+        from websockets.sync.server import serve
+
+        def quiet(connection: object) -> None:  # 连上了就等对方走
+            for _ in connection:  # type: ignore[attr-defined]
+                pass
+
+        server = serve(quiet, "127.0.0.1", 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        port = server.socket.getsockname()[1]
+        seen: list[str] = []
+        began = time.monotonic()
+        connection = connect(f"ws://127.0.0.1:{port}", open_timeout=5.0, create_connection=feishu_ws._connection_type(),
+                             sock=_Watched(socket.create_connection(("127.0.0.1", port), timeout=5.0), seen))
+        self.addCleanup(connection.close)
+        self.assertEqual(seen[:2], ["written", "read"])
+        self.assertLess(time.monotonic() - began, 2.0)  # 写完就读，没有干等
+        connection.send(b"x")  # 连上以后照常用
+
+    def test_giving_up_before_the_request_is_written_does_not_leave_the_reader_waiting(self) -> None:
+        connection, _far = self.unconnected()
+        connection.close_socket()
+        connection.recv_events_thread.join(2.0)
+        self.assertFalse(connection.recv_events_thread.is_alive())
+
+    def test_a_request_that_is_never_written_does_not_keep_the_reader_waiting_for_ever(self) -> None:
+        """等一阵还没写（比如 websockets 以后换了写请求的办法）：照常读，那就是 websockets 原来的做法。"""
+        with mock.patch.object(feishu_ws, "_WRITTEN_S", 0.05):
+            connection, far = self.unconnected()
+            far.close()  # 对端走了：读的线程一开始读就知道
+            connection.recv_events_thread.join(2.0)
+            self.assertFalse(connection.recv_events_thread.is_alive())
+
+
 TOKEN = packed({"code": 0, "msg": "ok", "tenant_access_token": "t-1", "expire": 7200})
 SENT = packed({"code": 0, "msg": "success", "data": {"message_id": "om_reply"}})
 
@@ -395,6 +547,8 @@ class WsClientCase(unittest.TestCase):
         self.client = WsClient("cli_app", "s3cret", on_message=self.messages.append,
                                on_state=lambda state, error: self.states.append((state, error)))
         self.addCleanup(self.client.stop)
+        self.ready: list[int] = []  # 每备一次记一个：那时已经要过几次连接
+        self.client.warm_up = lambda: self.ready.append(len(self.opened))
 
     def serve(self, *sockets: FakeSocket | WsError, ping_s: float = 120.0) -> None:
         """要连接时依次给出这些；用完了以后的每一次都连不上（不致命）。"""
@@ -469,6 +623,24 @@ class WsClientCase(unittest.TestCase):
         self.assertEqual(self.states[:3], [("connecting", None), ("failed", "连不上飞书"), ("connecting", None)])
         self.assertTrue(first.closed.is_set())
         self.assertEqual(len(self.opened), 3)  # 每次都重新要一条连接
+
+    def test_ready_to_connect_before_the_first_attempt(self) -> None:
+        """头一回用时别的线程得等一下的东西（TLS 上下文之类）线程一开起来就备好，只备一次：这时连不上也一样，
+        不留到后来连上的那一刻。"""
+        self.serve(WsError("连不上飞书"), WsError("连不上飞书"), FakeSocket())
+        self.assertTrue(wait_until(lambda: self.states[-1:] == [("connected", None)]))
+        self.assertEqual((self.ready, len(self.opened)), ([0], 3))
+
+    def test_what_cannot_be_made_ready_does_not_stop_the_connecting(self) -> None:
+        self.client.warm_up = mock.Mock(side_effect=RuntimeError("boom"))
+        with logs_on(), self.assertLogs("feishu.ws", level="ERROR"):
+            self.serve(FakeSocket())
+            self.assertTrue(wait_until(lambda: self.states[-1:] == [("connected", None)]))
+
+    def test_the_things_made_ready(self) -> None:
+        with mock.patch.dict(feishu._tls, clear=True):
+            feishu_ws.warm_up()
+            self.assertEqual(set(feishu._tls), {"https", "wss"})
 
     def test_wrong_credentials_are_not_tried_again(self) -> None:
         self.serve(WsError("飞书不认这组 App ID 和 App Secret", fatal=True), FakeSocket())

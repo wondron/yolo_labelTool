@@ -2,7 +2,8 @@
 
 发什么由引擎定（大怪盈亏达标、自动停止、点击中出错），这里管设置和发送。设置在数据目录的 notify.json 里，和可调参数
 （config.json）分开存：恢复默认参数不会把地址清掉，改参数的日志里也不会出现地址和密钥。发送：消息进队列，
-一个线程挨个发，循环的线程从不等网络；发不出去只记日志和「最近一次」的结果，不影响点击。
+一个线程挨个发，循环的线程从不等网络，也不等磁盘（存设置时不占它要拿的那把锁）；发不出去只记日志和「最近一次」
+的结果，不影响点击。那个线程从填了地址起就开着，连飞书要用的东西它先备好，不留到点击中第一条消息时才做。
 """
 
 from __future__ import annotations
@@ -133,13 +134,20 @@ def _now() -> str:
 class Notifier:
     def __init__(self, files: ConfigFiles) -> None:
         self._files = files
+        # 护着内存里的设置、最近一次的结果和发消息的线程。循环的线程每一帧都要拿它（读设置、排消息），所以持有时
+        # 不读写文件、不发请求
         self._lock = threading.Lock()
+        self._saving = threading.Lock()  # 存设置一次只做一个
         self._config = notify_from_json(files.load_notify())
         self._last: Sent | None = None
         self._queue: queue.Queue[tuple[Kind, str, str, str] | None] = queue.Queue(maxsize=_QUEUED)
         self._thread: threading.Thread | None = None
-        # 可替换（测试）：怎么把一条消息发出去
+        # 可替换（测试）：怎么把一条消息发出去；发消息的线程一开起来先备好什么
         self.send: Send = feishu.send_text
+        self.warm_up: Callable[[], object] = feishu.tls_context
+        if self._config.feishu_webhook:
+            with self._lock:
+                self._start()
 
     @property
     def config(self) -> NotifyConfig:
@@ -153,10 +161,13 @@ class Notifier:
 
     def set_config(self, config: NotifyConfig) -> None:
         """换成这份设置并存下；存不了时抛 OSError，设置不变。之后排进来的消息按新的发。"""
-        with self._lock:
-            before = self._config
+        with self._saving:
+            # 写文件时不占 _lock：循环的线程每一帧都要读设置，不能让它等磁盘
             self._files.save_notify(config.to_json())
-            self._config = config
+            with self._lock:
+                before, self._config = self._config, config
+                if config.feishu_webhook:
+                    self._start()  # 现在就开：等点击中来了第一条消息再开，循环的线程要等它起来
         # 地址和密钥不进日志
         logger.info("whack notify settings changed: feishu %s%s, on_stop %s, on_error %s",
                     "set" if config.feishu_webhook else "not set",
@@ -165,24 +176,25 @@ class Notifier:
             logger.info("whack notify: no webhook any more, nothing will be sent")
 
     def post(self, kind: Kind, text: str) -> bool:
-        """排一条消息去发，马上返回（从不等网络）：设置里要这一种、也排得上为 True。text 不用带消息前缀。"""
+        """排一条消息去发，马上返回（从不等网络，也不等磁盘）：设置里要这一种、也排得上为 True。text 不用带消息前缀。
+        循环的线程是在引擎的锁里调它的。"""
         with self._lock:
             config = self._config
             if not config.wants(kind):
                 return False
-            try:
-                # 盈亏提醒可能密集到达，留一个位置给本场总结或异常通知。
-                if kind == "boss_net" and self._queue.qsize() >= _QUEUED - 1:
-                    raise queue.Full
-                self._queue.put_nowait((kind, config.feishu_webhook, config.feishu_secret, PREFIX + text))
-            except queue.Full:
-                logger.warning("whack notify: too many messages are waiting, this one is dropped: %s",
-                               text.splitlines()[0] if text else "")
-                return False
-            if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._work, name="whack-notify", daemon=True)
-                self._thread.start()
-        return True
+            # 盈亏提醒可能密集到达，留一个位置给本场总结或异常通知。
+            queued = not (kind == "boss_net" and self._queue.qsize() >= _QUEUED - 1)
+            if queued:
+                try:
+                    self._queue.put_nowait((kind, config.feishu_webhook, config.feishu_secret, PREFIX + text))
+                except queue.Full:
+                    queued = False
+            if queued:
+                self._start()  # 平时早就开着（__init__、set_config）：只有它被 close 停掉以后，这里才真的开
+        if not queued:
+            logger.warning("whack notify: too many messages are waiting, this one is dropped: %s",
+                           text.splitlines()[0] if text else "")
+        return queued
 
     def test(self, webhook: str, secret: str) -> None:
         """现在就往这个地址发一条测试消息，等它发完；发不出去抛 FeishuError。用给的地址和密钥，不看也不改
@@ -202,7 +214,19 @@ class Notifier:
             return
         thread.join(timeout)
 
+    def _start(self) -> None:
+        """持 _lock：发消息的线程没在跑就开起来。"""
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(target=self._work, name="whack-notify", daemon=True)
+            self._thread.start()
+
     def _work(self) -> None:
+        try:
+            # 第一条消息来之前先把连飞书要用的备好（TLS 上下文：建它的那一下别的线程都得等，见 feishu.tls_context），
+            # 点击中发消息时就不用再建
+            self.warm_up()
+        except Exception:
+            logger.exception("whack notify: getting ready to send failed")
         while True:
             item = self._queue.get()
             if item is None:

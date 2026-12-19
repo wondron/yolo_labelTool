@@ -1,19 +1,24 @@
 """把打地鼠的事发到飞书：飞书机器人的请求怎么写（app.clients.feishu）、设置和排队发送
 （app.services.whack.notify）、页面用的三个接口，以及引擎什么时候发（大怪盈亏达标、自动停止、点击中出错）。
-这里从不真的连飞书：发送那一步都换成了记下来的假的。"""
+这里从不真的连飞书：发送那一步都换成了记下来的假的；真去发请求的那一步（FeishuPostCase）只让连本机。"""
 
 from __future__ import annotations
 
 import json
 import logging
+import socket
+import ssl
 import tempfile
 import threading
 import time
 import unittest
 import urllib.error
+import urllib.request
 from collections.abc import Iterator
 from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 from app.clients import feishu
 from app.clients.feishu import FeishuError
@@ -147,6 +152,168 @@ class FeishuCase(unittest.TestCase):
         self.assertEqual(calls, [])
 
 
+FEISHU = ("open.feishu.cn", 443)
+PROXY = {"https": "http://127.0.0.1:1"}  # 系统里设着的代理，这里是连不上的
+
+
+def bad_certificate() -> ssl.SSLCertVerificationError:
+    """对方的证书没通过校验时 ssl 抛的那种错。"""
+    return ssl.SSLCertVerificationError(1, "certificate verify failed")
+
+
+class FeishuPostCase(unittest.TestCase):
+    """真去发请求的那一步（feishu._post）。连接在出门前就被拦下，记下它想连哪里；只有本机上这个用例自己开的
+    服务连得上。"""
+
+    def setUp(self) -> None:
+        self.dialed: list[tuple[str, int]] = []
+        self.served: set[int] = set()
+        self.failure: type[OSError] | ssl.SSLError = ConnectionRefusedError  # 连不出去时报的错
+        connect = socket.create_connection
+
+        def local_only(address: tuple[str, int], *args: object, **kwargs: object) -> socket.socket:
+            self.dialed.append((address[0], address[1]))
+            if address[0] == "127.0.0.1" and address[1] in self.served:
+                return connect(address, *args, **kwargs)  # type: ignore[arg-type]
+            raise self.failure
+
+        for patcher in (mock.patch.object(socket, "create_connection", local_only),
+                        mock.patch.object(urllib.request, "proxy_bypass", lambda host: False),
+                        # 从还没建过 TLS 上下文的样子开始；完了把原来留着的放回去
+                        mock.patch.dict(feishu._tls, clear=True)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def proxies(self, proxies: dict[str, str]) -> None:
+        """系统的代理设置从现在起是这样。"""
+        patcher = mock.patch.object(urllib.request, "getproxies", lambda: proxies)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def unreachable(self) -> None:
+        """往飞书发一个请求，发不出去。"""
+        with self.assertRaises(urllib.error.URLError):
+            feishu._post(WEBHOOK, b"{}", {}, 2.0)
+
+    def serve(self, status: int = 200) -> tuple[int, list[str]]:
+        """本机上开一个 HTTP 服务（只听 127.0.0.1）：对每个请求都这样回答，记下请求行里的地址。"""
+        asked: list[str] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                asked.append(self.path)
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(OK)))
+                self.end_headers()
+                self.wfile.write(OK)
+
+            def log_message(self, *args: object) -> None:  # 不往控制台写
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5.0)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_address[1]
+        self.served.add(port)
+        return port, asked
+
+    def test_sent_straight_or_through_the_proxy_of_the_system(self) -> None:
+        port, asked = self.serve()
+        self.proxies({})
+        self.assertEqual(feishu._post(f"http://127.0.0.1:{port}/hook", b"{}", {}, 5.0), OK)
+        self.proxies({"http": f"http://127.0.0.1:{port}"})  # 交给代理：请求行里是完整的地址
+        self.assertEqual(feishu._post("http://open.feishu.cn/hook", b"{}", {}, 5.0), OK)
+        self.assertEqual(asked, ["/hook", "http://open.feishu.cn/hook"])
+        self.assertEqual(self.dialed, [("127.0.0.1", port)] * 2)
+
+    def test_an_answer_is_not_a_road_that_is_closed(self) -> None:
+        """飞书回答了（哪怕是 400）：原样交出去，不绕开代理再发一次。"""
+        port, asked = self.serve(400)
+        self.proxies({"http": f"http://127.0.0.1:{port}"})
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            feishu._post("http://open.feishu.cn/hook", b"{}", {}, 5.0)
+        self.addCleanup(raised.exception.close)
+        self.assertEqual((raised.exception.code, raised.exception.read()), (400, OK))
+        self.assertEqual(len(asked), 1)
+
+    def test_a_proxy_that_is_down_is_gone_around(self) -> None:
+        """设了代理而它连不上：第二次是真的直连飞书。两次不能用同一个请求：urllib 走代理时把请求里的主机改成了
+        代理的，再拿它去「直连」，连的还是代理。"""
+        self.proxies(PROXY)
+        self.unreachable()
+        self.assertEqual(self.dialed, [("127.0.0.1", 1), FEISHU])
+
+    def test_a_request_that_took_no_proxy_is_tried_once(self) -> None:
+        for proxies in ({}, {"http": "http://127.0.0.1:1"}):  # 第二种：代理只管 http 的，这个请求是 https 的
+            with self.subTest(proxies=proxies):
+                self.dialed.clear()
+                self.proxies(proxies)
+                self.unreachable()
+                self.assertEqual(self.dialed, [FEISHU])
+
+    def test_the_proxy_setting_of_the_moment_is_followed(self) -> None:
+        """系统里开了、关了代理，不用重启后端：每个请求照当时的设置走。"""
+        self.proxies({})
+        self.unreachable()
+        self.proxies(PROXY)
+        self.unreachable()
+        self.proxies({})
+        self.unreachable()
+        self.assertEqual(self.dialed, [FEISHU, ("127.0.0.1", 1), FEISHU, FEISHU])
+
+    def test_the_certificates_of_the_system_are_read_once(self) -> None:
+        """建一个 TLS 上下文要把系统的证书库读一遍，那一下别的线程（打地鼠的循环、点击线程）都跑不了：发多少个
+        请求都只读一次，走代理的、直连的用的是同一个。"""
+        self.proxies(PROXY)
+        with mock.patch.object(ssl.SSLContext, "load_default_certs", autospec=True,
+                               side_effect=ssl.SSLContext.load_default_certs) as read:
+            for _ in range(3):
+                self.unreachable()
+        self.assertEqual(len(self.dialed), 6)
+        self.assertEqual(read.call_count, 1)
+
+    def test_the_kept_contexts_check_who_is_answering(self) -> None:
+        https, wss = feishu.tls_context(), feishu.tls_context("wss")
+        self.assertIsNot(https, wss)  # 长连接用的是另一个：两种连接握手时带的东西不一样
+        for context in (https, wss):
+            self.assertEqual((context.verify_mode, context.check_hostname), (ssl.CERT_REQUIRED, True))
+        self.assertIs(feishu.tls_context(), https)
+        self.assertIs(feishu.tls_context("wss"), wss)
+
+    def test_a_certificate_that_fails_has_them_read_again(self) -> None:
+        """对方的证书没通过校验（多半是系统里后来才装上的根证书，留着的上下文里没有）：那个上下文不再用，下一次
+        重新读证书库。别的原因（连不上、超时、连接被掐断）不动它。"""
+        https, wss = feishu.tls_context(), feishu.tls_context("wss")
+        for error in (TimeoutError("timed out"), ConnectionRefusedError(10061, "refused"),
+                      ssl.SSLEOFError(8, "EOF occurred in violation of protocol"),
+                      urllib.error.URLError(TimeoutError("timed out"))):
+            with self.subTest(error=error):
+                feishu.tls_failed(https, error)
+                self.assertIs(feishu.tls_context(), https)
+        feishu.tls_failed(https, urllib.error.URLError(bad_certificate()))  # urllib 把原因包了一层
+        again = feishu.tls_context()
+        self.assertIsNot(again, https)
+        self.assertIs(feishu.tls_context("wss"), wss)  # 各管各的
+        feishu.tls_failed(https, bad_certificate())  # 早先那个的失败这时才报上来：现在用着的不受牵连
+        self.assertIs(feishu.tls_context(), again)
+        feishu.tls_failed(wss, bad_certificate())
+        self.assertIsNot(feishu.tls_context("wss"), wss)
+        self.assertIs(feishu.tls_context(), again)
+
+    def test_a_request_that_fails_on_the_certificate_says_so(self) -> None:
+        self.proxies({})
+        first = feishu.tls_context()
+        self.unreachable()
+        self.assertIs(feishu.tls_context(), first)
+        self.failure = bad_certificate()
+        self.unreachable()
+        self.assertIsNot(feishu.tls_context(), first)
+
+
 class NotifyConfigCase(unittest.TestCase):
     def test_off_until_there_is_a_webhook(self) -> None:
         config = NotifyConfig()
@@ -208,8 +375,8 @@ class NotifierCase(unittest.TestCase):
         self.directory = Path(directory.name)
         self.notifier = self.make()
 
-    def make(self) -> Notifier:
-        notifier = Notifier(ConfigFiles(self.directory))
+    def make(self, files: ConfigFiles | None = None) -> Notifier:
+        notifier = Notifier(files or ConfigFiles(self.directory))
         notifier.send = self.outbox = Outbox()
         self.addCleanup(notifier.close, 2.0)
         return notifier
@@ -319,6 +486,78 @@ class NotifierCase(unittest.TestCase):
         self.notifier.post("stop", "第二条")
         self.notifier.close(5.0)
         self.assertEqual(len(self.outbox.sent), 2)
+
+    def test_the_thread_that_sends_is_up_and_ready_before_the_first_message(self) -> None:
+        """开线程、备好连飞书要用的东西（TLS 上下文），这两件事都要别的线程等一下：填了地址就做，不留到点击中来了
+        第一条消息的时候。"""
+        ready: list[threading.Thread] = []
+        senders: list[threading.Thread] = []
+        done = threading.Event()
+        self.notifier.warm_up = lambda: (ready.append(threading.current_thread()), done.set())
+        self.notifier.send = lambda *message: (senders.append(threading.current_thread()), self.outbox(*message))[1]
+        self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
+        self.assertTrue(done.wait(2.0))  # 一条消息还没有，已经备好了
+        self.assertEqual([thread.name for thread in ready], ["whack-notify"])
+        self.assertTrue(self.notifier.post("stop", "停了"))
+        self.outbox.wait()
+        self.assertEqual(senders, ready)  # 发它的就是早开着的那个线程，也没有再备一次
+
+    def test_a_webhook_saved_earlier_has_it_ready_from_the_start(self) -> None:
+        done = threading.Event()
+        with mock.patch.object(feishu, "tls_context", side_effect=lambda: done.set()) as warm_up:
+            self.make()  # 没有地址：什么都不用备
+            time.sleep(0.1)
+            warm_up.assert_not_called()
+            self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
+            self.make()  # 后端重启：地址在文件里
+            self.assertTrue(done.wait(2.0))
+            warm_up.assert_called_once_with()
+
+    def test_what_cannot_be_made_ready_does_not_stop_the_sending(self) -> None:
+        self.notifier.warm_up = mock.Mock(side_effect=RuntimeError("boom"))
+        with logs_on(), self.assertLogs("whack.notify", level="ERROR"):
+            self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
+            self.assertTrue(self.notifier.post("stop", "停了"))
+            self.assertEqual(len(self.outbox.wait()), 1)
+
+    def test_saving_the_settings_does_not_keep_the_loop_waiting_for_the_disk(self) -> None:
+        """循环的线程每一帧都读设置、有事就排消息：存设置的人卡在磁盘上的时候，这两件事照样马上回来。"""
+        files = ConfigFiles(self.directory)
+        notifier, outbox = self.make(files), self.outbox
+        notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
+        writing, go_on = threading.Event(), threading.Event()
+        write = files.save_notify
+
+        def slow(data: dict) -> None:
+            writing.set()
+            go_on.wait(3.0)
+            write(data)
+
+        files.save_notify = slow  # type: ignore[method-assign]
+        changed = NotifyConfig(feishu_webhook=OTHER, on_error=False)
+        saver = threading.Thread(target=notifier.set_config, args=(changed,))
+        saver.start()
+        self.addCleanup(saver.join, 5.0)
+        self.addCleanup(go_on.set)
+        self.assertTrue(writing.wait(2.0))
+        started = time.monotonic()
+        self.assertEqual(notifier.config.feishu_webhook, WEBHOOK)  # 还没存好：用的还是原来的
+        self.assertTrue(notifier.post("stop", "停了"))
+        self.assertLess(time.monotonic() - started, 0.5)
+        go_on.set()
+        saver.join(5.0)
+        self.assertEqual(notifier.config, changed)
+        self.assertEqual(json.loads((self.directory / "notify.json").read_text(encoding="utf-8")), changed.to_json())
+        self.assertEqual([webhook for webhook, _, _ in outbox.wait()], [WEBHOOK])  # 排上时是哪个地址就发到哪个
+
+    def test_settings_that_cannot_be_written_change_nothing(self) -> None:
+        files = ConfigFiles(self.directory)
+        notifier = self.make(files)
+        files.save_notify = mock.Mock(side_effect=OSError("disk full"))  # type: ignore[method-assign]
+        with self.assertRaises(OSError):
+            notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
+        self.assertEqual(notifier.config, NotifyConfig())
+        self.assertFalse(notifier.post("stop", "停了"))
 
 
 class NotifyApiCase(WhackCase):
