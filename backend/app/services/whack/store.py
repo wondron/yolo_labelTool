@@ -45,7 +45,6 @@ import numpy as np
 from app.core import errors
 from app.core.enums import MoleOutcome
 from app.services.whack.config import SMALL_PAYOUTS, small_payout
-from app.services.whack.dayline import Played
 from app.services.whack.tracker import Box, Click, Settled
 
 logger = logging.getLogger("whack.store")
@@ -77,8 +76,6 @@ TAIL_SHARE = 1 / 3
 CURVE_POINTS = 800
 # 余额曲线下面的倍率最多给页面这么多段（连着用同一档点的算一段）：更多时按时间分格，每格算作点得最多的那一档
 CURVE_STAKES = 1200
-# 当日线认号（played_since）最多往回看这么多场：一天打不了这么多场
-PLAYED_SESSIONS = 500
 CURVE_SAMPLES = "samples"  # 曲线来自 balance_samples
 CURVE_CLICKS = "clicks"  # 有这张表之前的场次：来自每一下点击前读到的余额（clicks.balance）
 # mole_events 的条件：开始点击以后才认出的。开始时已经在场、被我们打掉的也计入，但它从出现到第一下、到被
@@ -1360,47 +1357,6 @@ class WhackStore:
             }
 
         return [entry(row) for row in rows]
-
-    def played_since(self, since: datetime) -> list[Played]:
-        """当日线（app.services.whack.dayline）认号用：since（带时区的时刻：今天北京时间零点）以后读到过余额的
-        场次，每场只算 since 以后的那一段，按最后一笔余额的时间排。时间是实际的时刻：场次开始的时刻（started_at）
-        加上场内过了多久（t_* 是场内可比的时钟）。since 之前就读到过余额的场次，那一段开头的余额是 since 那一刻的
-        （它之前最后读到的一笔），midnight 为 True。只看 since 前一天以内开始的场次；余额只看场次进行中存下的
-        （balance_samples）。"""
-        connection = self._reader()
-        if connection is None:
-            return []
-        played: list[Played] = []
-        try:
-            rows = connection.execute(
-                "SELECT id, started_at, t_start FROM sessions ORDER BY id DESC LIMIT ?", (PLAYED_SESSIONS,)).fetchall()
-            for row in rows:
-                started = local_time(row["started_at"])
-                if started is None or started < since - timedelta(days=1):
-                    continue
-                # since 在这一场的时钟上是几
-                cut = row["t_start"] + (since - started).total_seconds()
-                last = connection.execute(
-                    "SELECT t, balance FROM balance_samples WHERE session_id = ? ORDER BY t DESC LIMIT 1",
-                    (row["id"],)).fetchone()
-                if last is None or last["t"] < cut:
-                    continue  # 没读到过余额，或者 since 之前就读完了最后一笔
-                before = connection.execute(
-                    "SELECT balance FROM balance_samples WHERE session_id = ? AND t < ? ORDER BY t DESC LIMIT 1",
-                    (row["id"], cut)).fetchone()
-                if before is not None:
-                    opened, t_open = before["balance"], since
-                else:
-                    first = connection.execute(
-                        "SELECT t, balance FROM balance_samples WHERE session_id = ? ORDER BY t LIMIT 1",
-                        (row["id"],)).fetchone()
-                    opened, t_open = first["balance"], started + timedelta(seconds=first["t"] - row["t_start"])
-                played.append(Played(
-                    session_id=row["id"], opened=opened, closed=last["balance"], t_open=t_open,
-                    t_close=started + timedelta(seconds=last["t"] - row["t_start"]), midnight=before is not None))
-        finally:
-            connection.close()
-        return sorted(played, key=lambda session: (session.t_close, session.session_id))
 
     def events(self, *, session_id: int | None = None, class_name: str | None = None, kind: str | None = None,
                result: str | None = None, before_id: int | None = None, limit: int = 100,

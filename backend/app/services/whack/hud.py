@@ -688,7 +688,7 @@ def affordable(highest: int, lowest: int, balance: int | None, bankroll: int, *,
     """从低到高、余额允许的最高倍率：一次点击最多可以花费
     balance / bankroll。已经在使用的倍率会多保留一会儿（低至它的 _KEEP_SHARE），
     这样刚好在边缘的余额不会来回切换。没有余额：最低档。
-    room：当日亏损线还让点多大的一下（app.services.whack.dayline；None：没有这条线）。比它大的档不用，
+    room：亏损线还让点多大的一下（引擎的 _line_room；None：没设亏了多少就停）。比它大的档不用，
     也不多保留：点一下就过线了。"""
     if balance is None:
         return lowest
@@ -707,7 +707,7 @@ def chased(boss: int, gap: int | None, ratio: int, *, have: int | None = None) -
     gap 够得上「倍率 × ratio」的最高一档。已经在使用的那一档多保留一会儿（gap 低至它门槛的 _KEEP_SHARE），
     免得在门槛上来回切换。ratio 为 0（不用）、gap 不知道、或者已经到了目标：boss。
 
-    为什么这样：2026-12-23 用动态规划算（一个号一天从起点打到「净赚到目标」或「净亏 2 亿」为止，每一下在
+    为什么这样：2026-12-23 用动态规划算（一场从本金打到「赚到目标」或「亏 2 亿」为止，每一下在
     5 万 / 10 万 / 20 万里选，倍数照实测的抽）。游戏的总回本说不准（规则 0.98，12-18 以后的记录约 1.00，
     全部记录约 1.02）：回本低时，落后了押大一点、少打几下，赢的概率高；回本高时，一直押小的慢慢磨最好。
     「离目标每远 800 个倍率升一档」在三种回本下都最多比各自最好的打法低 2 个点左右（目标 3500 万时赢的概率
@@ -742,7 +742,7 @@ def wanted(state: HudState, t: float, *, low: int, boss: int, bankroll: int, bos
            dragon: int | None = None, room: int | None = None) -> tuple[int, str]:
     """现在应使用的倍率，以及原因。dragon：龙头在场时打它的倍率（不在场为 None）。它先于别的规则，不看桌上
     有没有别人；比低倍率高时和大怪的倍率一样要余额够，不够就退到够得着的一档。余额够不够按 balance_left 算：
-    最后确认的余额减去之后点出去的。room：当日亏损线还让点多大的一下（None：没有这条线），比它大的档不用。"""
+    最后确认的余额减去之后点出去的。room：亏损线还让点多大的一下（None：没设亏了多少就停），比它大的档不用。"""
     if dragon is not None:
         if dragon <= low:
             return dragon, DRAGON

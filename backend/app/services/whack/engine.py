@@ -6,9 +6,9 @@
     stop()         场次在正在进行的点击之后结束；仍在场上的地鼠记为不确定。到了自动停止的条件时，循环自己
                    这样停下（_auto_stop）：点满 stop_minutes 分钟；本次点击里大怪的「倍数 − 击打数」（读到的
                    倍数之和减去点在大怪上实际扣了钱的下数，按余额对出来：app.services.whack.charge；龙头、小怪
-                   不算）达到 stop_profit；余额比本金（开始点击后第一次读到的余额）多出或少了设的金额、百分比；
-                   余额比这个号今天的起点（app.services.whack.dayline）多出 day_gain_wan，或者少得再点一下就到
-                   day_loss_wan（会让今天的净亏到它的点击不发：_line_room）；余额不够点一下
+                   不算）达到 stop_profit；余额比本金（开始点击后第一次读到的余额）多出设的金额、百分比；比本金
+                   少得再点一下就到设的金额、百分比（亏损线：会让本场的亏损到它的点击不发，_line_room）；
+                   余额不够点一下
     estop()        紧急停止：手指立即抬起，场次结束并释放设备
     disconnect()   一切停止
 
@@ -39,14 +39,13 @@ from __future__ import annotations
 import logging
 import math
 import queue
-import sqlite3
 import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -59,7 +58,6 @@ from app.clients.video_reader import encode_jpeg as encode_frame
 from app.core import errors
 from app.core.config.settings import AutoLabelSettings, WhackSettings
 from app.core.enums import ClassRole, MoleOutcome, WhackState
-from app.services.whack import dayline
 from app.services.whack.calibrate import cluster_holes
 from app.services.whack.charge import Charges
 from app.services.whack.cleanup import Cleanup, Selection
@@ -276,10 +274,7 @@ _STOP_HOLD_S = 2.0
 _STOP_DEFER_S = 20.0
 # 余额曲线：场次进行中读到的余额变了就存一笔，最多每这么久一笔（每点一下余额都变，一秒好几下）
 _BALANCE_SAMPLE_S = 1.0
-# 当日线认号（_see_day）：上一场结束以后，游戏的控件没看到的时间最长不超过这么久，就是没换号（换号要退出牌桌、
-# 重新登录；奖励页遮住控件只有几秒）
-_SAME_ACCOUNT_S = 20.0
-# 当日亏损线（_line_room）：发点击之前，这么久以内发出的点击都当成还没扣在读到的余额里，不管余额上对没对上。
+# 亏损线（_line_room）：发点击之前，这么久以内发出的点击都当成还没扣在读到的余额里，不管余额上对没对上。
 # 平时扣款零点几秒就到画面上，对不上的过半秒就当成没扣钱的下（HudState.balance_left）；网络卡一下、扣款晚到时
 # 那样会少算，线前就多点了几下
 _LINE_LAG_S = 3.0
@@ -309,10 +304,6 @@ class _Run:
     hud: HudState = field(default_factory=HudState)
     hud_fits: bool = False  # 最新的帧已读取：控件可能在布局所说的位置
     hud_broken: bool = False  # 读取失败（已记入日志）：这个连接上不再重试
-    # 当日线认号（_see_day）：最近一次看到控件（读到倍率）的那一帧，和上一场结束以来控件最长有多久没看到
-    # （inf：这个连接上还没结束过一场）
-    t_controls: float | None = None
-    away_s: float = math.inf
     panel_wanted: bool = False  # 通过面板的更改正在进行：循环也会查看面板
     panel_open: bool | None = None  # 最新的帧显示的关于它的内容；None：未查看
     panel_frames: int = 0  # …… 连续这么多帧
@@ -388,17 +379,7 @@ class _Session:
     holding: tuple[str, str] | None = None
     due: tuple[str, str] | None = None
     t_due: float | None = None
-    # 当日线（app.services.whack.dayline）：开始点击时库里今天（北京时间）更早打过的场次（按余额认号用）、上一场
-    # 认出来的起点（上一场结束以后控件一直看得见，没换号：直接沿用；否则 None），和那时是哪一天；
-    # 这个号今天的起点（读到本金时定下来，过了零点换成那时的余额；还没读到余额为 None）、它是今天哪一场开头的余额
-    # （None：就是这一场的）、是不是零点那一刻的余额
-    played: tuple[dayline.Played, ...] = ()
-    carried: dayline.Origin | None = None
-    day: date | None = None
-    day_start: int | None = None
-    day_first: int | None = None
-    day_midnight: bool = False
-    # 最近 _LINE_LAG_S 发出的点击，(发出的时刻, 倍率)：当日亏损线把它们都当成还在路上（_line_room）
+    # 最近 _LINE_LAG_S 发出的点击，(发出的时刻, 倍率)：亏损线把它们都当成还在路上（_line_room）
     sent: deque[tuple[float, int]] = field(default_factory=deque)
 
     @property
@@ -463,8 +444,6 @@ class WhackEngine:
         # 可替换（测试、离线回放）：如何打开设备和加载模型
         self.open_device: OpenDevice = self._open_scrcpy
         self.load_detector: LoadDetector = self._load_onnx
-        # 可替换（测试）：现在是什么时刻（带时区）。当日线按它分天
-        self.clock: Callable[[], datetime] = dayline.now
         self._lock = threading.RLock()
         self._state = WhackState.IDLE
         self._error: str | None = None
@@ -671,21 +650,7 @@ class WhackEngine:
 
     # -- 场次 -----------------------------------------------------------------------------
 
-    def _played_today(self) -> tuple[date, tuple[dayline.Played, ...]]:
-        """不持锁：今天（北京时间）是哪一天，和库里今天更早打过的场次：读到本金时拿它们认这个号今天的起点
-        （_see_day）。上一场最后那笔余额可能还在排队，先等写完。读不出来就当今天没打过（起点是这一场的本金）。"""
-        moment = self.clock()
-        try:
-            self.store.flush(2.0)
-            played = tuple(self.store.played_since(dayline.midnight(moment)))
-        except (sqlite3.Error, errors.AppError, OSError) as exc:
-            logger.warning("the sessions played today could not be read (%s): this account's day starts with "
-                           "this session", exc)
-            played = ()
-        return dayline.day_of(moment), played
-
     def start(self) -> None:
-        today, played = self._played_today()
         with self._lock:
             run = self._run
             if run is None or self._state is not WhackState.CONNECTED:
@@ -708,25 +673,17 @@ class WhackEngine:
                     f"洞位是在 {self.holes.frame_width}×{self.holes.frame_height} 的画面上标定的，"
                     f"现在的画面是 {width}×{height}：请重新标定洞位")
             unread = self._balance_unread(run, width, height)
-            if self.config.day_loss_wan > 0 and unread is not None:
-                # 过了这条线号里的分数就用不了：读不了余额就保证不了线前停下，不开始（别的几条只是提示一声）
+            if unread is not None and (self.config.stop_loss_wan > 0 or self.config.stop_loss_pct > 0):
+                # 亏了多少就停是不让过的线：读不了余额就保证不了线前停下，不开始（赚了多少就停读不了时只说一声）
                 raise errors.whack_stake_unreadable(
-                    f"设了当日亏损 {self.config.day_loss_wan:,} 万就停，可是{unread}，没法保证到线之前停下："
-                    "先解决它，或者把当日亏损设成 0 再开始")
+                    f"设了亏了多少就停（{self._loss_setting(self.config)}），可是{unread}，没法保证到线之前停下："
+                    "先解决它，或者把「亏了」的两项设成 0 再开始")
             t = time.perf_counter()
-            ended, carried = self._ended, None
-            if (ended is not None and ended.day == today and ended.day_start is not None
-                    and run.t_controls is not None and max(run.away_s, t - run.t_controls) <= _SAME_ACCOUNT_S):
-                # 上一场结束以后控件一直看得见：没换号，这个号今天的起点照旧，余额差多少都不管（停下以后才到账的
-                # 奖励、手动点的几下都算在今天里）
-                carried = dayline.Origin(ended.day_start, ended.id if ended.day_first is None else ended.day_first,
-                                         ended.day_midnight)
             session_id = self.store.begin_session(SessionInfo(
                 device=run.device_label, model=run.model_label, frame_width=width, frame_height=height,
                 config=self.config.to_json(), holes=self.holes.to_json(),
             ), t)
-            self._session = _Session(session_id, t, _now(), played=played, carried=carried, day=today)
-            self._ended, self._notice = None, None
+            self._session, self._ended, self._notice = _Session(session_id, t, _now()), None, None
             self._abort.clear()
             self._scheduler.reset()
             self._watcher.reset()  # 触发条件从此刻开始计时，只执行一次的也重新算
@@ -743,10 +700,9 @@ class WhackEngine:
                     self._notice = "自动倍率没有生效：读倍率用的数字模板没有加载，倍率保持游戏里现在的"
                 elif not self.hud.aspect_matches(width, height):
                     self._notice = f"自动倍率没有生效：{self._hud_misfit(width, height)}，倍率保持游戏里现在的"
-            if unread is not None and (config.stop_gain_wan or config.stop_gain_pct or config.stop_loss_wan
-                                       or config.stop_loss_pct or config.day_gain_wan):
-                # 赚、亏多少就停（和本金比的、和这个号今天的起点比的）靠读余额：读不了的话，别让人以为它在管着
-                notice = f"赚、亏多少就停没有生效：{unread}"
+            if unread is not None and (config.stop_gain_wan or config.stop_gain_pct):
+                # 赚了多少就停靠读余额：读不了的话，别让人以为它在管着（设了亏了多少就停时根本不让开始，见上面）
+                notice = f"赚了多少就停没有生效：{unread}"
                 self._notice = f"{self._notice}；{notice}" if self._notice else notice
         logger.info("whack session %d started", session_id)
         # 只写这一场真会等的：作用是大怪的类（设了等待的小怪、不参与的都不等）。config 是上面在锁里取的，和场次存下的一致
@@ -798,8 +754,6 @@ class WhackEngine:
         self._session, self._ended = None, session
         session.t_end, session.ended_at = t, _now()
         if self._run is not None:
-            # 从现在起记着控件最长有多久没看到：一直看得见，下一场就是同一个号接着打（start）
-            self._run.away_s, self._run.t_controls = 0.0, t
             for settled in self._run.tracker.end_session(t):
                 self._record(settled)
         if session.balance is not None and session.t_balance is not None:
@@ -1038,10 +992,6 @@ class WhackEngine:
     @staticmethod
     def _see_controls(run: _Run, t: float, reading: Reading | None) -> None:
         """持锁：一帧显示的游戏控件内容，加入对它们已知的内容中。"""
-        if reading is not None and reading.stake is not None:
-            if run.t_controls is not None:
-                run.away_s = max(run.away_s, t - run.t_controls)
-            run.t_controls = t
         if reading is None:
             if run.hud_fits:
                 run.hud.reset()
@@ -1086,7 +1036,7 @@ class WhackEngine:
                 self._notify_boss_net(run, session)
                 if stopped:
                     session = None
-            # 当日亏损线还让点多大的一下（None：没有这条线）：比它大的倍率不用，也不点
+            # 亏损线还让点多大的一下（None：没设亏了多少就停）：比它大的倍率不用，也不点
             room = self._line_room(run, session, frame.t, config) if session is not None else None
             # 自动倍率：应使用的倍率、游戏显示的倍率，以及在该倍率下可以点击什么
             want, why = self._stake_wanted(run, frame.t, config, room)
@@ -1119,7 +1069,7 @@ class WhackEngine:
                     targets = [target for target in run.tracker.targets() if target.t_ready <= frame.t]
                     spare = self._line_room(run, session, frame.t, config, tap=True)
                     if run.stake_may == NOTHING or (spare is not None and (have is None or have > spare)):
-                        # 后一种：这一下会让这个号今天的净亏到设的数（倍率、余额说不准时也当成会）
+                        # 后一种：这一下会让本场的亏损到设的数（倍率、余额说不准时也当成会）
                         targets = []
                     elif run.stake_may == BOSSES:  # 大怪站在大怪位置上：小于 0 的槽位（龙头的槽位也是）
                         targets = [target for target in targets if target.slot < 0]
@@ -1154,7 +1104,6 @@ class WhackEngine:
         奖励照常记上，动作不会做到一半，调回平时的倍率时控件看得见。确认了就算数：等的时候余额读不到、又回到
         线内也照样停。从确认要不要停起就不点了（session.stopping）。停了为 True。"""
         balance = self._see_balance(run, session, t)
-        self._see_day(session)
         if balance is not None:
             self._sample_balance(session, t, balance)
             session.charges.balance(t, balance)  # 点在大怪上的哪几下扣了钱：按这一帧确认的余额对
@@ -1203,9 +1152,6 @@ class WhackEngine:
                 share = f"（{gain / principal:+.2%}）" if principal > 0 else ""
                 lines.append(f"本场盈亏 {gain:+,} 金币{share}")
             lines.append(f"余额 {principal:,} → {balance:,} 金币")
-            day = session.day_start
-            if day is not None and day != principal:  # 这个号今天更早还打过，或者这一场跨了零点
-                lines.append(f"这个号今天盈亏 {balance - day:+,} 金币（今天起点 {day:,}）")
         lines.append(f"起止时间 {start:%m-%d %H:%M:%S} → {end:%m-%d %H:%M:%S}")
         lines.append(f"共点击 {session.taps:,} 下，打掉 {session.killed:,} 只")
         if session.boss_kills or session.charges.sent:
@@ -1229,10 +1175,6 @@ class WhackEngine:
         if start is not None and balance is not None:
             gain = balance - start
             lines.append(f"余额 {_money(start)} → {_money(balance)}（{'赚' if gain >= 0 else '亏'}了 {_money(abs(gain))}）")
-            day = session.day_start
-            if day is not None and day != start:  # 这个号今天更早还打过，或者这一场跨了零点
-                lines.append(f"这个号今天{'赚' if balance >= day else '亏'}了 {_money(abs(balance - day))}"
-                             f"（今天起点 {_money(day)}）")
         if session.boss_kills or session.charges.sent:
             lines.append(WhackEngine._boss_line(session))
         return lines
@@ -1327,58 +1269,55 @@ class WhackEngine:
         session.balance, session.t_balance = state.balance, t
         return state.balance
 
-    def _see_day(self, session: _Session) -> None:
-        """持锁，每一帧：这个号今天的起点（app.services.whack.dayline）。读到本金的那一帧定下来：上一场结束以后
-        没换号（start 看出来的），就是上一场的起点；否则按余额接，本金接得上今天更早某一场结束时的余额，就沿着
-        往回找到今天最早的那一场，接不上就是本金。过了北京时间零点是新的一天：起点换成最近读到的余额。"""
-        today = dayline.day_of(self.clock())
-        if session.day_start is None:
-            opening = session.balance_start
-            if opening is None:
-                return
-            if today != session.day:  # 开始点击到读到本金之间过了零点：之前的那些是昨天的
-                found = dayline.Origin(opening)
-            elif session.carried is not None:
-                found = session.carried
-            else:
-                found = dayline.origin(opening, datetime.fromisoformat(session.started_at), session.played)
-            session.day, session.played, session.carried = today, (), None
-            session.day_start, session.day_first, session.day_midnight = found.start, found.first, found.midnight
-            logger.info("whack session %d: this account started the day (%s, UTC+8) with %d: %s", session.id, today,
-                        found.start, "this session's first balance" if found.first is None
-                        else f"session {found.first}'s {'balance at midnight' if found.midnight else 'first balance'}")
-        elif today != session.day and session.balance is not None:
-            session.day, session.day_start, session.day_first, session.day_midnight = today, session.balance, None, True
-            logger.info("whack session %d: a new day (%s, UTC+8): this account starts it with %d", session.id, today,
-                        session.balance)
+    @staticmethod
+    def _loss_limit(config: WhackConfig, start: int) -> tuple[int, str] | None:
+        """亏损线：本金是 start 的一场最多亏多少金币，和它是哪一条设的（写提示用）。stop_loss_wan、stop_loss_pct
+        里先到的那一条；都没设（或者只设了百分比而本金是 0）为 None。亏到这个数算过线：-(-a // b) 是向上取整，
+        和「亏了本金的百分之几」原来的算法（亏损 × 100 ≥ 本金 × 百分比）是同一条线。"""
+        limits: list[tuple[int, str]] = []
+        if config.stop_loss_wan > 0:
+            limits.append((config.stop_loss_wan * 10_000, f"亏 {config.stop_loss_wan:,} 万"))
+        if config.stop_loss_pct > 0 and start > 0:
+            limits.append((-(-start * config.stop_loss_pct // 100), f"亏 {config.stop_loss_pct}%"))
+        return min(limits) if limits else None
+
+    @staticmethod
+    def _loss_setting(config: WhackConfig) -> str:
+        """设的亏了多少就停，几个字：「亏 19,800 万」「亏 20%」「亏 30 万或 20%」。"""
+        parts = (f"{config.stop_loss_wan:,} 万" if config.stop_loss_wan > 0 else "",
+                 f"{config.stop_loss_pct}%" if config.stop_loss_pct > 0 else "")
+        return "亏 " + "或 ".join(part for part in parts if part)
 
     def _line_room(self, run: _Run, session: _Session, t: float, config: WhackConfig, *,
                    tap: bool = False) -> int | None:
-        """持锁：当日亏损线（day_loss_wan）还让点多大的一下：点了它，这个号今天的净亏仍然不到设的数（到了就算过线）。
-        按 balance_left 算：确认的余额减去之后点出去、还没扣在里面的；赢的钱要读到才算。None：没设这条线。余额
-        或者今天的起点还不知道时（刚开始点击、控件被挡住太久、画面的比例变了）说不准：什么都不让点（0），读到了
+        """持锁：亏损线（stop_loss_wan、stop_loss_pct）还让点多大的一下：点了它，本场的亏损仍然不到设的数（到了就算
+        过线）。和本金比：每一场各算各的，不管这个号今天更早打过没有（2026-12-23 用户定的：只按单次的最大亏损）。
+        按 balance_left 算：确认的余额减去之后点出去、还没扣在里面的；赢的钱要读到才算。None：没设亏了多少就停。
+        余额或者本金还不知道时（刚开始点击、控件被挡住太久、画面的比例变了）说不准：什么都不让点（0），读到了
         再说。
 
         tap：发点击之前问的，再保守一些：_LINE_LAG_S 以内发出的点击都当成还没扣在确认的余额里，不管余额上对没
         对上（balance_left 把过了半秒还对不上的当成没扣钱的下，扣款晚到时会少算）。所以离线只剩几下时点得慢：
         要等前面的几下过了 _LINE_LAG_S、余额上确实没有再少。选倍率不按它（那样剩下的会跟着点击一会儿少一会儿多，
         倍率来回切）。"""
-        limit = config.day_loss_wan * 10_000
-        if limit <= 0:
+        if config.stop_loss_wan <= 0 and config.stop_loss_pct <= 0:
             return None
+        start = session.balance_start
         left = run.hud.balance_left(t) if run.hud_fits else None
-        if left is None or session.day_start is None:
+        if left is None or start is None:
             return 0
+        limit = self._loss_limit(config, start)
+        if limit is None:
+            return None
         balance = run.hud.balance_at(t)
         if tap and balance is not None:
             left = min(left, balance - sum(stake for when, stake in session.sent if when > t - _LINE_LAG_S))
-        return max(0, left - (session.day_start - limit) - 1)
+        return max(0, left - (start - limit[0]) - 1)
 
     @staticmethod
     def _gain_gap(run: _Run, session: _Session, t: float, config: WhackConfig) -> int | None:
-        """持锁：离最近的一条「赚了就停」还差多少金币（追分 stake_chase 按它定打大怪的倍率）：和本金比的
-        stop_gain_wan、stop_gain_pct，和这个号今天的起点比的 day_gain_wan，哪条先到算哪条。一条都没设、
-        或者余额还没读到：None。"""
+        """持锁：离最近的一条「赚了就停」（stop_gain_wan、stop_gain_pct，都和本金比）还差多少金币：追分
+        （stake_chase）按它定打大怪的倍率。一条都没设、或者余额还没读到：None。"""
         balance, start = run.hud.balance_at(t), session.balance_start
         if balance is None or start is None:
             return None
@@ -1387,8 +1326,6 @@ class WhackEngine:
             targets.append(start + config.stop_gain_wan * 10_000)
         if config.stop_gain_pct > 0 and start > 0:
             targets.append(start + -(-start * config.stop_gain_pct // 100))
-        if config.day_gain_wan > 0 and session.day_start is not None:
-            targets.append(session.day_start + config.day_gain_wan * 10_000)
         return min(targets) - balance if targets else None
 
     def _sample_balance(self, session: _Session, t: float, balance: int, *, last: bool = False) -> None:
@@ -1403,12 +1340,13 @@ class WhackEngine:
     def _balance_why(run: _Run, session: _Session, balance: int, t: float,
                      config: WhackConfig) -> tuple[str, str] | None:
         """持锁：余额满足哪一条自动停止（不管满足了多久），(写进日志的, 页面上的提示)；都不满足为 None。赚、亏
-        都和本金比，当日的两条和这个号今天的起点比；余额不够点一下的意思是低于平时的倍率（自动倍率开着时，它总能
-        退到这一档），关着时低于游戏里现在的倍率。
+        都和本金比；余额不够点一下的意思是低于平时的倍率（自动倍率开着时，它总能退到这一档），关着时低于游戏里
+        现在的倍率。
 
-        当日亏损线（day_loss_wan）：再点一下，今天的净亏就到设的数了，就停（净亏到了它算过线，_line_room 不让
-        这样的点击发出去）。「一下」是打大怪的倍率（自动倍率开着时的 stake_boss；追分升了档、离线不够那一档时
-        会先退到够得着的档，退到 stake_boss 也不够才停），自动倍率关着时是游戏里现在的倍率。"""
+        亏了多少就停（stop_loss_wan、stop_loss_pct）是不让过的线：再点一下，本场的亏损就到设的数了，就停
+        （_line_room 不让这样的点击发出去）。「一下」是打大怪的倍率（自动倍率开着时的 stake_boss；追分升了档、
+        离线不够那一档时会先退到够得着的档，退到 stake_boss 也不够才停），自动倍率关着时是游戏里现在的倍率。
+        余额已经在线外（不是我们点的、或者点击中才把线改小）也停。"""
         start = session.balance_start
         if start is None:
             return None
@@ -1419,28 +1357,19 @@ class WhackEngine:
             return log, f"{head}，赚了 {_money(gain)}（设的是赚 {config.stop_gain_wan:,} 万），已自动停止点击"
         if config.stop_gain_pct > 0 and start > 0 and gain * 100 >= start * config.stop_gain_pct:
             return log, f"{head}，赚了本金的 {gain / start:.1%}（设的是赚 {config.stop_gain_pct}%），已自动停止点击"
-        day = session.day_start
-        if day is not None and (config.day_gain_wan > 0 or config.day_loss_wan > 0):
-            today = balance - day
-            day_head = f"余额 {_money(balance)}，这个号今天的起点 {_money(day)}"
-            day_log = f"the balance is {balance}, {today:+d} on the {day} this account started the day with"
-            if config.day_gain_wan > 0 and today >= config.day_gain_wan * 10_000:
-                return day_log, (f"{day_head}，今天{_net(today)}（设的是当日赚 {config.day_gain_wan:,} 万），"
-                                 "已自动停止点击")
-            if config.day_loss_wan > 0:
-                room = today + config.day_loss_wan * 10_000  # 再亏这么多就到线
-                if room <= 0:
-                    return day_log, (f"{day_head}，今天{_net(today)}，到了设的当日亏损 "
-                                     f"{config.day_loss_wan:,} 万，已自动停止点击")
-                # 自动倍率开着：打大怪最低也是平时的倍率（stake_boss 设得比它低时）
-                one = max(config.stake_boss, config.stake_low) if config.stake_auto else run.hud.stake_at(t)
-                if one is not None and room <= one:
-                    return day_log, (f"{day_head}，今天{_net(today)}，离设的当日亏损 {config.day_loss_wan:,} 万"
-                                     f"只差 {_money(room)}，再点一下（倍率 {one:,}）就到了，已自动停止点击")
         if config.stop_loss_wan > 0 and -gain >= config.stop_loss_wan * 10_000:
             return log, f"{head}，亏了 {_money(-gain)}（设的是亏 {config.stop_loss_wan:,} 万），已自动停止点击"
         if config.stop_loss_pct > 0 and start > 0 and -gain * 100 >= start * config.stop_loss_pct:
             return log, f"{head}，亏了本金的 {-gain / start:.1%}（设的是亏 {config.stop_loss_pct}%），已自动停止点击"
+        limit = WhackEngine._loss_limit(config, start)
+        if limit is not None:
+            room = gain + limit[0]  # 再亏这么多就到线；上面两条没中，所以大于 0
+            # 自动倍率开着：打大怪最低也是平时的倍率（stake_boss 设得比它低时）
+            one = max(config.stake_boss, config.stake_low) if config.stake_auto else run.hud.stake_at(t)
+            if one is not None and room <= one:
+                lost = f"亏了 {_money(-gain)}，" if gain < 0 else ""
+                return log, (f"{head}，{lost}再点一下（倍率 {one:,}）就到设的{limit[1]}（只差 {_money(room)}）了，"
+                             "已自动停止点击")
         floor = config.stake_low if config.stake_auto else run.hud.stake_at(t)
         if floor is not None and balance < floor:
             return (f"the balance {balance} is below the stake {floor}",
@@ -1811,8 +1740,8 @@ class WhackEngine:
     def _stake_wanted(self, run: _Run, t: float, config: WhackConfig,
                       room: int | None = None) -> tuple[int | None, str]:
         """在持有锁的情况下：自动倍率 现在使用的倍率，以及原因。None：它不改动倍率，
-        点击什么也不取决于它。自动倍率关着时只管龙头（_dragon_wanted）。room：当日亏损线还让点多大的一下
-        （_line_room；None：没有这条线）。打大怪的倍率平时是 stake_boss，开了追分（stake_chase）时离「赚了就停」
+        点击什么也不取决于它。自动倍率关着时只管龙头（_dragon_wanted）。room：亏损线还让点多大的一下
+        （_line_room；None：没设亏了多少就停）。打大怪的倍率平时是 stake_boss，开了追分（stake_chase）时离「赚了就停」
         的目标越远越高（hud.chased）。"""
         if not config.stake_auto:
             return self._dragon_wanted(run, t, config, room)
@@ -2405,8 +2334,6 @@ class WhackEngine:
                 "stop_gain_pct": config.stop_gain_pct,
                 "stop_loss_wan": config.stop_loss_wan,
                 "stop_loss_pct": config.stop_loss_pct,
-                "day_gain_wan": config.day_gain_wan,
-                "day_loss_wan": config.day_loss_wan,
                 "slots": slots,
                 "reward_showing": latest.reward_showing if latest is not None else False,
                 "reward_due": latest.reward_due if latest is not None else False,
@@ -2508,7 +2435,6 @@ class WhackEngine:
             "boss_unread": session.charges.unread, "boss_kills": session.boss_kills,
             "boss_paid": session.boss_paid, "boss_payout": round(session.boss_payout, 1),
             "balance_start": session.balance_start, "balance": session.balance,
-            "day_start": session.day_start, "day_first": session.day_first, "day_midnight": session.day_midnight,
         }
 
 
@@ -2529,13 +2455,6 @@ def _money(coins: int) -> str:
     if value >= 10_000:
         return f"{sign}{value / 10_000:.2f}".rstrip("0").rstrip(".") + "万"
     return f"{sign}{value:,}"
-
-
-def _net(coins: int) -> str:
-    """一天下来的盈亏：「净赚 1.2万」「净亏 300万」「不赚不亏」。"""
-    if coins == 0:
-        return "不赚不亏"
-    return f"净{'赚' if coins > 0 else '亏'} {_money(abs(coins))}"
 
 
 def _config_changes(before: WhackConfig, after: WhackConfig) -> str:

@@ -75,13 +75,11 @@ class WhackConfigItem(BaseModel):
     stop_minutes: int = Field(description="点击满多少分钟就自动停止；0：不按时间停")
     stop_gain_wan: int = Field(description="余额比本金（开始点击后第一次读到的余额）多出多少万就自动停止；0：不用这一条")
     stop_gain_pct: int = Field(description="余额比本金多出本金的百分之多少就自动停止；0：不用这一条")
-    stop_loss_wan: int = Field(description="余额比本金少了多少万就自动停止；0：不用这一条")
-    stop_loss_pct: int = Field(description="余额比本金少了本金的百分之多少就自动停止；0：不用这一条")
-    day_gain_wan: int = Field(description="余额比这个号今天的起点（北京时间零点起第一次读到的余额，按余额接上今天更早的"
-                                          "场次）多出多少万就自动停止；0：不用这一条")
-    day_loss_wan: int = Field(description="这个号今天的净亏再点一下就到多少万时自动停止，会让净亏到它的点击不发；设了它、"
-                                          "又读不了余额时不让开始点击；0：不用这一条。游戏的规矩是一个号一天净亏到 2 亿"
-                                          "分数就用不了了，填得比它小一点")
+    stop_loss_wan: int = Field(description="亏损线：本场的亏损（本金 − 余额）再点一下就到多少万时自动停止，会让亏损到它的"
+                                           "点击不发；设了它、又读不了余额时不让开始点击；0：不用这一条。游戏的规矩是亏到 "
+                                           "2 亿分数就用不了了，填得比它小一点")
+    stop_loss_pct: int = Field(description="亏损线，按本金的百分之多少算，和 stop_loss_wan 一样不让过，两条里先到的算；"
+                                           "0：不用这一条")
     appear_frames: int
     appear_ms: int
     vanish_frames: int
@@ -130,9 +128,9 @@ class WhackConfigItem(BaseModel):
                                                 "它出来之前游戏里的倍率）；比平时的倍率高时同样要余额够 stake_bankroll 倍。"
                                                 "游戏里的倍率比它高时先不点龙头，调下来再点")
     stake_bankroll: int = Field(description="自动倍率：余额至少是倍率的多少倍才用这一档；不够就用低一档，直到 stake_low")
-    stake_chase: int = Field(description="追分：离最近的一条「赚了就停」（stop_gain_wan、stop_gain_pct、day_gain_wan）还差的"
-                                         "金币够得上「倍率 × 这个数」的最高一档，就是独自打大怪时的倍率（不低于 stake_boss，"
-                                         "照样要余额够、不过当日亏损线）；0：不用，一直是 stake_boss")
+    stake_chase: int = Field(description="追分：离最近的一条「赚了就停」（stop_gain_wan、stop_gain_pct）还差的金币够得上"
+                                         "「倍率 × 这个数」的最高一档，就是独自打大怪时的倍率（不低于 stake_boss，照样要"
+                                         "余额够、不过亏损线）；0：不用，一直是 stake_boss")
     stake_method: StakeMethodWire = Field(description="自动倍率怎么切换：arrows 点倍率两边的箭头，一次一档；"
                                                       "panel 点倍率打开面板直接选，不成再用箭头")
     class_roles: dict[str, ClassRoleWire]
@@ -161,8 +159,6 @@ class WhackConfigPatch(BaseModel):
     stop_gain_pct: _limited("stop_gain_pct", int) = None
     stop_loss_wan: _limited("stop_loss_wan", int) = None
     stop_loss_pct: _limited("stop_loss_pct", int) = None
-    day_gain_wan: _limited("day_gain_wan", int) = None
-    day_loss_wan: _limited("day_loss_wan", int) = None
     appear_frames: _limited("appear_frames", int) = None
     appear_ms: _limited("appear_ms", int) = None
     vanish_frames: _limited("vanish_frames", int) = None
@@ -604,11 +600,6 @@ class WhackSessionItem(BaseModel):
     boss_payout: float = Field(0.0, description="它们的倍数加起来；减去 boss_taps 就是大怪赚了多少个倍率")
     balance_start: int | None = Field(None, description="本金：开始点击后第一次读到的余额；还没读到时为 null")
     balance: int | None = Field(None, description="点击期间最近读到的余额（停止后是停止时的）；还没读到时为 null")
-    day_start: int | None = Field(None, description="这个号今天的起点：北京时间零点起它第一次读到的余额。本金接得上今天"
-                                                    "更早某一场结束时的余额，就沿着往回找；接不上就是本金；过了零点换成"
-                                                    "那时的余额。还没读到余额时为 null")
-    day_first: int | None = Field(None, description="day_start 是今天哪一场开头的余额；null：就是这一场的")
-    day_midnight: bool = Field(False, description="day_start 是零点那一刻的余额（那一场零点前就开始了）")
 
 
 class WhackSlotItem(BaseModel):
@@ -813,10 +804,8 @@ class WhackStatusResponse(BaseModel):
     stop_minutes: int = Field(0, description="点击满多少分钟就自动停止（设置里的 stop_minutes），0 表示不按时间停")
     stop_gain_wan: int = Field(0, description="余额比本金多出多少万就自动停止，0 表示不用这一条")
     stop_gain_pct: int = Field(0, description="余额比本金多出本金的百分之多少就自动停止，0 表示不用这一条")
-    stop_loss_wan: int = Field(0, description="余额比本金少了多少万就自动停止，0 表示不用这一条")
-    stop_loss_pct: int = Field(0, description="余额比本金少了本金的百分之多少就自动停止，0 表示不用这一条")
-    day_gain_wan: int = Field(0, description="余额比这个号今天的起点多出多少万就自动停止，0 表示不用这一条")
-    day_loss_wan: int = Field(0, description="这个号今天的净亏再点一下就到多少万时自动停止，0 表示不用这一条")
+    stop_loss_wan: int = Field(0, description="本场的亏损再点一下就到多少万时自动停止（不让过的线），0 表示不用这一条")
+    stop_loss_pct: int = Field(0, description="本场的亏损再点一下就到本金的百分之多少时自动停止，0 表示不用这一条")
     slots: list[WhackSlotItem]
     reward_showing: bool = Field(
         description="奖励页（大怪的「X奖励」、钥匙这类随机奖励，或它们后面的「奖励结算」）正在屏幕上：屏幕点不了，暂停点击")

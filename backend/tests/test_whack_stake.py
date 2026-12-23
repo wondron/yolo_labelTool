@@ -1505,12 +1505,13 @@ class AutoStopCase(StakeCase):
                          (session, "余额只剩 50，不够点一下（倍率 100），已自动停止点击"))
 
     def test_told_when_the_balance_cannot_be_read(self) -> None:
-        """控件的位置不是在这种比例的画面上量的：读不了余额，赚、亏多少就停管不了，开始时说一声。"""
-        response = self.client.put("/api/whack/config", json={**FAST_CONFIG, "stop_loss_pct": 20})
+        """控件的位置不是在这种比例的画面上量的：读不了余额，赚了多少就停管不了，开始时说一声。（设了亏了多少就停
+        时不让开始：tests.test_whack_lossline。）"""
+        response = self.client.put("/api/whack/config", json={**FAST_CONFIG, "stop_gain_pct": 20})
         self.assertEqual(response.status_code, 200, response.text)
         self.connect(FakeGame(script=[Spawn(0.3, 9, DOG, 999, lifetime=LONG)]))  # 不画控件，引擎用默认的布局
         self.begin()
-        self.assertTrue(self.status()["notice"].startswith("赚、亏多少就停没有生效："), self.status()["notice"])
+        self.assertTrue(self.status()["notice"].startswith("赚了多少就停没有生效："), self.status()["notice"])
 
     def test_the_settings(self) -> None:
         names = ("stop_minutes", "stop_gain_wan", "stop_gain_pct", "stop_loss_wan", "stop_loss_pct")
