@@ -342,6 +342,15 @@ export interface WhackSession {
   balanceStart: number | null
   /** 点击期间最近读到的余额，停止后是停止时的；还没读到为 null */
   balance: number | null
+  /**
+   * 这个号今天（北京时间）的起点：当日赚、亏多少就停和它比。同一个号今天更早打过，就是今天最早那一场开头的余额；
+   * 点着点着过了零点，换成那时的余额；还没读到（旧后端也是）为 null
+   */
+  dayStart: number | null
+  /** dayStart 是今天哪一场开头的余额；null：就是这一场的 */
+  dayFirst: number | null
+  /** dayStart 是零点那一刻的余额 */
+  dayMidnight: boolean
 }
 
 /** 大怪赚了多少个倍率：读到的倍数之和减去击打数（「参数 → 点击 → 自动停止」比的就是它）。 */
@@ -369,6 +378,33 @@ export function sessionGain(session: WhackSession): number | null {
   return session.balanceStart === null || session.balance === null ? null : session.balance - session.balanceStart
 }
 
+/** 这个号今天净赚（负数：净亏）了多少金币：余额比今天的起点多了多少；起点或余额还没读到时为 null。 */
+export function dayGain(session: WhackSession): number | null {
+  return session.dayStart === null || session.balance === null ? null : session.balance - session.dayStart
+}
+
+/**
+ * 这个号今天的起点和净盈亏，几个字：「今天起点 3.02亿（接第 208 场） · 今天 −1200万 · 离当日亏损线 1.86亿」。
+ * 起点就是这一场的本金、又没设当日的两条时不用说，为空；lossWan：设的当日亏损（万），0：没设。
+ */
+export function dayText(session: WhackSession, lossWan: number, gainWan = 0): string {
+  const start = session.dayStart
+  const gain = dayGain(session)
+  if (start === null || gain === null) return ''
+  const own = session.dayFirst === null && !session.dayMidnight
+  if (own && lossWan <= 0 && gainWan <= 0) return ''
+  const from = session.dayMidnight
+    ? (session.dayFirst === null ? '零点时的余额' : `第 ${session.dayFirst} 场零点时的余额`)
+    : session.dayFirst === null ? '' : `接第 ${session.dayFirst} 场`
+  const parts = [`今天起点 ${moneyText(start)}${from ? `（${from}）` : ''}`]
+  if (!own) parts.push(`今天 ${gain === 0 ? '持平' : moneyText(gain, true)}`)
+  if (lossWan > 0) {
+    const room = gain + lossWan * 10_000
+    parts.push(room > 0 ? `离当日亏损线 ${moneyText(room)}` : '到了当日亏损线')
+  }
+  return parts.join(' · ')
+}
+
 /**
  * 金币，照游戏的写法：「1.0345亿」「767.76万」「8,500」，取整到金币。负数带真正的减号；signed 时正数带「+」，
  * 0 什么都不带。
@@ -394,19 +430,28 @@ export interface WhackAutoStop {
   lossWan: number
   /** 余额比本金少了本金的这么多 % */
   lossPct: number
+  /** 余额比这个号今天的起点多出这么多万 */
+  dayGainWan: number
+  /** 这个号今天的净亏再点一下就到这么多万 */
+  dayLossWan: number
 }
 
-export const NO_AUTO_STOP: WhackAutoStop = { minutes: 0, gainWan: 0, gainPct: 0, lossWan: 0, lossPct: 0 }
+export const NO_AUTO_STOP: WhackAutoStop = {
+  minutes: 0, gainWan: 0, gainPct: 0, lossWan: 0, lossPct: 0, dayGainWan: 0, dayLossWan: 0,
+}
 
-/** 设了的按余额自动停，几个字：「赚 100万或 20%、亏 30% 自动停」；都没设为空。 */
+/** 设了的按余额自动停，几个字：「赚 100万或 20%、亏 30%、当日赚 3,500万、当日亏 19,800万 自动停」；都没设为空。 */
 export function balanceStopText(stop: WhackAutoStop): string {
+  const wanText = (wan: number) => `${wan.toLocaleString('zh-CN')}万`
   const either = (wan: number, pct: number) =>
-    [wan > 0 ? `${wan.toLocaleString('zh-CN')}万` : '', pct > 0 ? `${pct}%` : ''].filter(Boolean).join('或 ')
+    [wan > 0 ? wanText(wan) : '', pct > 0 ? `${pct}%` : ''].filter(Boolean).join('或 ')
   const parts: string[] = []
   const gain = either(stop.gainWan, stop.gainPct)
   const loss = either(stop.lossWan, stop.lossPct)
   if (gain) parts.push(`赚 ${gain}`)
   if (loss) parts.push(`亏 ${loss}`)
+  if (stop.dayGainWan > 0) parts.push(`当日赚 ${wanText(stop.dayGainWan)}`)
+  if (stop.dayLossWan > 0) parts.push(`当日亏 ${wanText(stop.dayLossWan)}`)
   return parts.length > 0 ? `${parts.join('、')} 自动停` : ''
 }
 
@@ -633,6 +678,7 @@ function toSession(value: unknown): WhackSession | null {
     id, startedAt, endedAt: asText(body.ended_at), elapsedS, taps, killed, stolen, escaped, uncertain,
     bossTaps, bossSent, bossUnread, bossKills, bossPaid, bossPayout,
     balanceStart: asCount(body.balance_start), balance: asCount(body.balance),
+    dayStart: asCount(body.day_start), dayFirst: asCount(body.day_first), dayMidnight: body.day_midnight === true,
   }
 }
 
@@ -801,7 +847,8 @@ export function toWhackStatus(value: unknown): WhackStatus | null {
     autoStop: {
       minutes: asCount(body.stop_minutes) ?? 0, gainWan: asCount(body.stop_gain_wan) ?? 0,
       gainPct: asCount(body.stop_gain_pct) ?? 0, lossWan: asCount(body.stop_loss_wan) ?? 0,
-      lossPct: asCount(body.stop_loss_pct) ?? 0,
+      lossPct: asCount(body.stop_loss_pct) ?? 0, dayGainWan: asCount(body.day_gain_wan) ?? 0,
+      dayLossWan: asCount(body.day_loss_wan) ?? 0,
     },
     storeError: asText(body.store_error),
   }
@@ -926,6 +973,10 @@ export interface WhackConfig {
   stopLossWan: number
   /** 自动停止：余额比本金少了本金的这么多 %；0：不用这一条。 */
   stopLossPct: number
+  /** 自动停止：余额比这个号今天的起点多出这么多万；0：不用这一条。 */
+  dayGainWan: number
+  /** 自动停止：这个号今天的净亏再点一下就到这么多万；0：不用这一条。 */
+  dayLossWan: number
   appearFrames: number
   appearMs: number
   vanishFrames: number
@@ -986,6 +1037,8 @@ export interface WhackConfig {
   stakeDragon: number
   /** The balance has to be this many times a stake for it to be played at. */
   stakeBankroll: number
+  /** 追分：离「赚了就停」还差的金币够得上「倍率 × 这个数」的最高一档，就是独自打大怪时的倍率；0：不用。 */
+  stakeChase: number
   stakeMethod: WhackStakeMethod
   classRoles: Readonly<Record<string, WhackClassRole>>
   /** By class name: how long an animal of it stays up when nobody knocks it out (ms); missing or 0: not known. */
@@ -1032,6 +1085,8 @@ export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>
   stopGainPct: 'stop_gain_pct',
   stopLossWan: 'stop_loss_wan',
   stopLossPct: 'stop_loss_pct',
+  dayGainWan: 'day_gain_wan',
+  dayLossWan: 'day_loss_wan',
   appearFrames: 'appear_frames',
   appearMs: 'appear_ms',
   vanishFrames: 'vanish_frames',
@@ -1060,6 +1115,7 @@ export const NUMBER_KEYS: Readonly<Record<WhackNumberKey, keyof WhackConfigWire>
   lowconfMaxFrames: 'lowconf_max_frames',
   uncertainMaxFrames: 'uncertain_max_frames',
   stakeBankroll: 'stake_bankroll',
+  stakeChase: 'stake_chase',
 }
 
 /** Fractions (0..1, shown with two decimals); the rest are whole numbers. */

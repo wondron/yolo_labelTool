@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { WhackConfigWire, WhackStakeWire, WhackStatusWire } from '../../shared/api'
 import {
-  DRAGON_SLOT, REASON_LABELS, UNCERTAIN_REASONS, balanceStopText, bonusNote, bonusSource, bossFree, bossNet, moneyText,
-  sessionGain, signedWhole, uncertainReasonsOf, lowconfSkipOf,
+  DRAGON_SLOT, NO_AUTO_STOP, REASON_LABELS, UNCERTAIN_REASONS, balanceStopText, bonusNote, bonusSource, bossFree, bossNet,
+  dayGain, dayText, moneyText, sessionGain, signedWhole, uncertainReasonsOf, lowconfSkipOf,
   clampTunable, evidenceNote, holesForFrame, isWhackActive, isWhackTapping, lifetimeText, parseLifetime, payoutCell,
   parseWait, payoutSource, payoutText, reasonLabel, resultOf, waitText,
   slotLabel, statusTitle,
@@ -83,7 +83,8 @@ const CONFIG: WhackConfigWire = {
   confidence: 0.35, effect_confidence: 0.3, tap_interval_ms: 150, hole_interval_ms: 350,
   press_ms: 40, max_clicks_per_mole: 80, max_clicks_per_boss: 200, max_clicks_per_dragon: 240, stop_profit: 0,
   stop_minutes: 120,
-  stop_gain_wan: 500, stop_gain_pct: 0, stop_loss_wan: 0, stop_loss_pct: 30, appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
+  stop_gain_wan: 500, stop_gain_pct: 0, stop_loss_wan: 0, stop_loss_pct: 30, day_gain_wan: 0, day_loss_wan: 19800,
+  appear_frames: 2, appear_ms: 120, vanish_frames: 3, vanish_ms: 250, switch_frames: 6,
   switch_ms: 800, cooldown_ms: 300, effect_wait_ms: 1500, effect_lead_ms: 600, effect_margin: 0.25,
   reward_wait_ms: 3000, plain_payout: 85, life_tolerance_ms: 1000, dragon_stay_ms: 5000, min_vote_share: 0.5, max_frame_gap_ms: 500, stale_frame_ms: 300, scene_change_holes: 4,
   scene_change_ms: 400, keyframes: 'all', preview_fps: 12, clip_seconds: 10, clip_fps: 10,
@@ -91,7 +92,7 @@ const CONFIG: WhackConfigWire = {
   lowconf_skip_classes: ['小怪打掉'],
   uncertain_frames: true, uncertain_max_frames: 100,
   uncertain_reasons: ['vanished_early', 'type_unclear', 'stood_up', 'boss_unresolved'],
-  stake_auto: false, stake_low: 100, stake_boss: 1000, stake_dragon: 10000, stake_bankroll: 500,
+  stake_auto: false, stake_low: 100, stake_boss: 1000, stake_dragon: 10000, stake_bankroll: 500, stake_chase: 800,
   stake_method: 'arrows',
   class_roles: { 小怪打掉: 'kill_self', 小怪被抢: 'kill_other', 龙: 'skip', 狮子打掉: 'boss_hit', 狮子奖励: 'boss_reward',
     钥匙奖励: 'bonus' },
@@ -186,13 +187,46 @@ describe('whack status', () => {
     }))!
     expect(mapped.session).toMatchObject({ balanceStart: 7_677_600, balance: 5_431_000 })
     expect(sessionGain(mapped.session!)).toBe(-2_246_600)
-    expect(mapped.autoStop).toEqual({ minutes: 120, gainWan: 500, gainPct: 0, lossWan: 0, lossPct: 30 })
+    expect(mapped.autoStop).toEqual({
+      minutes: 120, gainWan: 500, gainPct: 0, lossWan: 0, lossPct: 30, dayGainWan: 0, dayLossWan: 0,
+    })
     // 本金还没读到，或者旧后端：不知道盈亏，也没有这几种自动停止
     const unread = toWhackStatus(status({ session: { ...SESSION, balance_start: null, balance: null } }))!
     expect(sessionGain(unread.session!)).toBeNull()
     const older = toWhackStatus(status())!
     expect(older.session).toMatchObject({ balanceStart: null, balance: null })
-    expect(older.autoStop).toEqual({ minutes: 0, gainWan: 0, gainPct: 0, lossWan: 0, lossPct: 0 })
+    expect(older.autoStop).toEqual(NO_AUTO_STOP)
+  })
+
+  it('knows where the account started the day', () => {
+    // 同一个号今天的第二场：今天的起点是第 208 场开头的余额，当日亏损线和它比
+    const mapped = toWhackStatus(status({
+      session: {
+        ...SESSION, balance_start: 290_000_000, balance: 286_000_000, day_start: 302_000_000, day_first: 208,
+        day_midnight: false,
+      },
+      day_gain_wan: 3500, day_loss_wan: 19800,
+    }))!
+    const session = mapped.session!
+    expect([session.dayStart, session.dayFirst, session.dayMidnight]).toEqual([302_000_000, 208, false])
+    expect([sessionGain(session), dayGain(session)]).toEqual([-4_000_000, -16_000_000])
+    expect([mapped.autoStop.dayGainWan, mapped.autoStop.dayLossWan]).toEqual([3500, 19800])
+    expect(dayText(session, 19800, 3500)).toBe('今天起点 3.02亿（接第 208 场） · 今天 −1600万 · 离当日亏损线 1.82亿')
+    expect(dayText(session, 0)).toBe('今天起点 3.02亿（接第 208 场） · 今天 −1600万')
+    expect(dayText({ ...session, balance: 104_000_000 }, 19800)).toContain('到了当日亏损线')
+    // 这个号今天的第一场：起点就是本金，没设当日的两条时不用说
+    const own = { ...session, dayStart: 290_000_000, dayFirst: null }
+    expect(dayText(own, 0)).toBe('')
+    expect(dayText(own, 19800)).toBe('今天起点 2.9亿 · 离当日亏损线 1.94亿')
+    expect(dayText(own, 0, 3500)).toBe('今天起点 2.9亿')
+    // 点着点着过了零点：起点是那时的余额
+    expect(dayText({ ...session, dayStart: 288_000_000, dayFirst: null, dayMidnight: true }, 0))
+      .toBe('今天起点 2.88亿（零点时的余额） · 今天 −200万')
+    expect(dayText({ ...session, dayMidnight: true }, 0)).toContain('（第 208 场零点时的余额）')
+    // 还没读到余额，或者旧后端
+    const older = toWhackStatus(status({ session: SESSION }))!.session!
+    expect([older.dayStart, older.dayFirst, older.dayMidnight, dayGain(older), dayText(older, 19800)])
+      .toEqual([null, null, false, null, ''])
   })
 
   it('writes coins the way the game does', () => {
@@ -202,10 +236,12 @@ describe('whack status', () => {
   })
 
   it('says in a few words where the balance stops it', () => {
-    const none = { minutes: 60, gainWan: 0, gainPct: 0, lossWan: 0, lossPct: 0 }
+    const none = { ...NO_AUTO_STOP, minutes: 60 }
     expect(balanceStopText(none)).toBe('')
     expect(balanceStopText({ ...none, gainWan: 1500, gainPct: 20, lossPct: 30 })).toBe('赚 1,500万或 20%、亏 30% 自动停')
     expect(balanceStopText({ ...none, lossWan: 300 })).toBe('亏 300万 自动停')
+    expect(balanceStopText({ ...none, gainWan: 3500, dayGainWan: 5000, dayLossWan: 19800 }))
+      .toBe('赚 3,500万、当日赚 5,000万、当日亏 19,800万 自动停')
   })
 
   it('writes a whole number of stakes with its sign', () => {

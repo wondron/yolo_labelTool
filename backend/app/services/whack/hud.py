@@ -37,7 +37,8 @@ scripts/whack_hud_digits.py 从录制的帧中裁出）。没有显示数字的�
 
 以及规则：倍率应该是多少（wanted：桌上有别人时或
 无法判断时用低倍率，没有大怪在场时用低倍率，独自一人且有大怪可打时
-在余额允许的范围内用大怪倍率），以及在游戏显示的倍率下可以点击什么（tappable）。
+在余额允许的范围内用大怪倍率；chased：离「赚了就停」的目标越远，大怪倍率越高），以及在游戏显示的
+倍率下可以点击什么（tappable）。
 """
 
 from __future__ import annotations
@@ -682,18 +683,43 @@ class HudState:
 _KEEP_SHARE = 0.8  # 已经设置的倍率，在余额是设置它所需要的这么多比例时继续保留
 
 
-def affordable(highest: int, lowest: int, balance: int | None, bankroll: int, *, have: int | None = None) -> int:
+def affordable(highest: int, lowest: int, balance: int | None, bankroll: int, *, have: int | None = None,
+               room: int | None = None) -> int:
     """从低到高、余额允许的最高倍率：一次点击最多可以花费
     balance / bankroll。已经在使用的倍率会多保留一会儿（低至它的 _KEEP_SHARE），
-    这样刚好在边缘的余额不会来回切换。没有余额：最低档。"""
+    这样刚好在边缘的余额不会来回切换。没有余额：最低档。
+    room：当日亏损线还让点多大的一下（app.services.whack.dayline；None：没有这条线）。比它大的档不用，
+    也不多保留：点一下就过线了。"""
     if balance is None:
         return lowest
     best = lowest
     for stake in STAKES:
-        if not lowest < stake <= highest:
+        if not lowest < stake <= highest or (room is not None and stake > room):
             continue
         need = stake * bankroll
         if balance >= need or (stake == have and balance >= need * _KEEP_SHARE):
+            best = stake
+    return best
+
+
+def chased(boss: int, gap: int | None, ratio: int, *, have: int | None = None) -> int:
+    """追分：离「赚了就停」的目标还差 gap 时，打大怪用的倍率。平时是 boss；差得越多押得越大：比 boss 高的档里，
+    gap 够得上「倍率 × ratio」的最高一档。已经在使用的那一档多保留一会儿（gap 低至它门槛的 _KEEP_SHARE），
+    免得在门槛上来回切换。ratio 为 0（不用）、gap 不知道、或者已经到了目标：boss。
+
+    为什么这样：2026-12-23 用动态规划算（一个号一天从起点打到「净赚到目标」或「净亏 2 亿」为止，每一下在
+    5 万 / 10 万 / 20 万里选，倍数照实测的抽）。游戏的总回本说不准（规则 0.98，12-18 以后的记录约 1.00，
+    全部记录约 1.02）：回本低时，落后了押大一点、少打几下，赢的概率高；回本高时，一直押小的慢慢磨最好。
+    「离目标每远 800 个倍率升一档」在三种回本下都最多比各自最好的打法低 2 个点左右（目标 3500 万时赢的概率
+    76% / 83% / 88%；一直 5 万是 73% / 83% / 90%，一直 20 万是 75% / 78% / 81%）。"""
+    if ratio <= 0 or gap is None or gap <= 0:
+        return boss
+    best = boss
+    for stake in STAKES:
+        if stake <= boss:
+            continue
+        need = stake * ratio
+        if gap >= need or (stake == have and gap >= need * _KEEP_SHARE):
             best = stake
     return best
 
@@ -713,14 +739,14 @@ REASONS = (OFF, MISFIT, IDLE, OTHERS, UNSURE, QUIET, BOSS, POOR, DRAGON, BACK)
 
 
 def wanted(state: HudState, t: float, *, low: int, boss: int, bankroll: int, boss_up: bool,
-           dragon: int | None = None) -> tuple[int, str]:
+           dragon: int | None = None, room: int | None = None) -> tuple[int, str]:
     """现在应使用的倍率，以及原因。dragon：龙头在场时打它的倍率（不在场为 None）。它先于别的规则，不看桌上
     有没有别人；比低倍率高时和大怪的倍率一样要余额够，不够就退到够得着的一档。余额够不够按 balance_left 算：
-    最后确认的余额减去之后点出去的。"""
+    最后确认的余额减去之后点出去的。room：当日亏损线还让点多大的一下（None：没有这条线），比它大的档不用。"""
     if dragon is not None:
         if dragon <= low:
             return dragon, DRAGON
-        return affordable(dragon, low, state.balance_left(t), bankroll, have=state.stake), DRAGON
+        return affordable(dragon, low, state.balance_left(t), bankroll, have=state.stake, room=room), DRAGON
     alone = state.alone(t)
     if alone is None:
         return low, UNSURE
@@ -728,7 +754,7 @@ def wanted(state: HudState, t: float, *, low: int, boss: int, bankroll: int, bos
         return low, OTHERS
     if not boss_up:
         return low, QUIET
-    best = affordable(boss, low, state.balance_left(t), bankroll, have=state.stake)
+    best = affordable(boss, low, state.balance_left(t), bankroll, have=state.stake, room=room)
     return best, BOSS if best > low or boss <= low else POOR
 
 

@@ -20,6 +20,8 @@ const CONFIG: WhackConfigWire = {
   stop_gain_pct: 0,
   stop_loss_wan: 0,
   stop_loss_pct: 0,
+  day_gain_wan: 0,
+  day_loss_wan: 0,
   appear_frames: 2,
   appear_ms: 120,
   vanish_frames: 3,
@@ -57,6 +59,7 @@ const CONFIG: WhackConfigWire = {
   stake_boss: 1000,
   stake_dragon: 100,
   stake_bankroll: 1700,
+  stake_chase: 0,
   stake_method: 'arrows',
   class_roles: {
     小怪打掉: 'kill_self', 小怪被抢: 'kill_other', 龙: 'skip', 龙头: 'boss', 白熊: 'boss', 龙龟: 'boss', 狮子: 'boss',
@@ -93,6 +96,8 @@ export const WHACK_CONFIG: WhackConfigResponseWire = {
     stop_gain_pct: [0, 10000],
     stop_loss_wan: [0, 10000000],
     stop_loss_pct: [0, 100],
+    day_gain_wan: [0, 10000000],
+    day_loss_wan: [0, 10000000],
     appear_frames: [1, 30],
     appear_ms: [0, 3000],
     vanish_frames: [1, 60],
@@ -121,6 +126,7 @@ export const WHACK_CONFIG: WhackConfigResponseWire = {
     lowconf_max_frames: [1, 5000],
     uncertain_max_frames: [1, 5000],
     stake_bankroll: [10, 1000000],
+    stake_chase: [0, 100000],
   },
   classes: [],
 }

@@ -1,5 +1,6 @@
 import {
-  balanceStopText, bossFree, bossNet, moneyText, percent, sessionGain, signedWhole, type WhackAutoStop, type WhackSession,
+  balanceStopText, bossFree, bossNet, dayText, moneyText, percent, sessionGain, signedWhole, type WhackAutoStop,
+  type WhackSession,
 } from '../../entities/whack'
 import { formatDuration } from '../../shared/lib'
 
@@ -27,7 +28,10 @@ function bossNote(shown: WhackSession, running: boolean, stopProfit: number): st
   return parts.join(' · ')
 }
 
-/** 盈亏怎么来的：本金，占本金多少；点击中设了按余额自动停的话，到哪儿停。 */
+/**
+ * 盈亏怎么来的：本金，占本金多少；这个号今天的起点和今天的净盈亏（同一个号今天更早打过、或者设了当日的两条时）；
+ * 点击中设了按余额自动停的话，到哪儿停。
+ */
 function gainNote(shown: WhackSession, running: boolean, autoStop: WhackAutoStop): string {
   const start = shown.balanceStart
   const gain = sessionGain(shown)
@@ -35,6 +39,8 @@ function gainNote(shown: WhackSession, running: boolean, autoStop: WhackAutoStop
   if (gain !== null && start !== null && start > 0 && gain !== 0) {
     parts.push(`${gain < 0 ? '−' : '+'}${percent(Math.abs(gain) / start, 1)}`)
   }
+  const day = dayText(shown, running ? autoStop.dayLossWan : 0, running ? autoStop.dayGainWan : 0)
+  if (day) parts.push(day)
   const stops = running ? balanceStopText(autoStop) : ''
   if (stops) parts.push(stops)
   return parts.join(' · ')
@@ -81,7 +87,8 @@ export function SessionFigures({ session, last, stopProfit, autoStop }: {
       <Figure label="盈亏" value={gain !== null ? moneyText(gain, true) : '—'}
         title={'余额比本金多（少）了多少：本金是开始点击后第一次读到的余额（画面左下角），余额是点击期间最近读到的，'
           + '停止后是停止时的。小怪、大怪、钥匙都算在里面。「参数 → 点击 → 自动停止」设了赚、亏多少就停的话，'
-          + '到了就自动停止点击'}
+          + '到了就自动停止点击。「今天起点」是这个号今天（北京时间）最早读到的余额，当日赚、亏多少就停和它比：'
+          + '同一个号今天更早打过（停下以后控件一直看得见，或者余额接得上）就从那一场开头算，对不上时那两条就不准'}
         note={shown ? gainNote(shown, session !== null, autoStop) : stops || '余额 − 本金'} />
       <Figure label="大怪盈亏" value={shown ? signedWhole(bossNet(shown)) : '—'}
         title={'大怪赚了多少个倍率：本次点击里我们打掉的大怪读到的倍数加起来，减去击打数（一下花一个倍率）。'

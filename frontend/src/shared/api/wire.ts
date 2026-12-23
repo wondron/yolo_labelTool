@@ -602,6 +602,16 @@ export type WhackConfigWire = {
   stop_loss_wan: number
   /** 自动停止：余额比本金少了本金的百分之多少就停；0：不用这一条。 */
   stop_loss_pct: number
+  /**
+   * 自动停止：余额比这个号今天的起点（北京时间零点起第一次读到的余额，同一个号今天的几场合起来算）多出多少万就停；
+   * 0：不用这一条。
+   */
+  day_gain_wan: number
+  /**
+   * 自动停止：这个号今天的净亏再点一下就到多少万时停，会让净亏到它的点击不发；设了它又读不了余额时不让开始点击；
+   * 0：不用这一条。
+   */
+  day_loss_wan: number
   appear_frames: number
   appear_ms: number
   vanish_frames: number
@@ -668,6 +678,11 @@ export type WhackConfigWire = {
   stake_dragon: WhackStakeValueWire
   /** The balance has to be this many times a stake for it to be played at. */
   stake_bankroll: number
+  /**
+   * 追分：离最近的一条「赚了就停」还差的金币够得上「倍率 × 这个数」的最高一档，就是独自打大怪时的倍率（不低于
+   * stake_boss）；0：不用，一直是 stake_boss。
+   */
+  stake_chase: number
   stake_method: WhackStakeMethodWire
   class_roles: Record<string, WhackClassRoleWire>
   /** By class name: how long an animal of it stays up when nobody knocks it out (ms); 0: not known. */
@@ -828,6 +843,15 @@ export type WhackSessionWire = {
   balance_start?: number | null
   /** 点击期间最近读到的余额（停止后是停止时的）；还没读到为 null。旧后端没有 */
   balance?: number | null
+  /**
+   * 这个号今天（北京时间）的起点：当日赚、亏多少就停和它比。没换号、或者本金接得上今天更早某一场结束时的余额，就是
+   * 今天最早那一场开头的余额；点着点着过了零点，换成那时的余额；还没读到余额为 null。旧后端没有
+   */
+  day_start?: number | null
+  /** day_start 是今天哪一场开头的余额；null：就是这一场的。旧后端没有 */
+  day_first?: number | null
+  /** day_start 是零点那一刻的余额（那一场零点前就开始了）。旧后端没有 */
+  day_midnight?: boolean
 }
 
 export type WhackSlotWire = {
@@ -1186,6 +1210,9 @@ export type WhackStatusWire = {
   stop_gain_pct?: number
   stop_loss_wan?: number
   stop_loss_pct?: number
+  /** 现在设的当日赚、亏多少万就停（和这个号今天的起点比）；0：不用那一种。旧后端没有 */
+  day_gain_wan?: number
+  day_loss_wan?: number
   store_error: string | null
 }
 

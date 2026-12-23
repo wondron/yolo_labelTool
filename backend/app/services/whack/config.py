@@ -136,6 +136,8 @@ LIMITS: dict[str, tuple[float, float]] = {
     "stop_gain_pct": (0, 10000),
     "stop_loss_wan": (0, 10_000_000),
     "stop_loss_pct": (0, 100),
+    "day_gain_wan": (0, 10_000_000),
+    "day_loss_wan": (0, 10_000_000),
     "appear_frames": (1, 30),
     "appear_ms": (0, 3000),
     "vanish_frames": (1, 60),
@@ -164,6 +166,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "lowconf_max_frames": (1, 5000),
     "uncertain_max_frames": (1, 5000),
     "stake_bankroll": (10, 1_000_000),
+    "stake_chase": (0, 100_000),
 }
 
 
@@ -198,6 +201,16 @@ class WhackConfig:
     stop_gain_pct: int = 0
     stop_loss_wan: int = 0
     stop_loss_pct: int = 0
+    # 自动停止，按「这个号今天」算的两种（app.services.whack.dayline；0：不用这一种）：和这个号今天的起点比，
+    # 不和本金比。起点是这个号今天（北京时间零点起）第一次读到的余额：这一场开始时的余额接得上今天更早某一场结束时
+    # 的，就沿着往回找；接不上就是这一场的本金；过了零点换成零点时的余额。
+    # day_gain_wan：今天净赚到这么多万就停。day_loss_wan：今天的净亏再点一下就到这么多万时停，而且不发会让净亏
+    # 到它的点击（按确认的余额减去还没扣在里面的点击算，发之前最近 3 秒发出的都当成还没扣；余额、倍率说不准时
+    # 不点；设了它又读不了余额时不让开始）。
+    # 游戏的规矩是一个号一天净亏到 2 亿，号里的分数就用不了了（2026-12-22 用户说的）：填得比 2 亿小一点，留出
+    # 余量（过 1 亿的余额只精确到 1 万，扣款过了 3 秒才到画面上的点击会算漏）
+    day_gain_wan: int = 0
+    day_loss_wan: int = 0
     # 去抖：地鼠在这么多连续帧中被看到且跨越这么长时间才算出现；消失同理
     appear_frames: int = 2
     appear_ms: int = 120
@@ -272,6 +285,11 @@ class WhackConfig:
     # 大怪每花 1 块约回 1.19，凯利是每下押余额的 0.12%，取一半；返还只有估计区间的下限 1.05 时
     # 余额不赚不亏，押满凯利（约 850）就会缩。170 万起押 1,000，1700 万起押 1 万（stake_boss 允许的话）
     stake_bankroll: int = 1700
+    # 追分（hud.chased；0：不用，打大怪一直是 stake_boss）：离最近的一条「赚了就停」（stop_gain_wan、stop_gain_pct、
+    # day_gain_wan）还差多少金币，够得上「倍率 × stake_chase」的最高一档就是打大怪的倍率，不低于 stake_boss；
+    # 照样要余额够 stake_bankroll 倍、不过当日亏损线。一条「赚了就停」都没设时没有目标，不升档。800 是
+    # 2026-12-23 用动态规划挑的：游戏的总回本在 0.98–1.02 之间说不准，它在哪一种下都最多比最好的打法低 2 个点左右
+    stake_chase: int = 0
     stake_method: StakeMethod = "arrows"
     class_roles: dict[str, ClassRole] = field(default_factory=lambda: dict(DEFAULT_ROLES))
     class_life_ms: dict[str, int] = field(default_factory=lambda: dict(DEFAULT_LIFETIMES_MS))

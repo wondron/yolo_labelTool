@@ -236,7 +236,7 @@ describe('the choices', () => {
 describe('自动倍率', () => {
   it('has its switch, its two stakes and its number on one page, how to change the stake under another heading', () => {
     expect(PARAM_SECTIONS.stake.map(section => [section.stake, section.fields.map(field => field.key)]))
-      .toEqual([['rule', ['stakeBankroll']], ['method', []]])
+      .toEqual([['rule', ['stakeBankroll', 'stakeChase']], ['method', []]])
     const others = [...PARAM_SECTIONS.tap, ...PARAM_SECTIONS.judge, ...PARAM_SECTIONS.picture]
     expect(others.some(section => section.stake)).toBe(false)
   })
