@@ -22,7 +22,7 @@ function stateOf(remote: Partial<typeof REMOTE>, link: string): WhackRemoteState
   return state
 }
 
-describe('飞书遥控的设置', () => {
+describe('飞书机器人的设置', () => {
   it('reads the settings, the link, who waits to be allowed, what was heard and what can be said', () => {
     const state = toWhackRemoteState({
       ok: true, remote: REMOTE, link: LINK, commands: COMMANDS,
@@ -45,7 +45,29 @@ describe('飞书遥控的设置', () => {
       ],
       unsent: null,
       commands: COMMANDS,
+      // 通知另外配置的旧后端：状态里没有通知这一块
+      notify: null,
+      notified: null,
     })
+  })
+
+  it('reads the notices with it: what was said to the robot, and how the last one went', () => {
+    const notify = { enabled: true, chat: { group: true, by: '老板' }, on_stop: true, on_error: false, boss_net_threshold: 300 }
+    const notified = { at: '2026-12-18T21:30:05', kind: 'stop', ok: false, error: '机器人不在那个群里了：把它重新拉进群' }
+    const state = toWhackRemoteState({ ok: true, remote: REMOTE, link: LINK, recent: [], commands: [], notify, notified })
+    expect(state?.notify).toEqual({
+      enabled: true, chat: { group: true, by: '老板' }, onStop: true, onError: false, bossNetThreshold: 300,
+    })
+    expect(state?.notified).toEqual(notified)
+    // 还没定会话、还没发过
+    const fresh = toWhackRemoteState({
+      ok: true, remote: REMOTE, link: LINK, notify: { ...notify, chat: null }, notified: null,
+    })
+    expect([fresh?.notify?.chat, fresh?.notified]).toEqual([null, null])
+    // 读不懂的通知：当没有，机器人的设置照样能用
+    const odd = toWhackRemoteState({ ok: true, remote: REMOTE, link: LINK, notify: { enabled: 'yes' }, notified: { kind: 'later' } })
+    expect([odd?.notify, odd?.notified]).toEqual([null, null])
+    expect(odd?.remote.users).toHaveLength(2)
   })
 
   it('reads an answer that could not be sent, and puts it into words', () => {
@@ -100,7 +122,7 @@ describe('飞书遥控的设置', () => {
   })
 
   it('puts the link and a person into words', () => {
-    expect(linkText({ state: 'off', error: null, since: '' })).toBe('没开：不连飞书，不收指令')
+    expect(linkText({ state: 'off', error: null, since: '' })).toBe('没开：不连飞书，不收指令，也不发通知')
     expect(linkText({ state: 'connecting', error: null, since: '' })).toBe('正在连飞书…')
     expect(linkText({ state: 'connected', error: null, since: '2026-12-18T22:30:00' }))
       .toBe('连着飞书，可以发指令了（12-18 22:30 起）')

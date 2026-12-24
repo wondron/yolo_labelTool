@@ -1,109 +1,103 @@
 import { useState } from 'react'
-import { BellRing, CircleHelp, LoaderCircle, Save, Send } from 'lucide-react'
+import { BellRing, LoaderCircle, Send } from 'lucide-react'
 import {
-  FEISHU_WEBHOOK_PREFIX, MAX_BOSS_NET_THRESHOLD, putWhackNotify, secretProblem, sentText, testWhackNotify, webhookProblem,
-  type WhackNotify, type WhackNotifyState,
+  getWhackRemote, notifyChatText, remoteStage, sentText, testWhackNotify, type WhackNotify, type WhackRemoteState,
 } from '../../entities/whack'
 import { errorMessage } from '../../shared/api'
-import { Field, OutcomeLine, Pill, Toggle, type Outcome } from './parts'
-import { notifySummary } from './status'
+import { OutcomeLine, Pill, type Outcome } from './parts'
+import { notifySummary, sentKey } from './status'
 
-/** 会发消息的几种情况：以后多一种，在这里加一行（后端的设置里也要有这一项）。 */
-const EVENTS: readonly { key: 'onStop' | 'onError'; title: string; detail: string }[] = [
-  { key: 'onStop', title: '自动停止点击时', detail: '发送一条本场总结，汇报实际用时、盈亏金额、起止余额、点击数和停止原因。' },
-  { key: 'onError', title: '点击中出错、设备断开时', detail: '点击失败、手机连接断了、循环出错' },
-]
+/** 通知的一项：现在怎么样，在飞书里说哪一句改它。 */
+interface Fact {
+  key: string
+  title: string
+  /** 现在的样子。 */
+  value: string
+  /** 这一项现在起作用；关着、还没定的显示得淡一些。 */
+  on: boolean
+  /** 它是什么、说哪一句改它。 */
+  note: string
+}
+
+/** 通知的每一项。以后多一种通知，在这里加一行（后端的设置和指令里也要有这一项）。 */
+function factsOf(notify: WhackNotify): Fact[] {
+  const threshold = notify.bossNetThreshold
+  const step = threshold || 300
+  const each = step.toLocaleString('zh-CN')
+  return [
+    {
+      key: 'chat', title: '发到哪里', on: notify.chat !== null,
+      value: notify.chat ? notifyChatText(notify.chat) : '还没定',
+      note: notify.chat
+        ? '要换一个会话：在那个会话里对机器人说「通知 开」。'
+        : '允许的人给机器人发的第一条指令在哪个会话里，就发到哪个会话；也可以在要收通知的会话里说「通知 开」。',
+    },
+    {
+      key: 'enabled', title: '通知', on: notify.enabled,
+      value: notify.enabled ? '开着' : '关着：什么都不发',
+      note: notify.enabled ? '全都不要了，说「通知 关」。' : '要打开，在要收通知的会话里说「通知 开」。',
+    },
+    {
+      key: 'boss-net', title: '大怪盈亏提醒', on: threshold > 0,
+      value: threshold > 0 ? `每多赚或多亏 ${each} 提醒一次` : '关着',
+      note: `本次大怪盈亏（倍数 − 击打数）每到新的一档（±${each}、±${(step * 2).toLocaleString('zh-CN')}……）提醒一次，只通知、不停止点击。`
+        + (threshold > 0 ? '要改说「盈亏提醒 500」（数字自己定），不要了说「盈亏提醒 关」。' : '要打开，说「盈亏提醒 300」（数字自己定）。'),
+    },
+    {
+      key: 'stop', title: '自动停止点击时', on: notify.onStop,
+      value: notify.onStop ? '发一条本场总结' : '不发',
+      note: `总结里有实际用时、盈亏金额、起止余额、点击数和停止原因。${notify.onStop ? '不要了，说「停止通知 关」。' : '要打开，说「停止通知 开」。'}`,
+    },
+    {
+      key: 'error', title: '点击中出错、设备断开时', on: notify.onError,
+      value: notify.onError ? '发一条' : '不发',
+      note: `点击失败、手机连接断了、循环出错。${notify.onError ? '不要了，说「出错通知 关」。' : '要打开，说「出错通知 开」。'}`,
+    },
+  ]
+}
+
+/** 现在为什么发不了测试通知；发得了为 null。和后端查的一样、先后也一样。 */
+function testBlocked(state: WhackRemoteState, notify: WhackNotify): string | null {
+  if (remoteStage(state) < 2) return '机器人没开着：先在「机器人」里填好凭据、打开它。'
+  if (!notify.enabled) return '通知关着：先在飞书里对机器人说「通知 开」。'
+  if (notify.chat === null) return '还没定发到哪个会话：先在飞书里给机器人发一句话。'
+  return null
+}
 
 /**
- * 「通知」：大怪盈亏达标、自动停止点击、点击中出错或设备断开时发到飞书群。地址、密钥和提醒阈值要点「保存」；
- * 「什么时候发」的开关点了就生效；「发一条测试」用正填着的地址和密钥，不用先保存。
+ * 「通知」：大怪盈亏达标、自动停止点击、点击中出错或设备断开时，机器人往飞书的会话里发一条消息。发到哪个会话、
+ * 哪几种要发，都是在飞书里对机器人说的；这张卡片只看：每一项现在怎么样、说哪一句改它。能点的只有「发一条测试通知」。
  */
-export function NotifyCard({ state, onState, onReload }: {
-  state: WhackNotifyState
-  onState: (next: WhackNotifyState) => void
-  /** 再读一次：没发出去的原因后端记成了「最近一次」。 */
-  onReload: () => void
+export function NotifyCard({ state, onState }: {
+  state: WhackRemoteState
+  onState: (next: WhackRemoteState) => void
 }) {
-  // 改了、还没保存的：没动过为 null
-  const [webhookEdit, setWebhookEdit] = useState<string | null>(null)
-  const [secretEdit, setSecretEdit] = useState<string | null>(null)
-  const [thresholdEdit, setThresholdEdit] = useState<string | null>(null)
-  const [busy, setBusy] = useState<'save' | 'test' | 'onStop' | 'onError' | null>(null)
-  const [outcome, setOutcome] = useState<Outcome | null>(null)
+  const [busy, setBusy] = useState(false)
+  // 刚点的那一下怎么样了，和那时的「最近一次」是哪一次（sentKey）
+  const [done, setDone] = useState<{ outcome: Outcome; sent: string } | null>(null)
 
-  const saved = state.notify
-  const webhook = webhookEdit ?? saved.feishuWebhook
-  const secret = secretEdit ?? saved.feishuSecret
-  const badWebhook = webhookProblem(webhook)
-  const badSecret = secretProblem(secret)
-  const thresholdText = thresholdEdit ?? String(saved.bossNetThreshold ?? 0)
-  const threshold = Number(thresholdText)
-  const badThreshold = /^\d+$/.test(thresholdText.trim()) && threshold <= MAX_BOSS_NET_THRESHOLD
-    ? null : `请输入 0 到 ${MAX_BOSS_NET_THRESHOLD.toLocaleString('zh-CN')} 之间的整数，填 0 关闭提醒。`
-  const example = threshold || 100
-  const thresholdHelp = threshold === 0 ? '填 0 关闭。例如填 100，' : '填 0 关闭。'
-  const invalidAddress = badWebhook !== null || badSecret !== null
-  const invalid = invalidAddress || badThreshold !== null
-  const patch: Partial<WhackNotify> = {}
-  if (webhook.trim() !== saved.feishuWebhook) patch.feishuWebhook = webhook
-  if (secret.trim() !== saved.feishuSecret) patch.feishuSecret = secret
-  const thresholdChanged = saved.bossNetThreshold !== undefined && (badThreshold !== null || threshold !== saved.bossNetThreshold)
-  if (badThreshold === null && thresholdChanged) patch.bossNetThreshold = threshold
-  const changed = badThreshold !== null || Object.keys(patch).length > 0
-  const off = webhook.trim() === ''
+  const notify = state.notify
   const summary = notifySummary(state)
-
-  function discard() {
-    setWebhookEdit(null)
-    setSecretEdit(null)
-    setThresholdEdit(null)
-    setOutcome(null)
-  }
-
-  async function save() {
-    if (busy !== null || invalid || !changed) return
-    setBusy('save')
-    setOutcome(null)
-    try {
-      const next = await putWhackNotify(patch)
-      onState(next)
-      discard()
-      setOutcome({ ok: true, text: next.notify.feishuWebhook === '' ? '已保存：地址空着，不会发消息' : '已保存，立即生效' })
-    } catch (error) {
-      setOutcome({ ok: false, text: errorMessage(error) })
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  async function toggle(key: 'onStop' | 'onError', title: string, checked: boolean) {
-    if (busy !== null) return
-    setBusy(key)
-    setOutcome(null)
-    try {
-      onState(await putWhackNotify(key === 'onStop' ? { onStop: checked } : { onError: checked }))
-      setOutcome({ ok: true, text: `「${title}」${checked ? '会发了' : '不发了'}` })
-    } catch (error) {
-      setOutcome({ ok: false, text: errorMessage(error) })
-    } finally {
-      setBusy(null)
-    }
-  }
+  const blocked = notify === null ? null : testBlocked(state, notify)
+  // 之后后端又发过别的通知：「最近一次」说的是那一条了，这一下的结果不再留着
+  const outcome = done && done.sent === sentKey(state.notified) ? done.outcome : null
 
   async function test() {
-    if (busy !== null || invalidAddress || off) return
-    setBusy('test')
-    setOutcome(null)
+    if (busy || notify === null || blocked !== null) return
+    setBusy(true)
+    setDone(null)
     try {
-      const next = await testWhackNotify(webhook, secret)
-      // 存着的设置没变；最近一次的结果是新的
-      onState({ ...state, last: next.last })
-      setOutcome({ ok: true, text: `测试消息已发出，去飞书群里看一下${changed ? '；收到了记得点「保存」' : ''}` })
+      const next = await testWhackNotify()
+      onState(next)
+      setDone({ outcome: { ok: true, text: '测试通知发出去了，去飞书里看一下' }, sent: sentKey(next.notified) })
     } catch (error) {
-      setOutcome({ ok: false, text: errorMessage(error) })
-      onReload()
+      const failed: Outcome = { ok: false, text: errorMessage(error) }
+      // 没发出去的原因后端记成了「最近一次」：再读一次。读不到就照现在的
+      const next = await getWhackRemote().catch(() => null)
+      if (next) onState(next)
+      setDone({ outcome: failed, sent: sentKey((next ?? state).notified) })
     } finally {
-      setBusy(null)
+      setBusy(false)
     }
   }
 
@@ -113,83 +107,48 @@ export function NotifyCard({ state, onState, onReload }: {
         <div className="fs-card-title">
           <BellRing size={17} aria-hidden="true" />
           <h2 id="fs-notify-title">通知</h2>
-          <span>电脑 → 飞书群</span>
+          <span>电脑 → 飞书</span>
         </div>
         <Pill tone={summary.tone}>{summary.label}</Pill>
       </header>
       <div className="fs-card-body">
-        <p className="fs-lead">大怪盈亏达到提醒线、自动停止点击、点击中出错或设备断开时，往飞书群里发一条消息。</p>
-
-        <details className="fs-howto" open={saved.feishuWebhook === ''}>
-          <summary><CircleHelp size={13} aria-hidden="true" />怎么拿到 Webhook 地址</summary>
-          <ol>
-            <li>在飞书里打开一个群（只有自己的群也行）：群设置 → 群机器人 → 添加机器人 → 自定义机器人。</li>
-            <li>安全设置选「自定义关键词」，关键词填「来财」（每条消息都以【来财】开头）；或者选「签名校验」，把密钥填到下面。</li>
-            <li>添加完成后复制 Webhook 地址，填到下面，点「发一条测试」；群里收到了再点「保存」。</li>
-          </ol>
-          <p>
-            {'找不到「自定义机器人」时，换一个只有本企业（团队）成员的群试试：有的群不让加。'
-              + '地址和密钥只存在这台电脑上；谁拿到地址都能往群里发消息，不要发给别人。'}
-          </p>
-        </details>
-
-        <Field id="fs-notify-webhook" type="url" label="Webhook 地址" value={webhook} edited={'feishuWebhook' in patch}
-          placeholder={`${FEISHU_WEBHOOK_PREFIX}…`} problem={badWebhook}
-          help={off ? '空着：不发消息。' : '飞书群自定义机器人的 Webhook 地址。清空就是不发。'}
-          onChange={value => { setWebhookEdit(value === saved.feishuWebhook ? null : value); setOutcome(null) }}
-          onEnter={() => void save()} />
-        <Field id="fs-notify-secret" label="签名密钥" value={secret} edited={'feishuSecret' in patch}
-          placeholder="没开「签名校验」就空着" problem={badSecret}
-          help="机器人的安全设置开了「签名校验」才要填；选的是「自定义关键词」就空着。"
-          onChange={value => { setSecretEdit(value === saved.feishuSecret ? null : value); setOutcome(null) }}
-          onEnter={() => void save()} />
-
-        {saved.bossNetThreshold === undefined ? (
-          <p className="fs-note">当前后端还不支持大怪盈亏提醒。结束本次点击后，重启后端并刷新页面即可设置。</p>
-        ) : (
-          <Field id="fs-notify-boss-net" label="大怪盈亏提醒阈值（次数）" value={thresholdText} edited={thresholdChanged}
-            inputMode="numeric" placeholder="0 表示关闭" problem={badThreshold}
-            help={`${thresholdHelp}本次大怪盈亏（倍数 − 击打数）每到新的一档（±${example}、±${example * 2}……）就提醒一次。跨多档合并发，回到同一档不重发。只通知，不停止点击。`}
-            onChange={value => { setThresholdEdit(value === String(saved.bossNetThreshold) ? null : value); setOutcome(null) }}
-            onEnter={() => void save()} />
-        )}
-
-        <div className="fs-actions">
-          <button type="button" className="mg-btn mg-small mg-secondary" disabled={busy !== null || invalidAddress || off}
-            title={off ? '先填 Webhook 地址' : '用上面正填着的地址和密钥发，不用先保存'} onClick={() => void test()}>
-            {busy === 'test' ? <LoaderCircle size={14} className="spin" /> : <Send size={14} />}发一条测试
-          </button>
-          <span className="fs-actions-end">
-            {changed && (
-              <button type="button" className="mg-btn mg-small mg-secondary" disabled={busy !== null} onClick={discard}>
-                放弃
-              </button>
-            )}
-            <button type="button" className="mg-btn mg-small mg-primary" disabled={busy !== null || invalid || !changed}
-              onClick={() => void save()}>
-              {busy === 'save' ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}保存
-            </button>
-          </span>
-        </div>
-
-        <h3 className="fs-sub">什么时候发</h3>
-        <div className="fs-toggles">
-          {EVENTS.map(event => (
-            // 点了马上动：正在存的那一项先显示成要改成的样子，存不成再回去
-            <Toggle key={event.key} title={event.title} detail={event.detail}
-              checked={busy === event.key ? !saved[event.key] : saved[event.key]}
-              disabled={busy !== null} busy={busy === event.key}
-              onChange={checked => void toggle(event.key, event.title, checked)} />
-          ))}
-        </div>
-        <p className="fs-note">
-          {'消息里有原因、这次点了多久多少下、余额从多少到多少、大怪盈亏。自己按的「停止」「急停」不发，没在点击时断开的也不发。'
-            + '发不出去不影响点击。'}
+        <p className="fs-lead">
+          大怪盈亏达到提醒线、自动停止点击、点击中出错或设备断开时，机器人往飞书的会话里发一条消息。发到哪里、哪几种要发，都在飞书里对机器人说；这里只看。
         </p>
 
+        {notify === null ? (
+          <p className="fs-note">没读到通知的设置：后端可能还是旧的，结束本次点击后重启后端，再刷新页面。</p>
+        ) : (
+          <>
+            <dl className="fs-facts" aria-label="通知现在的设置">
+              {factsOf(notify).map(fact => (
+                <div key={fact.key} className={`fs-fact${fact.on ? '' : ' fs-fact-off'}`}>
+                  <dt>{fact.title}</dt>
+                  <dd>
+                    <strong>{fact.value}</strong>
+                    <small>{fact.note}</small>
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            <p className="fs-note">
+              {'每条消息都以【来财】开头。自己按的「停止」「急停」不发，没在点击时断开的也不发；发不出去不影响点击。'
+                + '在飞书里对机器人说「通知」，它会把上面这些回给你。'}
+            </p>
+
+            <div className="fs-actions">
+              <button type="button" className="mg-btn mg-small mg-secondary" disabled={busy || blocked !== null}
+                aria-describedby={blocked !== null ? 'fs-notify-blocked' : undefined} onClick={() => void test()}>
+                {busy ? <LoaderCircle size={14} className="spin" /> : <Send size={14} />}发一条测试通知
+              </button>
+              {blocked !== null && <span className="fs-actions-why" id="fs-notify-blocked">{blocked}</span>}
+            </div>
+          </>
+        )}
+
         <OutcomeLine outcome={outcome} />
-        {state.last && (
-          <p className={`fs-last${state.last.ok ? '' : ' fs-bad'}`}>最近一次：{sentText(state.last)}</p>
+        {state.notified && (
+          <p className={`fs-last${state.notified.ok ? '' : ' fs-bad'}`}>最近一次：{sentText(state.notified)}</p>
         )}
       </div>
     </section>

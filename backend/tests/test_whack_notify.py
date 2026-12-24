@@ -1,5 +1,6 @@
-"""把打地鼠的事发到飞书：飞书机器人的请求怎么写（app.clients.feishu）、设置和排队发送
-（app.services.whack.notify）、页面用的三个接口，以及引擎什么时候发（大怪盈亏达标、自动停止、点击中出错）。
+"""把来财的事发到飞书：真去发请求的那一步（feishu._post）、设置和排队发送（app.services.whack.notify）、页面读
+通知的设置和发测试通知的接口，以及引擎什么时候发（大怪盈亏达标、自动停止、点击中出错）。通知由收指令的那个机器人发到
+和它对话的会话里：往一个会话发消息的接口怎么调、对话里改通知设置的那几句话，在 tests.test_whack_remote。
 这里从不真的连飞书：发送那一步都换成了记下来的假的；真去发请求的那一步（FeishuPostCase）只让连本机。"""
 
 from __future__ import annotations
@@ -24,14 +25,22 @@ from app.clients import feishu
 from app.clients.feishu import FeishuError
 from app.services.whack.config import ConfigFiles
 from app.services.whack.engine import WhackEngine, _Session
-from app.services.whack.notify import PREFIX, BossNetAlerts, NotifyConfig, Notifier, notify_from_json, notify_problem
+from app.services.whack.notify import (
+    NO_CHAT,
+    PREFIX,
+    BossNetAlerts,
+    NotifyConfig,
+    Notifier,
+    notify_from_json,
+    notify_problem,
+)
 from tests.test_whack_api import WhackCase
 from tests.test_whack_stake import LONG, StakeCase
 from tests.whack_support import DOG, FAST_CONFIG, LION, SETTLED_NAMES, GameDetector, Spawn
 
-WEBHOOK = feishu.WEBHOOK_PREFIX + "0123abcd-4567-89ab-cdef-0123456789ab"
-OTHER = feishu.WEBHOOK_PREFIX + "ffffffff-ffff-ffff-ffff-ffffffffffff"
-OK = b'{"StatusCode":0,"StatusMessage":"success","code":0,"data":{},"msg":"success"}'
+CHAT = "oc_0123456789abcdef"  # 通知的会话（飞书的 chat_id）
+OTHER = "oc_ffffffffffffffff"
+OK = b'{"code":0,"data":{},"msg":"success"}'
 
 
 @contextmanager
@@ -49,107 +58,21 @@ class Outbox:
     """假的发送：记下要发的每一条；fail 不为空时，发的时候抛它。"""
 
     def __init__(self) -> None:
-        self.sent: list[tuple[str, str, str]] = []
+        self.sent: list[tuple[str, str]] = []  # (发到哪个会话, 消息)
         self.fail: str | None = None
         self.arrived = threading.Event()
 
-    def __call__(self, webhook: str, secret: str, text: str) -> None:
-        self.sent.append((webhook, secret, text))
+    def __call__(self, chat_id: str, text: str) -> None:
+        self.sent.append((chat_id, text))
         self.arrived.set()
         if self.fail is not None:
             raise FeishuError(self.fail)
 
-    def wait(self, count: int = 1, timeout: float = 5.0) -> list[tuple[str, str, str]]:
+    def wait(self, count: int = 1, timeout: float = 5.0) -> list[tuple[str, str]]:
         deadline = time.monotonic() + timeout
         while len(self.sent) < count and time.monotonic() < deadline:
             time.sleep(0.01)
         return self.sent
-
-
-class FeishuCase(unittest.TestCase):
-    def post(self, answer: bytes = OK):
-        calls: list[tuple[str, dict, dict, float]] = []
-
-        def post(url: str, body: bytes | None, headers: dict[str, str], timeout: float) -> bytes:
-            calls.append((url, json.loads(body.decode("utf-8")), headers, timeout))
-            return answer
-
-        return calls, post
-
-    def test_only_a_robot_webhook_of_feishu(self) -> None:
-        self.assertIsNone(feishu.webhook_problem(WEBHOOK))
-        for bad in ("", "abc", "http://open.feishu.cn/open-apis/bot/v2/hook/0123abcd-4567-89ab",
-                    "https://example.com/open-apis/bot/v2/hook/0123abcd-4567-89ab",
-                    "https://open.feishu.cn.example.com/open-apis/bot/v2/hook/0123abcd-4567-89ab",
-                    "https://open.feishu.cn/open-apis/im/v1/messages/0123abcd-4567-89ab",
-                    feishu.WEBHOOK_PREFIX, WEBHOOK + "?x=1", WEBHOOK + "/more", WEBHOOK + " ",
-                    WEBHOOK + "\nHost: example.com"):
-            with self.subTest(bad=bad):
-                self.assertIsNotNone(feishu.webhook_problem(bad))
-
-    def test_the_message_as_feishu_wants_it(self) -> None:
-        calls, post = self.post()
-        feishu.send_text(WEBHOOK, "", "【来财】测试", post=post)
-        [(url, body, headers, timeout)] = calls
-        self.assertEqual(url, WEBHOOK)
-        self.assertEqual(body, {"msg_type": "text", "content": {"text": "【来财】测试"}})  # 没开签名校验：不带签名
-        self.assertEqual((headers, timeout), ({}, feishu.TIMEOUT_S))
-
-    def test_signed_with_the_secret(self) -> None:
-        """对照值是另外用 openssl 算的：以「时间戳\\n密钥」为密钥，对空的内容算 HMAC-SHA256，再做 Base64。"""
-        sign = "J0suvZQ7pBIXibHw5hyQvuZiXVa3ct5lilLN472FoLk="
-        self.assertEqual(feishu.sign("abc123", 1700000000), sign)
-        calls, post = self.post()
-        feishu.send_text(WEBHOOK, "abc123", "x", post=post, now=lambda: 1700000000.9)
-        [(url, body, _, _)] = calls
-        self.assertEqual(url, WEBHOOK)  # 签名在请求体里，地址原样
-        self.assertEqual(body, {"timestamp": "1700000000", "sign": sign, "msg_type": "text", "content": {"text": "x"}})
-
-    def test_what_feishu_refuses_says_where_to_look(self) -> None:
-        for answer, said in (
-            (b'{"code":19024,"data":{},"msg":"Key Words Not Found"}', "把关键词设成「来财」"),
-            (b'{"code":19021,"data":{},"msg":"sign match fail or timestamp is not within one hour from current time"}',
-             "签名校验"),
-            (b'{"code":19022,"data":{},"msg":"Ip Not Allowed"}', "IP 白名单"),
-            # 2026-12-19 用编的地址实际问到的回答
-            (b'{"code":19001,"data":{},"msg":"param invalid: incoming webhook access token invalid"}', "Webhook 地址不对"),
-            (b'{"code":11232,"data":{},"msg":"frequency limited psm[lark.oapi.app_platform_runtime]appID[10]"}', "太频繁"),
-            (b'{"code":9499,"data":{},"msg":"too many request"}', "太频繁"),
-            (b'{"code":99999,"data":{},"msg":"key words not found in content"}', "关键词"),  # 没见过的 code：看那句话
-            (b'{"code":9499,"data":{},"msg":"Bad Request"}', "没有收下"),
-            (b'{"StatusCode":19024,"StatusMessage":"Key Words Not Found"}', "把关键词设成「来财」"),  # 旧的写法
-        ):
-            with self.subTest(answer=answer):
-                _, post = self.post(answer)
-                with self.assertRaises(FeishuError) as raised:
-                    feishu.send_text(WEBHOOK, "", "x", post=post)
-                self.assertIn(said, raised.exception.detail)
-                told = json.loads(answer)
-                self.assertIn(told.get("msg") or told["StatusMessage"], raised.exception.detail)  # 原话也在
-
-    def test_an_answer_in_the_old_wording_is_still_a_yes(self) -> None:
-        _, post = self.post(b'{"StatusCode":0,"StatusMessage":"success"}')
-        feishu.send_text(WEBHOOK, "", "x", post=post)
-
-    def test_no_way_through_and_answers_that_make_no_sense(self) -> None:
-        def unreachable(url: str, body: bytes | None, headers: dict[str, str], timeout: float) -> bytes:
-            raise urllib.error.URLError("timed out")
-
-        def refused(url: str, body: bytes | None, headers: dict[str, str], timeout: float) -> bytes:
-            raise urllib.error.HTTPError(url, 503, "Service Unavailable", None, None)  # type: ignore[arg-type]
-
-        for post, said in ((unreachable, "连不上飞书（timed out）"), (refused, "HTTP 503"), (self.post(b"<html>")[1], "看不懂"),
-                           (self.post(b"[]")[1], "看不懂"), (self.post(b"{}")[1], "看不懂")):
-            with self.subTest(said=said):
-                with self.assertRaises(FeishuError) as raised:
-                    feishu.send_text(WEBHOOK, "", "x", post=post)
-                self.assertIn(said, raised.exception.detail)
-
-    def test_nothing_is_posted_to_another_address(self) -> None:
-        calls, post = self.post()
-        with self.assertRaises(FeishuError):
-            feishu.send_text("https://example.com/hook", "", "x", post=post)
-        self.assertEqual(calls, [])
 
 
 FEISHU = ("open.feishu.cn", 443)
@@ -193,7 +116,7 @@ class FeishuPostCase(unittest.TestCase):
     def unreachable(self) -> None:
         """往飞书发一个请求，发不出去。"""
         with self.assertRaises(urllib.error.URLError):
-            feishu._post(WEBHOOK, b"{}", {}, 2.0)
+            feishu._post(feishu.MESSAGES_URL, b"{}", {}, 2.0)
 
     def serve(self, status: int = 200) -> tuple[int, list[str]]:
         """本机上开一个 HTTP 服务（只听 127.0.0.1）：对每个请求都这样回答，记下请求行里的地址。"""
@@ -315,32 +238,50 @@ class FeishuPostCase(unittest.TestCase):
 
 
 class NotifyConfigCase(unittest.TestCase):
-    def test_off_until_there_is_a_webhook(self) -> None:
+    def test_nothing_until_a_chat_is_known(self) -> None:
         config = NotifyConfig()
-        self.assertEqual((config.on_stop, config.on_error), (True, True))
+        self.assertEqual((config.enabled, config.on_stop, config.on_error, config.active), (True, True, True, False))
         self.assertFalse(config.wants("stop") or config.wants("error") or config.wants("test"))
-        config = NotifyConfig(feishu_webhook=WEBHOOK, on_error=False)
+        config = NotifyConfig(chat_id=CHAT, on_error=False)
+        self.assertTrue(config.active)
         self.assertEqual((config.wants("stop"), config.wants("error"), config.wants("test")), (True, False, True))
         self.assertFalse(config.wants("boss_net"))
         self.assertFalse(NotifyConfig(boss_net_threshold=100).wants("boss_net"))
-        self.assertTrue(NotifyConfig(feishu_webhook=WEBHOOK, boss_net_threshold=100).wants("boss_net"))
+        self.assertTrue(NotifyConfig(chat_id=CHAT, boss_net_threshold=100).wants("boss_net"))
+        # 关了：哪一种都不发
+        off = NotifyConfig(enabled=False, chat_id=CHAT, boss_net_threshold=100)
+        self.assertFalse(off.active or off.wants("stop") or off.wants("error") or off.wants("boss_net")
+                         or off.wants("test"))
 
     def test_what_cannot_be_saved(self) -> None:
         self.assertIsNone(notify_problem(NotifyConfig()))
-        self.assertIsNone(notify_problem(NotifyConfig(feishu_webhook=WEBHOOK, feishu_secret="k3yabc")))
-        self.assertIn("open.feishu.cn", notify_problem(NotifyConfig(feishu_webhook="https://example.com/x")))
-        self.assertIn("签名密钥", notify_problem(NotifyConfig(feishu_webhook=WEBHOOK, feishu_secret="k3y abc")))
-        self.assertIn("签名密钥", notify_problem(NotifyConfig(feishu_secret="S" * 201)))
+        self.assertIsNone(notify_problem(NotifyConfig(chat_id=CHAT, chat_group=True, chat_by="老板")))
+        self.assertIn("会话", notify_problem(NotifyConfig(chat_id="oc 123")))
+        self.assertIn("会话", notify_problem(NotifyConfig(chat_id="o" * 101)))
+        self.assertIn("名字", notify_problem(NotifyConfig(chat_id=CHAT, chat_by="王" * 101)))
+        for threshold in (-1, 1_000_001, 1.5, True):
+            with self.subTest(threshold=threshold):
+                self.assertIn("阈值", notify_problem(NotifyConfig(boss_net_threshold=threshold)))  # type: ignore[arg-type]
 
     def test_read_from_the_file(self) -> None:
         self.assertEqual(notify_from_json(None), NotifyConfig())
         self.assertEqual(notify_from_json([1]), NotifyConfig())
-        read = notify_from_json({"feishu_webhook": f"  {WEBHOOK}\n", "on_stop": False, "on_error": "yes", "more": 1})
-        self.assertEqual(read, NotifyConfig(feishu_webhook=WEBHOOK, on_stop=False, on_error=True))
+        read = notify_from_json({"chat_id": f"  {CHAT}\n", "chat_by": " 老板 ", "on_stop": False, "on_error": "yes",
+                                 "more": 1})
+        self.assertEqual(read, NotifyConfig(chat_id=CHAT, chat_by="老板", on_stop=False, on_error=True))
         self.assertEqual(notify_from_json({"boss_net_threshold": True}, read), read)
-        # 地址不是飞书的：整份不要，不往别处发
-        self.assertEqual(notify_from_json({"feishu_webhook": "https://example.com/x", "on_stop": False}),
-                         NotifyConfig())
+        self.assertEqual(notify_from_json(read.to_json()), read)
+        # 会话的 ID 不像样：整份不要
+        self.assertEqual(notify_from_json({"chat_id": "oc 123", "on_stop": False}), NotifyConfig())
+
+    def test_a_file_of_the_first_version_keeps_what_still_means_something(self) -> None:
+        """第一版是往飞书群自定义机器人的 Webhook 发：地址和签名密钥现在用不着了，哪几种要发、提醒线照旧。"""
+        old = {"feishu_webhook": "https://open.feishu.cn/open-apis/bot/v2/hook/0123abcd-4567-89ab-cdef-0123456789ab",
+               "feishu_secret": "k3yabc", "on_stop": True, "on_error": False, "boss_net_threshold": 300}
+        read = notify_from_json(old)
+        self.assertEqual(read, NotifyConfig(on_error=False, boss_net_threshold=300))
+        self.assertNotIn("feishu_webhook", read.to_json())
+        self.assertFalse(read.active)  # 还没定发到哪个会话：等第一条指令
 
 
 class BossNetAlertsCase(unittest.TestCase):
@@ -381,21 +322,24 @@ class NotifierCase(unittest.TestCase):
         self.addCleanup(notifier.close, 2.0)
         return notifier
 
-    def test_nothing_is_sent_without_a_webhook(self) -> None:
+    def saved(self) -> dict:
+        return json.loads((self.directory / "notify.json").read_text(encoding="utf-8"))
+
+    def test_nothing_is_sent_until_a_chat_is_known(self) -> None:
         self.assertFalse(self.notifier.post("stop", "停了"))
         time.sleep(0.1)
         self.assertEqual(self.outbox.sent, [])
         self.assertIsNone(self.notifier.last)
 
     def test_posted_messages_are_sent_in_order_by_another_thread(self) -> None:
-        self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK, feishu_secret="k3yabc"))
+        self.notifier.update(chat_id=CHAT)
         gate = threading.Event()
         threads: list[str] = []
 
-        def slow(webhook: str, secret: str, text: str) -> None:
+        def slow(chat_id: str, text: str) -> None:
             threads.append(threading.current_thread().name)
             gate.wait(5.0)
-            self.outbox(webhook, secret, text)
+            self.outbox(chat_id, text)
 
         self.notifier.send = slow
         started = time.monotonic()
@@ -403,20 +347,33 @@ class NotifierCase(unittest.TestCase):
         self.assertTrue(self.notifier.post("error", "第二条"))
         self.assertLess(time.monotonic() - started, 0.5)  # 没有等发送
         gate.set()
-        self.assertEqual(self.outbox.wait(2), [(WEBHOOK, "k3yabc", PREFIX + "第一条"), (WEBHOOK, "k3yabc", PREFIX + "第二条")])
+        self.assertEqual(self.outbox.wait(2), [(CHAT, PREFIX + "第一条"), (CHAT, PREFIX + "第二条")])
         self.assertEqual(set(threads), {"whack-notify"})
         self.notifier.close(2.0)
         last = self.notifier.last
         self.assertEqual((last.kind, last.ok, last.error), ("error", True, None))
 
     def test_only_the_kinds_that_are_wanted(self) -> None:
-        self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK, on_stop=False))
+        self.notifier.update(chat_id=CHAT, on_stop=False)
         self.assertFalse(self.notifier.post("stop", "停了"))
         self.assertTrue(self.notifier.post("error", "出错了"))
-        self.assertEqual([text for _, _, text in self.outbox.wait()], [PREFIX + "出错了"])
+        self.assertEqual([text for _, text in self.outbox.wait()], [PREFIX + "出错了"])
+
+    def test_nothing_is_sent_while_switched_off_or_while_the_robot_is_off(self) -> None:
+        self.notifier.update(chat_id=CHAT, enabled=False)
+        self.assertFalse(self.notifier.post("stop", "停了"))
+        self.notifier.update(enabled=True)
+        self.notifier.ready = lambda: False  # 机器人关着（或凭据没填）
+        self.assertFalse(self.notifier.post("stop", "停了"))
+        time.sleep(0.1)
+        self.assertEqual(self.outbox.sent, [])
+        self.assertIsNone(self.notifier.last)  # 不发，也不算发不出去
+        self.notifier.ready = lambda: True
+        self.assertTrue(self.notifier.post("stop", "停了"))
+        self.assertEqual(self.outbox.wait(), [(CHAT, PREFIX + "停了")])
 
     def test_a_message_that_fails_is_remembered_and_the_next_one_still_goes(self) -> None:
-        self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
+        self.notifier.update(chat_id=CHAT)
         self.outbox.fail = "连不上飞书"
         with logs_on(), self.assertLogs("whack.notify", level="WARNING") as logs:
             self.notifier.post("stop", "第一条")
@@ -432,10 +389,10 @@ class NotifierCase(unittest.TestCase):
         self.assertTrue(self.notifier.last.ok)
 
     def test_too_many_waiting_are_dropped_not_waited_for(self) -> None:
-        self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
+        self.notifier.update(chat_id=CHAT)
         gate = threading.Event()
         self.addCleanup(gate.set)
-        self.notifier.send = lambda webhook, secret, text: (gate.wait(5.0), self.outbox(webhook, secret, text))[1]
+        self.notifier.send = lambda chat_id, text: (gate.wait(5.0), self.outbox(chat_id, text))[1]
         started = time.monotonic()
         accepted = [self.notifier.post("stop", f"第 {index} 条") for index in range(40)]
         self.assertLess(time.monotonic() - started, 1.0)
@@ -444,7 +401,7 @@ class NotifierCase(unittest.TestCase):
         self.assertLessEqual(sum(accepted), 21)  # 正在发的一条，加上排着的 20 条
 
     def test_threshold_alerts_leave_room_for_a_stop_report(self) -> None:
-        self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK, boss_net_threshold=1))
+        self.notifier.update(chat_id=CHAT, boss_net_threshold=1)
         gate = threading.Event()
         self.addCleanup(gate.set)
         self.notifier.send = lambda *args: (gate.wait(5), self.outbox(*args))
@@ -453,70 +410,117 @@ class NotifierCase(unittest.TestCase):
         self.assertTrue(self.notifier.post("stop", "本场总结"))
         gate.set()
         self.notifier.close()
-        self.assertEqual(self.outbox.sent[-1][2], PREFIX + "本场总结")
+        self.assertEqual(self.outbox.sent[-1][1], PREFIX + "本场总结")
 
-    def test_a_test_message_goes_now_with_what_is_given(self) -> None:
-        """「发一条测试」用页面上填的，不看存着的（这里存着的是空的），也不改它。"""
-        self.notifier.test(WEBHOOK, "k3yabc")
-        [(webhook, secret, text)] = self.outbox.sent
-        self.assertEqual((webhook, secret), (WEBHOOK, "k3yabc"))
+    def test_a_test_message_goes_now_to_the_chat(self) -> None:
+        with self.assertRaises(FeishuError) as raised:  # 还没定发到哪个会话
+            self.notifier.test()
+        self.assertEqual(raised.exception.detail, NO_CHAT)
+        self.assertEqual(self.outbox.sent, [])
+        self.notifier.update(chat_id=CHAT)
+        self.notifier.test()  # 回来的时候已经发完了
+        [(chat_id, text)] = self.outbox.sent
+        self.assertEqual(chat_id, CHAT)
         self.assertTrue(text.startswith("【来财】测试消息"))
         self.assertEqual((self.notifier.last.kind, self.notifier.last.ok), ("test", True))
-        self.assertEqual(self.notifier.config, NotifyConfig())
-        self.outbox.fail = "关键词不对"
+        self.outbox.fail = "机器人不在那个群里了"
         with self.assertRaises(FeishuError):
-            self.notifier.test(WEBHOOK, "")
-        self.assertEqual((self.notifier.last.ok, self.notifier.last.error), (False, "关键词不对"))
+            self.notifier.test()
+        self.assertEqual((self.notifier.last.ok, self.notifier.last.error), (False, "机器人不在那个群里了"))
 
     def test_the_settings_are_kept_in_their_own_file(self) -> None:
-        config = NotifyConfig(feishu_webhook=WEBHOOK, feishu_secret="k3yabc", on_error=False, boss_net_threshold=100)
         with logs_on(), self.assertLogs("whack.notify", level="INFO") as logs:
-            self.notifier.set_config(config)
-        # 地址和密钥不进日志
-        self.assertNotIn("0123abcd", "\n".join(logs.output))
-        self.assertNotIn("k3yabc", "\n".join(logs.output))
-        self.assertEqual(json.loads((self.directory / "notify.json").read_text(encoding="utf-8")), config.to_json())
+            config = self.notifier.update(chat_id=CHAT, chat_group=True, chat_by="老板", on_error=False,
+                                          boss_net_threshold=100)
+        self.assertIn("通知设置已更改：开着，发到一个群，自动停止时通知，出错时不通知，大怪盈亏每 100 提醒一次",
+                      "\n".join(logs.output))
+        self.assertEqual(config, NotifyConfig(chat_id=CHAT, chat_group=True, chat_by="老板", on_error=False,
+                                              boss_net_threshold=100))
+        self.assertEqual(self.notifier.config, config)
+        self.assertEqual(self.saved(), config.to_json())
         self.assertFalse((self.directory / "config.json").exists())
         self.assertEqual(self.make().config, config)  # 重启以后还在
 
+    def test_changes_that_make_no_sense_change_nothing(self) -> None:
+        self.notifier.update(chat_id=CHAT, boss_net_threshold=100)
+        for changes in ({"boss_net_threshold": -1}, {"boss_net_threshold": 1_000_001}, {"chat_id": "oc 1"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.notifier.update(**changes)
+        self.assertEqual(self.notifier.config, NotifyConfig(chat_id=CHAT, boss_net_threshold=100))
+        self.assertEqual(self.saved(), self.notifier.config.to_json())
+
+    def test_the_first_chat_is_taken_and_then_kept(self) -> None:
+        """名单上的人第一次给机器人发指令的会话就是通知的会话；定了以后别的会话来的指令不动它。"""
+        self.assertTrue(self.notifier.adopt(CHAT, group=False, by="老板"))
+        self.assertEqual(self.notifier.config, NotifyConfig(chat_id=CHAT, chat_by="老板"))
+        self.assertFalse(self.notifier.adopt(OTHER, group=True, by="小王"))
+        self.assertEqual(self.notifier.config.chat_id, CHAT)
+        self.assertEqual(self.saved()["chat_id"], CHAT)
+        # 换了一个飞书应用：原来的会话不再用，下一条指令重新定
+        self.assertTrue(self.notifier.forget_chat())
+        self.assertFalse(self.notifier.forget_chat())
+        self.assertEqual(self.notifier.config, NotifyConfig())
+        self.assertFalse(self.notifier.adopt("", group=False, by="老板"))  # 消息里没带会话的 ID
+        self.assertTrue(self.notifier.adopt(OTHER, group=True, by="王" * 300))
+        config = self.notifier.config
+        self.assertEqual((config.chat_id, config.chat_group, len(config.chat_by)), (OTHER, True, 100))
+
+    def test_a_chat_is_not_taken_while_switched_off(self) -> None:
+        self.notifier.update(enabled=False)
+        self.assertFalse(self.notifier.adopt(CHAT, group=False, by="老板"))
+        self.assertEqual(self.notifier.config, NotifyConfig(enabled=False))
+
+    def test_the_file_of_the_first_version_is_kept_aside_before_it_is_written_over(self) -> None:
+        old = json.dumps({"feishu_webhook": "https://open.feishu.cn/open-apis/bot/v2/hook/0123abcd-4567-89ab",
+                          "feishu_secret": "k3yabc", "on_stop": True, "on_error": True, "boss_net_threshold": 300})
+        (self.directory / "notify.json").write_text(old, encoding="utf-8")
+        notifier = self.make()
+        self.assertEqual(notifier.config, NotifyConfig(boss_net_threshold=300))
+        self.assertFalse((self.directory / "notify.v1.json").exists())  # 只读不写：还没动它
+        notifier.adopt(CHAT, group=False, by="老板")
+        self.assertEqual((self.directory / "notify.v1.json").read_text(encoding="utf-8"), old)
+        self.assertEqual(self.saved(), NotifyConfig(chat_id=CHAT, chat_by="老板", boss_net_threshold=300).to_json())
+        notifier.update(boss_net_threshold=500)  # 留下的是第一版的那一份，不是后来的
+        self.assertEqual((self.directory / "notify.v1.json").read_text(encoding="utf-8"), old)
+
     def test_closing_waits_for_what_is_already_queued(self) -> None:
-        self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
-        self.notifier.send = lambda webhook, secret, text: (time.sleep(0.2), self.outbox(webhook, secret, text))[1]
+        self.notifier.update(chat_id=CHAT)
+        self.notifier.send = lambda chat_id, text: (time.sleep(0.2), self.outbox(chat_id, text))[1]
         self.notifier.post("stop", "第一条")
         self.notifier.post("stop", "第二条")
         self.notifier.close(5.0)
         self.assertEqual(len(self.outbox.sent), 2)
 
     def test_the_thread_that_sends_is_up_and_ready_before_the_first_message(self) -> None:
-        """开线程、备好连飞书要用的东西（TLS 上下文），这两件事都要别的线程等一下：填了地址就做，不留到点击中来了
-        第一条消息的时候。"""
+        """开线程、备好连飞书要用的东西（TLS 上下文），这两件事都要别的线程等一下：定了发到哪个会话就做，不留到
+        点击中来了第一条消息的时候。"""
         ready: list[threading.Thread] = []
         senders: list[threading.Thread] = []
         done = threading.Event()
         self.notifier.warm_up = lambda: (ready.append(threading.current_thread()), done.set())
         self.notifier.send = lambda *message: (senders.append(threading.current_thread()), self.outbox(*message))[1]
-        self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
+        self.notifier.adopt(CHAT, group=False, by="老板")
         self.assertTrue(done.wait(2.0))  # 一条消息还没有，已经备好了
         self.assertEqual([thread.name for thread in ready], ["whack-notify"])
         self.assertTrue(self.notifier.post("stop", "停了"))
         self.outbox.wait()
         self.assertEqual(senders, ready)  # 发它的就是早开着的那个线程，也没有再备一次
 
-    def test_a_webhook_saved_earlier_has_it_ready_from_the_start(self) -> None:
+    def test_a_chat_saved_earlier_has_it_ready_from_the_start(self) -> None:
         done = threading.Event()
         with mock.patch.object(feishu, "tls_context", side_effect=lambda: done.set()) as warm_up:
-            self.make()  # 没有地址：什么都不用备
+            self.make()  # 还没定发到哪个会话：什么都不用备
             time.sleep(0.1)
             warm_up.assert_not_called()
-            self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
-            self.make()  # 后端重启：地址在文件里
+            self.notifier.update(chat_id=CHAT)
+            self.make()  # 后端重启：会话在文件里
             self.assertTrue(done.wait(2.0))
             warm_up.assert_called_once_with()
 
     def test_what_cannot_be_made_ready_does_not_stop_the_sending(self) -> None:
         self.notifier.warm_up = mock.Mock(side_effect=RuntimeError("boom"))
         with logs_on(), self.assertLogs("whack.notify", level="ERROR"):
-            self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
+            self.notifier.update(chat_id=CHAT)
             self.assertTrue(self.notifier.post("stop", "停了"))
             self.assertEqual(len(self.outbox.wait()), 1)
 
@@ -524,7 +528,7 @@ class NotifierCase(unittest.TestCase):
         """循环的线程每一帧都读设置、有事就排消息：存设置的人卡在磁盘上的时候，这两件事照样马上回来。"""
         files = ConfigFiles(self.directory)
         notifier, outbox = self.make(files), self.outbox
-        notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
+        notifier.update(chat_id=CHAT)
         writing, go_on = threading.Event(), threading.Event()
         write = files.save_notify
 
@@ -534,108 +538,100 @@ class NotifierCase(unittest.TestCase):
             write(data)
 
         files.save_notify = slow  # type: ignore[method-assign]
-        changed = NotifyConfig(feishu_webhook=OTHER, on_error=False)
-        saver = threading.Thread(target=notifier.set_config, args=(changed,))
+        saver = threading.Thread(target=lambda: notifier.update(chat_id=OTHER, on_error=False))
         saver.start()
         self.addCleanup(saver.join, 5.0)
         self.addCleanup(go_on.set)
         self.assertTrue(writing.wait(2.0))
         started = time.monotonic()
-        self.assertEqual(notifier.config.feishu_webhook, WEBHOOK)  # 还没存好：用的还是原来的
+        self.assertEqual(notifier.config.chat_id, CHAT)  # 还没存好：用的还是原来的
         self.assertTrue(notifier.post("stop", "停了"))
         self.assertLess(time.monotonic() - started, 0.5)
         go_on.set()
         saver.join(5.0)
+        changed = NotifyConfig(chat_id=OTHER, on_error=False)
         self.assertEqual(notifier.config, changed)
-        self.assertEqual(json.loads((self.directory / "notify.json").read_text(encoding="utf-8")), changed.to_json())
-        self.assertEqual([webhook for webhook, _, _ in outbox.wait()], [WEBHOOK])  # 排上时是哪个地址就发到哪个
+        self.assertEqual(self.saved(), changed.to_json())
+        self.assertEqual([chat_id for chat_id, _ in outbox.wait()], [CHAT])  # 排上时定的是哪个会话就发到哪个
 
     def test_settings_that_cannot_be_written_change_nothing(self) -> None:
         files = ConfigFiles(self.directory)
         notifier = self.make(files)
         files.save_notify = mock.Mock(side_effect=OSError("disk full"))  # type: ignore[method-assign]
         with self.assertRaises(OSError):
-            notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
+            notifier.update(chat_id=CHAT)
+        with self.assertRaises(OSError):
+            notifier.adopt(CHAT, group=False, by="老板")
         self.assertEqual(notifier.config, NotifyConfig())
         self.assertFalse(notifier.post("stop", "停了"))
 
 
 class NotifyApiCase(WhackCase):
+    """页面只读通知的设置（它们是在飞书里对机器人说的），再加一个「发一条测试通知」。"""
+
     def setUp(self) -> None:
         super().setUp()
         self.engine.notify.send = self.outbox = Outbox()
 
-    def test_off_at_first(self) -> None:
-        body = self.client.get("/api/whack/notify").json()
-        self.assertEqual(body["notify"], {"feishu_webhook": "", "feishu_secret": "", "on_stop": True,
-                                          "on_error": True, "boss_net_threshold": 0})
-        self.assertIsNone(body["last"])
-
-    def test_saved_and_kept_apart_from_the_tunables(self) -> None:
-        response = self.client.put("/api/whack/notify", json={"feishu_webhook": f" {WEBHOOK} ", "on_error": False,
-                                                              "boss_net_threshold": 100})
+    def read(self) -> dict:
+        response = self.client.get("/api/whack/remote")
         self.assertEqual(response.status_code, 200, response.text)
-        saved = {"feishu_webhook": WEBHOOK, "feishu_secret": "", "on_stop": True, "on_error": False,
-                 "boss_net_threshold": 100}
-        self.assertEqual(response.json()["notify"], saved)
-        # 只传要改的
-        self.assertEqual(self.client.put("/api/whack/notify", json={"feishu_secret": "k3yabc"}).json()["notify"],
-                         {**saved, "feishu_secret": "k3yabc"})
+        return response.json()
+
+    def test_on_with_no_chat_at_first(self) -> None:
+        body = self.read()
+        self.assertEqual(body["notify"], {"enabled": True, "chat": None, "on_stop": True, "on_error": True,
+                                          "boss_net_threshold": 0})
+        self.assertIsNone(body["notified"])
+
+    def test_what_was_said_to_the_robot_is_shown(self) -> None:
+        self.engine.notify.update(chat_id=CHAT, chat_group=True, chat_by="老板", on_error=False, boss_net_threshold=300)
+        body = self.read()
+        self.assertEqual(body["notify"], {"enabled": True, "chat": {"group": True, "by": "老板"}, "on_stop": True,
+                                          "on_error": False, "boss_net_threshold": 300})
+        self.assertNotIn(CHAT, json.dumps(body))  # 会话的 ID 页面用不着
         # 恢复默认参数不动它；参数里也没有它
         reset = self.client.delete("/api/whack/config")
         self.assertEqual(reset.status_code, 200, reset.text)
-        self.assertNotIn("feishu_webhook", reset.json()["config"])
-        self.assertEqual(self.client.get("/api/whack/notify").json()["notify"], {**saved, "feishu_secret": "k3yabc"})
-        # 地址清空：不发了
-        cleared = self.client.put("/api/whack/notify", json={"feishu_webhook": ""})
-        self.assertEqual(cleared.json()["notify"]["feishu_webhook"], "")
+        self.assertNotIn("boss_net_threshold", reset.json()["config"])
+        self.assertEqual(self.read()["notify"]["boss_net_threshold"], 300)
 
-    def test_what_cannot_be_saved(self) -> None:
-        for body in ({"feishu_webhook": "https://example.com/hook"}, {"feishu_webhook": "x" * 301},
-                     {"feishu_secret": "k3y abc"}, {"on_stop": "maybe"}, {"webhook": WEBHOOK}):
-            with self.subTest(body=body):
-                self.assertFails(self.client.put("/api/whack/notify", json=body), 422, "VALIDATION_ERROR")
-        self.assertEqual(self.client.get("/api/whack/notify").json()["notify"]["feishu_webhook"], "")
+    def test_they_are_not_changed_from_the_page(self) -> None:
+        """原来单独配置通知的那几个接口没有了，机器人的设置里也改不了通知的那几项。"""
+        self.assertEqual(self.client.get("/api/whack/notify").status_code, 404)
+        self.assertEqual(self.client.put("/api/whack/notify", json={"on_stop": False}).status_code, 404)
+        self.assertEqual(self.client.post("/api/whack/notify/test").status_code, 404)
+        self.assertFails(self.client.put("/api/whack/remote", json={"notify": {"on_stop": False}}), 422,
+                         "VALIDATION_ERROR")
+        self.assertTrue(self.engine.notify.config.on_stop)
 
-    def test_threshold_is_a_nonnegative_integer(self) -> None:
-        for value in (1_000_000, -1, 1.5, True, "100", 1_000_001, 0):
-            with self.subTest(value=value):
-                response = self.client.put("/api/whack/notify", json={"boss_net_threshold": value})
-                if value in (1_000_000, 0):
-                    self.assertEqual(response.json()["notify"]["boss_net_threshold"], value)
-                else:
-                    self.assertFails(response, 422, "VALIDATION_ERROR")
-                    self.assertEqual(self.engine.notify.config.boss_net_threshold, 1_000_000)
-
-    def test_a_test_message_with_what_is_typed_before_saving(self) -> None:
-        response = self.client.post("/api/whack/notify/test", json={"feishu_webhook": WEBHOOK, "feishu_secret": "k3yabc"})
+    def test_a_test_notification(self) -> None:
+        self.engine.notify.ready = lambda: True  # 机器人开着
+        self.engine.notify.update(chat_id=CHAT)
+        response = self.client.post("/api/whack/remote/notify/test")
         self.assertEqual(response.status_code, 200, response.text)
-        [(webhook, secret, text)] = self.outbox.sent
-        self.assertEqual((webhook, secret), (WEBHOOK, "k3yabc"))
+        [(chat_id, text)] = self.outbox.sent
+        self.assertEqual(chat_id, CHAT)
         self.assertIn("测试消息", text)
-        last = response.json()["last"]
+        last = response.json()["notified"]
         self.assertEqual((last["kind"], last["ok"], last["error"]), ("test", True, None))
-        self.assertEqual(response.json()["notify"]["feishu_webhook"], "")  # 试一下不等于保存
 
-    def test_a_test_message_with_what_is_saved(self) -> None:
-        self.client.put("/api/whack/notify", json={"feishu_webhook": WEBHOOK, "feishu_secret": "k3yabc"})
-        self.assertEqual(self.client.post("/api/whack/notify/test").status_code, 200)
-        self.assertEqual(self.client.post("/api/whack/notify/test", json={"feishu_webhook": OTHER}).status_code, 200)
-        self.assertEqual([(webhook, secret) for webhook, secret, _ in self.outbox.sent],
-                         [(WEBHOOK, "k3yabc"), (OTHER, "k3yabc")])
-
-    def test_a_test_message_that_cannot_go(self) -> None:
-        body = self.assertFails(self.client.post("/api/whack/notify/test"), 422, "VALIDATION_ERROR")
-        self.assertIn("还没有填", body["detail"])
-        self.assertFails(self.client.post("/api/whack/notify/test", json={"feishu_webhook": "https://example.com/x"}),
-                         422, "VALIDATION_ERROR")
+    def test_a_test_notification_that_cannot_go(self) -> None:
+        body = self.assertFails(self.client.post("/api/whack/remote/notify/test"), 422, "VALIDATION_ERROR")
+        self.assertIn("飞书机器人没开着", body["detail"])  # 没填凭据、没打开
+        self.engine.notify.ready = lambda: True
+        body = self.assertFails(self.client.post("/api/whack/remote/notify/test"), 422, "VALIDATION_ERROR")
+        self.assertEqual(body["detail"], NO_CHAT)
+        self.engine.notify.update(chat_id=CHAT, enabled=False)
+        body = self.assertFails(self.client.post("/api/whack/remote/notify/test"), 422, "VALIDATION_ERROR")
+        self.assertIn("通知关着", body["detail"])
         self.assertEqual(self.outbox.sent, [])
-        self.outbox.fail = "机器人的安全设置是「自定义关键词」"
-        body = self.assertFails(self.client.post("/api/whack/notify/test", json={"feishu_webhook": WEBHOOK}),
-                                502, "WHACK_NOTIFY_FAILED")
-        self.assertEqual(body["detail"], "机器人的安全设置是「自定义关键词」")
-        last = self.client.get("/api/whack/notify").json()["last"]
-        self.assertEqual((last["kind"], last["ok"], last["error"]), ("test", False, "机器人的安全设置是「自定义关键词」"))
+        self.engine.notify.update(enabled=True)
+        self.outbox.fail = "应用没有发消息的权限"
+        body = self.assertFails(self.client.post("/api/whack/remote/notify/test"), 502, "WHACK_NOTIFY_FAILED")
+        self.assertEqual(body["detail"], "应用没有发消息的权限")
+        last = self.read()["notified"]
+        self.assertEqual((last["kind"], last["ok"], last["error"]), ("test", False, "应用没有发消息的权限"))
 
 
 class StopReportCase(unittest.TestCase):
@@ -662,8 +658,12 @@ class NotifyEngineCase(StakeCase):
     def setUp(self) -> None:
         super().setUp()
         self.engine.notify.send = self.outbox = Outbox()
-        response = self.client.put("/api/whack/notify", json={"feishu_webhook": WEBHOOK})
-        self.assertEqual(response.status_code, 200, response.text)
+        self.engine.notify.ready = lambda: True  # 机器人开着
+        self.engine.notify.update(chat_id=CHAT)  # 通知的会话定了
+
+    def last(self) -> dict:
+        """页面上看到的最近一次发通知的结果。"""
+        return self.client.get("/api/whack/remote").json()["notified"]
 
     def play(self, script: list[Spawn], **config) -> tuple:
         game = self.game(script, stake=1000)
@@ -677,10 +677,10 @@ class NotifyEngineCase(StakeCase):
 
     def test_boss_net_notifies_both_ways_and_keeps_tapping(self) -> None:
         """先到 −3，再跳到 +119.4，继续点小狗。关闭另外两种通知不影响提醒。"""
-        self.client.put("/api/whack/notify", json={"boss_net_threshold": 3, "on_stop": False, "on_error": False})
+        self.engine.notify.update(boss_net_threshold=3, on_stop=False, on_error=False)
         _, session = self.play(self.LION_AND_DOG)
         self.wait_for(lambda status: status["session"]["boss_paid"] == 1, timeout=15)
-        [(_, _, loss), (_, _, gain)] = self.outbox.wait(2)
+        [(_, loss), (_, gain)] = self.outbox.wait(2)
         self.assertEqual(loss.splitlines()[0], "【来财】大怪盈亏提醒：当前 -3，已达提醒线 -3")
         self.assertEqual(gain.splitlines()[0], "【来财】大怪盈亏提醒：当前 +119，跨过 39 条提醒线（+3 至 +117，每 3 次一档）")
         self.assertIn("大怪盈亏 +119（倍数 123 − 击打 4）", gain)
@@ -688,29 +688,29 @@ class NotifyEngineCase(StakeCase):
         status = self.wait_for(lambda status: status["session"]["taps"] > taps)
         self.assertEqual(status["session"]["id"], session)
         self.assertEqual(len(self.outbox.sent), 2)
-        self.assertEqual(self.client.get("/api/whack/notify").json()["last"]["kind"], "boss_net")
+        self.assertEqual(self.last()["kind"], "boss_net")
 
     def test_boss_net_uses_live_settings_and_starts_fresh_each_session(self) -> None:
-        self.client.put("/api/whack/notify", json={"boss_net_threshold": 2})
+        self.engine.notify.update(boss_net_threshold=2)
         self.play([Spawn(0.3, -2, LION, 999, lifetime=LONG)])
         sent = self.outbox.wait(2)
-        self.assertIn("已达提醒线 -2", sent[0][2])
-        self.assertIn("已达提醒线 -4", sent[1][2])
-        self.client.put("/api/whack/notify", json={"boss_net_threshold": 0})
+        self.assertIn("已达提醒线 -2", sent[0][1])
+        self.assertIn("已达提醒线 -4", sent[1][1])
+        self.engine.notify.update(boss_net_threshold=0)
         self.wait_for(lambda status: status["session"]["boss_taps"] >= 7)
         self.assertEqual(self.client.post("/api/whack/stop").status_code, 200)
         self.assertEqual(len(self.outbox.sent), 2)
-        self.client.put("/api/whack/notify", json={"boss_net_threshold": 2})
+        self.engine.notify.update(boss_net_threshold=2)
         self.begin()
         self.assertEqual(len(self.outbox.wait(3)), 3)
-        self.assertIn("已达提醒线 -2", self.outbox.sent[-1][2])
+        self.assertIn("已达提醒线 -2", self.outbox.sent[-1][1])
 
     def test_boss_net_and_auto_stop_together_send_one_message(self) -> None:
-        self.client.put("/api/whack/notify", json={"boss_net_threshold": 100})
+        self.engine.notify.update(boss_net_threshold=100)
         self.play(self.LION_AND_DOG, stop_profit=119)
         self.wait_for(lambda status: status["session"] is None, timeout=15)
         self.engine.notify.close()
-        [(_, _, text)] = self.outbox.sent
+        [(_, text)] = self.outbox.sent
         self.assertIn("已自动停止点击", text)
         self.assertIn("大怪盈亏 +119", text)
 
@@ -718,8 +718,8 @@ class NotifyEngineCase(StakeCase):
         """狮子 4 下赢回 123.4 倍，设 119 就停：消息里是页面上的那句提示，和这次点击的数。"""
         self.play(self.LION_AND_DOG, stop_profit=119)
         status = self.wait_for(lambda status: status["session"] is None, timeout=15)
-        [(webhook, secret, text)] = self.outbox.wait()
-        self.assertEqual((webhook, secret), (WEBHOOK, ""))
+        [(chat_id, text)] = self.outbox.wait()
+        self.assertEqual(chat_id, CHAT)
         lines = text.split("\n")
         ended = status["last_session"]
         self.assertEqual(lines[0], f"【来财】自动停止 · 第 {ended['id']} 场总结")
@@ -732,7 +732,7 @@ class NotifyEngineCase(StakeCase):
         self.assertEqual(lines[8], "设备 fake phone")
         time.sleep(0.3)
         self.assertEqual(len(self.outbox.sent), 1)  # 只发一条
-        last = self.client.get("/api/whack/notify").json()["last"]
+        last = self.last()
         self.assertEqual((last["kind"], last["ok"]), ("stop", True))
 
     def test_auto_stop_reports_a_loss_in_coins_without_a_boss(self) -> None:
@@ -740,7 +740,7 @@ class NotifyEngineCase(StakeCase):
         self.wait_for(lambda status: status["session"]["balance_start"] == 843_000)
         game.table.balance = 600_000
         self.wait_for(lambda status: status["session"] is None)
-        [(_, _, report)] = self.outbox.wait()
+        [(_, report)] = self.outbox.wait()
         self.assertIn("本场盈亏 -243,000 金币（-28.83%）", report)
         self.assertIn("余额 843,000 → 600,000 金币", report)
         self.assertNotIn("大怪盈亏", report)
@@ -758,7 +758,7 @@ class NotifyEngineCase(StakeCase):
         self.wait_for(lambda status: status["session"]["taps"] >= 2, timeout=15)
         game.close()
         status = self.wait_for(lambda status: status["state"] == "error", timeout=15)
-        [(_, _, text)] = self.outbox.wait()
+        [(_, text)] = self.outbox.wait()
         lines = text.split("\n")
         self.assertEqual(lines[0], f"【来财】点击中出错，已经停下：{status['error']}")
         self.assertRegex(lines[1], r"^这次点了 \d+ 秒，[\d,]+ 下$")
@@ -772,12 +772,23 @@ class NotifyEngineCase(StakeCase):
         time.sleep(0.3)
         self.assertEqual(self.outbox.sent, [])
 
-    def test_only_what_is_ticked(self) -> None:
-        self.client.put("/api/whack/notify", json={"on_stop": False})
+    def test_only_what_is_wanted(self) -> None:
+        self.engine.notify.update(on_stop=False)
         self.play(self.LION_AND_DOG, stop_profit=119)
         self.wait_for(lambda status: status["session"] is None, timeout=15)
         time.sleep(0.3)
         self.assertEqual(self.outbox.sent, [])
+
+    def test_nothing_is_told_while_the_robot_is_off(self) -> None:
+        """机器人关着：有事也不发，照常停下；也不算发不出去。"""
+        self.engine.notify.ready = lambda: False
+        self.engine.notify.update(boss_net_threshold=3)
+        self.play(self.LION_AND_DOG, stop_profit=119)
+        status = self.wait_for(lambda status: status["session"] is None, timeout=15)
+        time.sleep(0.3)
+        self.assertEqual(self.outbox.sent, [])
+        self.assertEqual((status["state"], status["error"]), ("connected", None))
+        self.assertIsNone(self.last())
 
     def test_a_message_that_cannot_go_does_not_get_in_the_way(self) -> None:
         self.outbox.fail = "连不上飞书"
@@ -786,5 +797,5 @@ class NotifyEngineCase(StakeCase):
         self.outbox.wait()
         time.sleep(0.2)
         self.assertEqual((status["state"], status["error"]), ("connected", None))  # 照常停下，照常连着
-        last = self.client.get("/api/whack/notify").json()["last"]
+        last = self.last()
         self.assertEqual((last["kind"], last["ok"], last["error"]), ("stop", False, "连不上飞书"))

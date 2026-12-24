@@ -18,14 +18,14 @@ function stepDetail(index: number, state: WhackRemoteState): ReactNode {
     case 0:
       return (
         <p>
-          发通知的群机器人只能发、不能收，所以要另建一个应用。用电脑打开
+          用电脑打开
           <a href="https://open.feishu.cn/app" target="_blank" rel="noreferrer">飞书开放平台</a>
           {'的开发者后台：「创建企业自建应用」，在应用里「添加应用能力」加上「机器人」。再到「凭证与基础信息」里复制 '
             + 'App ID 和 App Secret，填到下面，点「保存」。飞书后台的菜单叫法可能和这里写的不完全一样。'}
         </p>
       )
     case 1:
-      return <p>打开下面的「打开遥控」。连接是这台电脑连出去的，不用公网地址；后端开着才收得到。</p>
+      return <p>打开下面的「打开机器人」。连接是这台电脑连出去的，不用公网地址；后端开着才收得到。</p>
     case 2:
       return (
         <p>
@@ -45,7 +45,7 @@ function stepDetail(index: number, state: WhackRemoteState): ReactNode {
             </li>
             <li>
               「权限管理」里开通「读取用户发给机器人的单聊消息」（<code>im:message.p2p_msg:readonly</code>）和
-              「以应用的身份发消息」（<code>im:message:send_as_bot</code>）。想在群里 @机器人 发指令，再开
+              「以应用的身份发消息」（<code>im:message:send_as_bot</code>，回话和通知都靠它）。想在群里 @机器人 发指令，再开
               「接收群聊中@机器人消息事件」（<code>im:message.group_at_msg:readonly</code>）；想让这里显示名字而不是一串
               ID，再开「获取用户基本信息」（<code>contact:user.base:readonly</code>）。
             </li>
@@ -53,7 +53,7 @@ function stepDetail(index: number, state: WhackRemoteState): ReactNode {
           </ol>
           <p>
             {'然后在飞书里搜到这个机器人，给它发一句「状态」。第一次它会回「还没有允许你」，这时下面「允许的人」里会出现你，'
-              + '点「允许」；以后你发的才算数。'}
+              + '点「允许」；以后你发的才算数。允许以后再发一句，这个会话就成了收通知的地方（要换地方，在别的会话里说「通知 开」）。'}
           </p>
         </>
       )
@@ -61,9 +61,10 @@ function stepDetail(index: number, state: WhackRemoteState): ReactNode {
 }
 
 /**
- * 「遥控」：在飞书里给机器人发一句话（「开始」「停止」「换房间」「倍率 5万」…），这台电脑照着做再回一句。机器人是飞书
- * 「企业自建应用」的机器人（用长连接收消息），和发通知的群机器人不是一个。凭据要点「保存」；开关、允许和移除点了就生效。
- * 只有「允许的人」发的才做：第一次发会被拒绝，这里出现他（应用能问到名字时是名字，不然是一串 ID），点「允许」。
+ * 「机器人」：在飞书里给机器人发一句话（「开始」「停止」「换房间」「倍率 5万」…），这台电脑照着做再回一句；来财的通知
+ * 也由它发到会话里（旁边的「通知」卡片）。机器人是飞书「企业自建应用」的机器人（用长连接收消息）。凭据要点「保存」；
+ * 开关、允许和移除点了就生效。只有「允许的人」发的才做：第一次发会被拒绝，这里出现他（应用能问到名字时是名字，
+ * 不然是一串 ID），点「允许」。
  */
 export function RemoteCard({ state, onState }: {
   state: WhackRemoteState
@@ -121,10 +122,16 @@ export function RemoteCard({ state, onState }: {
     setSecretEdit(null)
   }
 
+  /** 换了一个应用，原来定的通知会话后端不再用：存完说一声要重新定。 */
+  function rechosen(next: WhackRemoteState): string {
+    return state.notify?.chat && next.notify && next.notify.chat === null
+      ? '；换了一个应用，通知发到哪里要重新定：给新的机器人发一句话' : ''
+  }
+
   async function save() {
     if (invalid || emptied || !changed) return
     const ok = await run('save', () => putWhackRemote(patch),
-      next => next.remote.enabled ? '已保存，正在用新的凭据连飞书' : '已保存')
+      next => `${next.remote.enabled ? '已保存，正在用新的凭据连飞书' : '已保存'}${rechosen(next)}`)
     if (ok) forget()
   }
 
@@ -132,7 +139,7 @@ export function RemoteCard({ state, onState }: {
   async function turn(on: boolean) {
     if (on && (invalid || !filled)) return
     const ok = await run('switch', () => putWhackRemote(on ? { ...patch, enabled: true } : { enabled: false }),
-      () => on ? '已打开，正在连飞书' : '已关掉：不连飞书，不收指令')
+      next => on ? `已打开，正在连飞书${rechosen(next)}` : '已关掉：不连飞书，不收指令，也不发通知')
     if (ok && on) forget()
   }
 
@@ -142,23 +149,25 @@ export function RemoteCard({ state, onState }: {
   }
 
   const switchDetail = saved.enabled
-    ? '后端开着就连着飞书，收到允许的人发来的指令就照做。'
+    ? '后端开着就连着飞书，收到允许的人发来的指令就照做，通知也由它发。关了两样都不做。'
     : !filled ? '先填上面的 App ID 和 App Secret。'
       : invalid ? '上面填的还不对。'
-        : `打开后这台电脑连上飞书，收到允许的人发来的指令就照做${changed ? '；上面改的会一起保存' : ''}。`
+        : `打开后这台电脑连上飞书，收到允许的人发来的指令就照做，通知也由它发${changed ? '；上面改的会一起保存' : ''}。`
 
   return (
     <section className="mg-panel fs-card" aria-labelledby="fs-remote-title">
       <header className="mg-panel-heading">
         <div className="fs-card-title">
           <MessageSquareReply size={17} aria-hidden="true" />
-          <h2 id="fs-remote-title">遥控</h2>
-          <span>飞书 → 电脑</span>
+          <h2 id="fs-remote-title">机器人</h2>
+          <span>飞书 ⇄ 电脑</span>
         </div>
         <Pill tone={summary.tone}>{summary.label}</Pill>
       </header>
       <div className="fs-card-body">
-        <p className="fs-lead">在飞书里给机器人发一句话（「开始」「停止」「换房间」「倍率 5万」…），这台电脑照着做，再回一句结果。</p>
+        <p className="fs-lead">
+          在飞书里给机器人发一句话（「开始」「停止」「换房间」「倍率 5万」…），这台电脑照着做，再回一句结果；来财的通知也由它发到你和它的会话里。
+        </p>
 
         <div className="fs-steps-box">
           <button type="button" className="fs-steps-head" aria-expanded={open} aria-controls="fs-remote-steps"
@@ -194,7 +203,7 @@ export function RemoteCard({ state, onState }: {
           onEnter={() => void save()} />
         <Field id="fs-remote-secret" label="App Secret" value={appSecret} edited={'appSecret' in patch}
           placeholder="和 App ID 在同一页上" problem={badSecret}
-          help={emptied && changed ? '遥控开着：要清空凭据，先把遥控关掉。' : '同一页上的 App Secret。只存在这台电脑上，不要发给别人。'}
+          help={emptied && changed ? '机器人开着：要清空凭据，先把它关掉。' : '同一页上的 App Secret。只存在这台电脑上，不要发给别人。'}
           onChange={value => { setSecretEdit(value === saved.appSecret ? null : value); setOutcome(null) }}
           onEnter={() => void save()} />
         {changed && (
@@ -212,7 +221,7 @@ export function RemoteCard({ state, onState }: {
 
         <div className="fs-toggles">
           {/* 点了马上动：正在存的时候先显示成要改成的样子，存不成再回去 */}
-          <Toggle title="打开遥控" detail={switchDetail} checked={busy === 'switch' ? !saved.enabled : saved.enabled}
+          <Toggle title="打开机器人" detail={switchDetail} checked={busy === 'switch' ? !saved.enabled : saved.enabled}
             busy={busy === 'switch'}
             disabled={busy !== null || (!saved.enabled && (invalid || !filled))} onChange={on => void turn(on)} />
         </div>
@@ -249,7 +258,7 @@ export function RemoteCard({ state, onState }: {
         {saved.users.length === 0 ? (
           <p className="fs-note">
             {pending ? '还没有允许任何人。'
-              : '还没有允许任何人：谁发的指令都不做。打开遥控并连上以后，在飞书里给机器人发一句话，这里会出现「允许」。'}
+              : '还没有允许任何人：谁发的指令都不做。打开机器人并连上以后，在飞书里给它发一句话，这里会出现「允许」。'}
           </p>
         ) : (
           <ul className="fs-users">

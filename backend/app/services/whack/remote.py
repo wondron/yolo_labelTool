@@ -1,8 +1,9 @@
-"""用飞书给打地鼠发指令（遥控）：在飞书里给机器人发一句话，这边照着做，再回一句结果。
+"""在飞书里和来财说话（遥控和通知）：给机器人发一句话，这边照着做，再回一句结果；有事它也在这个对话里说。
 
 机器人是飞书「企业自建应用」的机器人，用长连接收消息（app.clients.feishu_ws）：连接是这台电脑连出去的，
-不用公网地址；回话走开放接口（app.clients.feishu.App）。它和发通知用的群机器人（app.services.whack.notify）
-是两回事：那个只能发，这个能收。
+不用公网地址；回话、主动发消息走开放接口（app.clients.feishu.App）。通知（自动停止了、点击中出了错、大怪盈亏
+到了提醒线）也由它发：什么时候发、发到哪个会话的设置和发送在 app.services.whack.notify，这里认改那些设置的
+几句话（「通知 开」「盈亏提醒 300」…），并且把名单上的人第一次发指令的那个会话定成通知的会话。
 
 谁的话才算数：设置里「允许的人」名单上的，按飞书给的 open_id 认人。名单外的人发来的一概不做，只记下
 最近一个，页面上可以点「允许」把他加进名单。默认关着。隔了两分钟以上才送到的指令不做（后端没开时发的「开始」，
@@ -35,6 +36,7 @@ from app.clients.feishu_ws import BotMessage, WsClient
 from app.core import errors
 from app.services.whack.config import ConfigFiles, config_problem
 from app.services.whack.hud import STAKES
+from app.services.whack.notify import MAX_BOSS_NET_THRESHOLD, MAX_CHAT_BY, NotifyConfig
 
 logger = logging.getLogger("whack.remote")
 
@@ -86,6 +88,12 @@ COMMANDS: tuple[Spec, ...] = (
     Spec("倍率", "大怪倍率 20万", "改自动倍率打大怪用的那一档"),
     Spec("倍率", "龙头倍率 100", "改龙头在场时用的那一档"),
     Spec("倍率", "自动倍率 开", "打开自动倍率；「自动倍率 关」关掉"),
+    Spec("通知", "通知", "看通知的设置：开没开、发到哪个会话、哪几种会发"),
+    Spec("通知", "通知 开", "打开通知，之后发到说这句话的会话；「通知 关」关掉"),
+    Spec("通知", "盈亏提醒 300", "大怪盈亏每多赚或多亏 300 提醒一次；「盈亏提醒 关」关掉"),
+    Spec("通知", "停止通知 开", "自动停止后发本场总结；「停止通知 关」不发"),
+    Spec("通知", "出错通知 开", "点击中出错、设备断开时发一条；「出错通知 关」不发"),
+    Spec("通知", "测试通知", "往通知的会话发一条测试消息"),
 )
 
 HELP = "能发的指令：\n" + "\n".join(f"{spec.usage} —— {spec.what}" for spec in COMMANDS)
@@ -131,7 +139,7 @@ def remote_problem(config: RemoteConfig) -> str | None:
     if len(config.app_secret) > MAX_APP or _spaced(config.app_secret):
         return "App Secret 是一串字母和数字，中间没有空格"
     if config.enabled and not (config.app_id and config.app_secret):
-        return "要打开遥控，先填飞书应用的 App ID 和 App Secret"
+        return "要打开机器人，先填飞书应用的 App ID 和 App Secret"
     if len(config.users) > MAX_USERS:
         return f"允许的人最多 {MAX_USERS} 个"
     seen: set[str] = set()
@@ -165,7 +173,7 @@ def remote_from_json(data: Any) -> RemoteConfig:
     )
     problem = remote_problem(config)
     if problem is not None:
-        logger.warning("忽略存着的遥控设置：%s", problem)
+        logger.warning("忽略存着的飞书机器人设置：%s", problem)
         return RemoteConfig()
     return config
 
@@ -177,7 +185,9 @@ def remote_from_json(data: Any) -> RemoteConfig:
 class Command:
     """一句话被认成的指令。kind：help、status、connect、disconnect、start、stop、estop、flows、flow（arg 是动作的
     名字）、cancel、stake（arg 是倍率）、config_stake（arg 是（参数名, 倍率））、stake_auto（arg 是开还是关）、
-    bad_amount（倍率没看懂）、unknown。"""
+    bad_amount（倍率没看懂）、notify（看通知的设置）、notify_on（arg 是开还是关）、notify_kind（arg 是（通知设置里的
+    名字, 开还是关））、notify_boss_net（arg 是大怪盈亏每多少提醒一次，0 关掉）、notify_test、bad_threshold（每多少
+    提醒一次没看懂）、unknown。"""
 
     kind: str
     arg: Any = None
@@ -187,7 +197,9 @@ class Command:
 _KIND_TEXT = {
     "help": "帮助", "status": "状态", "connect": "连接", "disconnect": "断开", "start": "开始", "stop": "停止",
     "estop": "急停", "flows": "列出动作", "flow": "执行动作", "cancel": "停止动作", "stake": "调倍率",
-    "config_stake": "改自动倍率的一档", "stake_auto": "开关自动倍率", "bad_amount": "倍率没看懂", "unknown": "没看懂",
+    "config_stake": "改自动倍率的一档", "stake_auto": "开关自动倍率", "bad_amount": "倍率没看懂",
+    "notify": "看通知的设置", "notify_on": "开关通知", "notify_kind": "开关一种通知", "notify_boss_net": "改大怪盈亏提醒",
+    "notify_test": "测试通知", "bad_threshold": "每多少提醒一次没看懂", "unknown": "没看懂",
 }
 _WORDS = {
     "帮助": "help", "help": "help", "?": "help", "？": "help", "指令": "help", "菜单": "help",
@@ -199,13 +211,34 @@ _WORDS = {
     "急停": "estop",
     "停止动作": "cancel", "取消动作": "cancel",
     "动作": "flows", "动作列表": "flows",
+    "通知": "notify", "通知设置": "notify",
+    "测试通知": "notify_test", "通知测试": "notify_test",
 }
 # 自动倍率用的那几档：说法 → 参数名
 STAKE_FIELDS = {"小怪倍率": "stake_low", "平时倍率": "stake_low", "大怪倍率": "stake_boss", "龙头倍率": "stake_dragon"}
+# 通知整个开关的另外几种说法（「通知 开」「通知 关」之外）
+_NOTIFY_SWITCH = {"打开通知": True, "开启通知": True, "开通知": True, "关闭通知": False, "关掉通知": False, "关通知": False}
+# 通知里能单独开关的两种：说法 → 通知设置里的名字
+NOTIFY_FIELDS = {"停止通知": "on_stop", "自动停止通知": "on_stop", "出错通知": "on_error", "错误通知": "on_error"}
+# 那两种开了、关了各是什么意思
+_NOTIFY_KINDS = {
+    "on_stop": ("自动停止后发本场总结", "自动停止后不发总结"),
+    "on_error": ("点击中出错、设备断开时发一条", "点击中出错、设备断开时不发"),
+}
+_BOSS_NET_WORDS = ("大怪盈亏提醒", "盈亏提醒")
+_BAD_THRESHOLD = f"每多少提醒一次要是 1 到 {MAX_BOSS_NET_THRESHOLD:,} 之间的整数（「盈亏提醒 关」关掉）"
 _ON = ("开", "打开", "开启", "on")
 _OFF = ("关", "关闭", "关掉", "off")
 _AMOUNT = re.compile(r"(\d+(?:\.\d+)?)\s*(万|w|千|k)?", re.IGNORECASE)
 _UNITS = {"万": 10_000, "w": 10_000, "千": 1_000, "k": 1_000}
+
+
+def _flag(text: str) -> bool | None:
+    """「开」「打开」「on」→ True，「关」「关掉」「off」→ False；别的为 None。"""
+    word = text.strip().lower()
+    if word in _ON:
+        return True
+    return False if word in _OFF else None
 
 
 def amount(text: str) -> int | None:
@@ -219,8 +252,8 @@ def amount(text: str) -> int | None:
 
 
 def parse(text: str, flow_names: Sequence[str] = ()) -> Command:
-    """一句话 → 指令。自带的词（「停止」「急停」…）先认，再看是不是哪个动作的名字，最后才当成「倍率 …」那几种：
-    动作起了和自带的词一样的名字时，用「动作 名字」来叫。"""
+    """一句话 → 指令。自带的词（「停止」「急停」「通知」…）先认，再看是不是哪个动作的名字，最后才当成「倍率 …」
+    「通知 …」那几种：动作起了和自带的词一样的名字时，用「动作 名字」来叫。"""
     line = " ".join(text.split())
     if not line:
         return Command("help")
@@ -237,15 +270,31 @@ def parse(text: str, flow_names: Sequence[str] = ()) -> Command:
             value = amount(line[len(said):])
             return Command("bad_amount") if value is None else Command("config_stake", (name, value))
     if line.startswith("自动倍率"):
-        flag = line[len("自动倍率"):].strip().lower()
-        if flag in _ON:
-            return Command("stake_auto", True)
-        if flag in _OFF:
-            return Command("stake_auto", False)
-        return Command("unknown", line)
+        flag = _flag(line[len("自动倍率"):])
+        return Command("unknown", line) if flag is None else Command("stake_auto", flag)
     if line.startswith("倍率"):
         value = amount(line[len("倍率"):])
         return Command("bad_amount") if value is None else Command("stake", value)
+    switch = _NOTIFY_SWITCH.get(line)
+    if switch is not None:
+        return Command("notify_on", switch)
+    for said, name in NOTIFY_FIELDS.items():
+        if line.startswith(said):
+            flag = _flag(line[len(said):])
+            return Command("unknown", line) if flag is None else Command("notify_kind", (name, flag))
+    for said in _BOSS_NET_WORDS:
+        if line.startswith(said):
+            rest = line[len(said):]
+            if _flag(rest) is False:
+                return Command("notify_boss_net", 0)
+            value = amount(rest)
+            return Command("bad_threshold") if value is None else Command("notify_boss_net", value)
+    if line.startswith("通知"):
+        rest = line[len("通知"):].strip()
+        flag = _flag(rest)
+        if flag is not None:
+            return Command("notify_on", flag)
+        return Command("notify_test") if rest == "测试" else Command("unknown", line)
     return Command("unknown", line)
 
 
@@ -254,6 +303,7 @@ _MEANINGS = {
     "connect": "连接设备", "disconnect": "断开设备",
     "start": "开始点击", "stop": "停止点击", "estop": "急停：马上停下并断开设备",
     "flows": "列出有哪些动作", "cancel": "停下正在执行的动作",
+    "notify": "回一段通知的设置：开没开、发到哪个会话、哪几种会发", "notify_test": "往通知的会话发一条测试消息",
 }
 
 
@@ -280,7 +330,52 @@ def explain(command: Command, flow_names: Sequence[str] = ()) -> tuple[bool, str
         return True, "打开自动倍率" if arg else "关掉自动倍率"
     if kind == "bad_amount":
         return False, "没看懂倍率是多少：写成「倍率 5万」或「倍率 50000」这样"
+    if kind == "notify_on":
+        return True, "打开通知，之后发到说这句话的会话" if arg else "关掉通知：之后什么都不发"
+    if kind == "notify_kind":
+        name, on = arg
+        return True, _NOTIFY_KINDS[name][0 if on else 1]
+    if kind == "notify_boss_net":
+        if arg == 0:
+            return True, "关掉大怪盈亏提醒"
+        if not 0 < arg <= MAX_BOSS_NET_THRESHOLD:
+            return False, _BAD_THRESHOLD
+        return True, f"大怪盈亏每多赚或多亏 {arg:,} 提醒一次"
+    if kind == "bad_threshold":
+        return False, "没看懂每多少提醒一次：写成「盈亏提醒 300」这样，「盈亏提醒 关」关掉"
     return False, "没看懂这一句"
+
+
+def chat_text(config: NotifyConfig) -> str:
+    """通知的会话，给人看的说法：只知道它是单聊还是群、是谁定在那里的（群的名字要另外问飞书，不问）。"""
+    who = f"「{config.chat_by}」" if config.chat_by else ""
+    if config.chat_group:
+        return f"{who}定的一个群" if who else "一个群"
+    return f"和{who}的单聊" if who else "和机器人的单聊"
+
+
+def _kinds_text(config: NotifyConfig) -> str:
+    """哪几种通知会发，一种一行，后面带着改它的那句话。"""
+    net = config.boss_net_threshold
+    return "\n".join([
+        f"自动停止后的本场总结：{'发' if config.on_stop else '不发'}（「停止通知 {'关' if config.on_stop else '开'}」改）",
+        f"点击中出错、设备断开：{'发' if config.on_error else '不发'}（「出错通知 {'关' if config.on_error else '开'}」改）",
+        (f"大怪盈亏提醒：每多赚或多亏 {net:,} 提醒一次（「盈亏提醒 关」关掉）" if net
+         else "大怪盈亏提醒：关着（「盈亏提醒 300」打开）"),
+    ])
+
+
+def notify_text(config: NotifyConfig, here: str) -> str:
+    """通知的设置，几行字（「通知」的回答）。here：问的这句话在哪个会话里（chat_id）。"""
+    if not config.enabled:
+        head = "通知关着，什么都不发。发「通知 开」打开。"
+    elif not config.chat_id:
+        head = "通知开着，还没定发到哪个会话。发「通知 开」定在这里。"
+    elif config.chat_id == here:
+        head = "通知开着，发到这个会话。"
+    else:
+        head = f"通知开着，发到另一个会话（{chat_text(config)}）。要改到这里，在这里发「通知 开」。"
+    return head + "\n" + _kinds_text(config)
 
 
 # -- 收、做、回 ---------------------------------------------------------------------------------
@@ -349,6 +444,7 @@ class _Wait:
 # (App ID, App Secret, 收到消息, 连接状态变了) → 已经在收的连接；可替换（测试）
 OpenLink = Callable[[str, str, Callable[[BotMessage], None], Callable[[str, str | None], None]], Any]
 Reply = Callable[[str, str], None]  # (回在哪一条消息下面, 文字)，发不出去抛 FeishuError
+Send = Callable[[str, str], None]  # (发到哪个会话：chat_id, 文字)，发不出去抛 FeishuError
 NameOf = Callable[[str], str]  # 发的人的 open_id → 名字（飞书没给为空）；问不了抛 FeishuError
 
 
@@ -387,9 +483,11 @@ class Remote:
         self._app: feishu.App | None = None  # 回话、问名字用的应用：跟着凭据换
         self._names: dict[str, tuple[str, float]] = {}  # open_id → (名字, 没问到的话什么时候再问)
         self._unsent: Unsent | None = None
-        # 可替换（测试）：怎么连飞书、怎么回话、怎么问一个人的名字、现在几点
+        # 可替换（测试）：怎么连飞书、怎么回话、怎么往一个会话主动发一句（通知走它，见 app.services.whack.notify）、
+        # 怎么问一个人的名字、现在几点
         self.open_link: OpenLink = _open_link
         self.reply: Reply = lambda reply_to, text: self._api().reply_text(reply_to, text)
+        self.send: Send = lambda chat_id, text: self._api().send_text(chat_id, text)
         self.name_of: NameOf = lambda sender_id: self._api().user_name(sender_id)
         self.clock: Callable[[], float] = time.time
 
@@ -417,20 +515,34 @@ class Remote:
     def set_config(self, config: RemoteConfig) -> None:
         """换成这份设置并存下；存不了时抛 OSError，设置不变。开关、凭据变了就换一条连接；只改名单的不用。"""
         with self._switch:
+            before = self.config  # 只有这里改它，改的时候都拿着 _switch
+            # 写文件时不占 _lock：循环的线程排一条通知前要读这份设置（引擎接的 Notifier.ready），不能让它等磁盘
+            self._files.save_remote(config.to_json())
             with self._lock:
-                before = self._config
-                self._files.save_remote(config.to_json())
                 self._config = config
                 pending = self._pending
                 if pending is not None and config.allows(pending.id):
                     self._pending = None
             # App Secret 不进日志
-            logger.info("遥控设置已更改：%s，应用凭据%s，允许 %d 人", "开着" if config.enabled else "关着",
+            logger.info("飞书机器人的设置已更改：%s，应用凭据%s，允许 %d 人", "开着" if config.enabled else "关着",
                         "已填" if config.app_id and config.app_secret else "没填全", len(config.users))
+            if before.app_id and before.app_id != config.app_id:
+                self._forget_chat()
             same = (before.ready, before.app_id, before.app_secret) == (
                 config.ready, config.app_id, config.app_secret)
             if not same:
                 self._reconnect(config)
+
+    def _forget_chat(self) -> None:
+        """换了一个飞书应用：通知原来定的那个会话是原来那个机器人的，新的机器人发不进去。不再往那里发，等名单上的人
+        给新的机器人发第一条指令时重新定。"""
+        try:
+            forgotten = self._engine.notify.forget_chat()
+        except OSError as exc:
+            logger.warning("飞书机器人：通知原来定的会话没清掉：%s", exc)
+            return
+        if forgotten:
+            logger.info("飞书机器人：换了一个飞书应用，通知原来定的会话不再用，等下一条指令重新定")
 
     def reconnect(self) -> None:
         """重新连一次飞书（页面上的「重新连接」）：凭据不对之类的拒绝之后不会自己再试，人去飞书那边改好了用它。
@@ -497,7 +609,7 @@ class Remote:
             try:
                 self._queue.put_nowait(message)
             except queue.Full:
-                logger.warning("遥控：排着的消息太多，丢掉一条")
+                logger.warning("飞书机器人：排着的消息太多，丢掉一条")
                 return
             if self._worker is None or not self._worker.is_alive():
                 self._worker = threading.Thread(target=self._work, name="whack-remote", daemon=True)
@@ -518,13 +630,13 @@ class Remote:
                     self._say(message, self.handle(message))
                 self._follow_up()
             except Exception:
-                logger.exception("遥控：处理一条消息时出错")
+                logger.exception("飞书机器人：处理一条消息时出错")
 
     def _say(self, message: BotMessage, text: str) -> None:
         try:
             self.reply(message.reply_to, text)
         except FeishuError as exc:
-            logger.warning("遥控：回复没发出去：%s", exc.detail)
+            logger.warning("飞书机器人：回复没发出去：%s", exc.detail)
             with self._lock:
                 self._unsent = Unsent(_now(), exc.detail)
             return
@@ -549,10 +661,10 @@ class Remote:
         try:
             name = self.name_of(sender_id).strip()[:MAX_USER_NAME]
         except FeishuError as exc:
-            logger.info("遥控：没问到 %s 的名字：%s", sender_id, exc.detail)
+            logger.info("飞书机器人：没问到 %s 的名字：%s", sender_id, exc.detail)
             name = ""
         except Exception:
-            logger.exception("遥控：问 %s 的名字时出错", sender_id)
+            logger.exception("飞书机器人：问 %s 的名字时出错", sender_id)
             name = ""
         with self._lock:
             if len(self._names) >= _NAMES:
@@ -572,34 +684,55 @@ class Remote:
         if allowed is None:
             with self._lock:
                 self._pending = Pending(message.sender_id, name, _now())
-            logger.info("遥控：%s 不在允许的人里，发来的消息没有执行", who)
+            logger.info("飞书机器人：%s 不在允许的人里，发来的消息没有执行", who)
             return "还没有允许你给来财发指令。请在电脑上打开「来财飞书」页，在「允许的人」里点「允许」。"
         if message.kind != "text" or not message.text:
             return "只认文字指令。发「帮助」看有哪些。"
         if message.created_ms is not None:
             age = self.clock() - message.created_ms / 1000
             if age > STALE_S:
-                logger.info("遥控：%s 发来的 %r 晚到了 %d 秒，没有执行", who, message.text, age)
+                logger.info("飞书机器人：%s 发来的 %r 晚到了 %d 秒，没有执行", who, message.text, age)
                 return self._heard(who, message.text,
                                    f"这条指令是 {_ago(age)}前发的，隔得太久，没有执行；还要做的话再发一次。")
         engine = self._engine
+        adopted = self._adopt(message, who)
         command = parse(message.text, [flow.name for flow in engine.flows])
-        logger.info("遥控：%s 发来 %r（%s）", who, message.text, _KIND_TEXT.get(command.kind, command.kind))
+        logger.info("飞书机器人：%s 发来 %r（%s）", who, message.text, _KIND_TEXT.get(command.kind, command.kind))
         try:
-            reply = self._do(command, message)
+            reply = self._do(command, message, who)
         except errors.AppError as exc:
             reply = f"没做成：{exc.detail}"
         except Exception:
-            logger.exception("遥控：执行 %r 时出错", message.text)
+            logger.exception("飞书机器人：执行 %r 时出错", message.text)
             reply = "出错了，没做成；详情在后端日志里。"
+        # 「通知」「通知 开」「通知 关」的回答自己就说了通知发到哪里
+        if adopted and command.kind not in ("notify", "notify_on"):
+            config = engine.notify.config
+            if config.active and config.chat_id == message.chat_id:
+                reply += "\n\n之后来财的通知也发到这个会话（发「通知」看都发什么，「通知 关」关掉）。"
         return self._heard(who, message.text, reply)
+
+    def _adopt(self, message: BotMessage, who: str) -> bool:
+        """通知还没定发到哪个会话时，就定在这条指令所在的会话：第一个给机器人发指令的人不用再专门去设。定下了为
+        True。"""
+        if not message.chat_id:
+            return False
+        try:
+            adopted = self._engine.notify.adopt(message.chat_id, group=message.group, by=who)
+        except (OSError, ValueError) as exc:
+            logger.warning("飞书机器人：通知的会话没记下来：%s", exc)
+            return False
+        if adopted:
+            logger.info("飞书机器人：通知的会话定在 %s 发指令的这个%s", who, "群" if message.group else "单聊")
+        return adopted
 
     def _heard(self, who: str, text: str, reply: str) -> str:
         with self._lock:
             self._recent.appendleft(Heard(_now(), who, text[:_HEARD_TEXT], reply.splitlines()[0] if reply else ""))
         return reply
 
-    def _do(self, command: Command, message: BotMessage) -> str:
+    def _do(self, command: Command, message: BotMessage, who: str = "") -> str:
+        """照这条指令做，返回要回的话。who：发的人（名字，没问到是 open_id），「通知 开」记下是谁定的会话。"""
         engine = self._engine
         kind, arg = command.kind, command.arg
         if kind == "help":
@@ -643,6 +776,28 @@ class Remote:
             return self._set_config("自动倍率打开了。" if arg else "自动倍率关掉了。", stake_auto=bool(arg))
         if kind == "bad_amount":
             return f"没看懂倍率是多少。写成「倍率 5万」或「倍率 50000」这样；能用的档位：{_STAKES_TEXT}。"
+        if kind == "notify":
+            return notify_text(engine.notify.config, message.chat_id)
+        if kind == "notify_on":
+            if not arg:
+                return self._set_notify("通知关掉了，之后什么都不发。要再开，发「通知 开」。", enabled=False)
+            if not message.chat_id:
+                return "没做成：这条消息里没有会话的 ID，定不了通知发到哪里。"
+            return self._set_notify("通知打开了，之后发到这个会话。", enabled=True, chat_id=message.chat_id,
+                                    chat_group=message.group, chat_by=(who or message.sender_id)[:MAX_CHAT_BY])
+        if kind == "notify_kind":
+            name, on = arg
+            return self._set_notify(f"改好了：{_NOTIFY_KINDS[name][0 if on else 1]}。", **{name: bool(on)})
+        if kind == "notify_boss_net":
+            if arg == 0:
+                return self._set_notify("大怪盈亏提醒关掉了。", boss_net_threshold=0)
+            if not 0 < arg <= MAX_BOSS_NET_THRESHOLD:
+                return f"没做成：{_BAD_THRESHOLD}。"
+            return self._set_notify(f"改好了：大怪盈亏每多赚或多亏 {arg:,} 提醒一次。", boss_net_threshold=int(arg))
+        if kind == "notify_test":
+            return self._test_notify(message)
+        if kind == "bad_threshold":
+            return "没看懂每多少提醒一次。写成「盈亏提醒 300」这样；「盈亏提醒 关」关掉。"
         return f"没看懂「{str(arg)[:30]}」。发「帮助」看有哪些指令。"
 
     def _run_flow(self, name: str, message: BotMessage) -> str:
@@ -679,6 +834,36 @@ class Remote:
         if "stake_auto" not in changes and not config.stake_auto and "stake_dragon" not in changes:
             done += "（自动倍率现在关着，这一档暂时用不上；发「自动倍率 开」打开）"
         return done
+
+    def _set_notify(self, done: str, **changes: Any) -> str:
+        """改通知的几项设置（app.services.whack.notify），回 done；没改成的回原因。"""
+        try:
+            config: NotifyConfig = self._engine.notify.update(**changes)
+        except ValueError as exc:
+            return f"没做成：{exc}"
+        except OSError as exc:
+            logger.warning("飞书机器人：通知的设置没存下：%s", exc)
+            return "没做成：通知的设置没存下，详情在后端日志里。"
+        if changes.get("enabled"):
+            return done + "\n" + _kinds_text(config)  # 刚打开：顺便说哪几种会发
+        if "enabled" not in changes and not config.enabled:
+            done += "（通知现在关着，发「通知 开」打开才会发）"
+        elif "enabled" not in changes and not config.chat_id:
+            done += "（还没定发到哪个会话，发「通知 开」定在这里）"
+        return done
+
+    def _test_notify(self, message: BotMessage) -> str:
+        """往通知的会话发一条测试消息，等它发完，回发没发出去。"""
+        notifier = self._engine.notify
+        config: NotifyConfig = notifier.config
+        if not config.enabled:
+            return "通知现在关着，先发「通知 开」。"
+        try:
+            notifier.test()
+        except FeishuError as exc:
+            return f"测试通知没发出去：{exc.detail}"
+        where = "这个会话" if config.chat_id == message.chat_id else chat_text(config)
+        return f"测试通知发出去了，发到{where}。"
 
     # -- 做完了再回一句 ------------------------------------------------------------------------
 

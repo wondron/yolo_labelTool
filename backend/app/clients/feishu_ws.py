@@ -1,9 +1,8 @@
 """飞书「企业自建应用」机器人的长连接：这台电脑主动连飞书，收别人发给机器人的消息。
 
-群里的自定义机器人（app.clients.feishu.send_text）只能发、不能收。要收消息，得在飞书开放平台建一个企业自建应用，
-给它加上「机器人」能力，在「事件与回调」里把订阅方式选成「使用长连接接收事件」、订阅「接收消息」
-（im.message.receive_v1）：不用公网地址，连接是从这边连出去的。回话不走这条连接，走开放接口
-（app.clients.feishu.App）。
+要收消息，得在飞书开放平台建一个企业自建应用，给它加上「机器人」能力，在「事件与回调」里把订阅方式选成
+「使用长连接接收事件」、订阅「接收消息」（im.message.receive_v1）：不用公网地址，连接是从这边连出去的。回话、
+主动发消息不走这条连接，走开放接口（app.clients.feishu.App）。
 
 做法照飞书官方的 Python SDK（lark-oapi 的 lark_oapi/ws/client.py，2026-12-19 读的 v2_main 分支）：
 1. POST https://open.feishu.cn/callback/ws/endpoint，带应用的 App ID、App Secret，得到 data.URL（要连的 WebSocket
@@ -415,6 +414,8 @@ class BotMessage:
     group: bool  # 群里 @机器人 发的；False：和机器人单聊
     created_ms: int | None  # 发的时刻（毫秒时间戳）
     reply_to: str  # 回话回在哪一条消息下面（message_id）
+    # 在哪个会话里发的（chat_id）：和机器人的单聊、机器人所在的群各有一个，往那里主动发消息用它；飞书没给是空的
+    chat_id: str = ""
 
 
 def _json(raw: bytes | None) -> Any:
@@ -456,8 +457,10 @@ def bot_message(event: Any) -> BotMessage | None:
                 if isinstance(entry.get("key"), str) and entry["key"]:
                     text = text.replace(entry["key"], " ")
             text = " ".join(text.replace("@_all", " ").split())
+    chat_id = message.get("chat_id")
     return BotMessage(msg_id=message_id, sender_id=sender_id, kind=kind, text=text, group=group,
-                      created_ms=_number(message.get("create_time")), reply_to=message_id)
+                      created_ms=_number(message.get("create_time")), reply_to=message_id,
+                      chat_id=chat_id.strip() if isinstance(chat_id, str) else "")
 
 
 # -- 一直连着的线程 -------------------------------------------------------------------------------

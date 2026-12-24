@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { LoaderCircle, RefreshCw, RotateCcw } from 'lucide-react'
 import { MessageBanner } from '../../components/MessageBanner'
-import { getWhackNotify, getWhackRemote } from '../../entities/whack'
+import { getWhackRemote } from '../../entities/whack'
 import { errorMessage, isAbort } from '../../shared/api'
 import { CommandsCard, RecentCard } from './CommandsCard'
 import { NotifyCard } from './NotifyCard'
@@ -9,7 +9,7 @@ import { RemoteCard } from './RemoteCard'
 import '../../components/management.css'
 import './whack-feishu.css'
 
-/** 遥控开着的时候隔这么久读一次：连没连上、有没有人等着被允许、最近的指令都是后端那边变的。 */
+/** 机器人开着的时候隔这么久读一次：连没连上、有没有人等着被允许、最近的指令、在飞书里改的通知设置都是后端那边变的。 */
 const REFRESH_MS = 3000
 
 /**
@@ -77,15 +77,15 @@ function Waiting({ title, problem, onRetry }: { title: string; problem: string |
 }
 
 /**
- * 「来财飞书」：来财和飞书之间的事都在这一页，一件事一张卡片。「通知」是电脑发给你（往群机器人发消息），
- * 「遥控」是你发给电脑（给应用机器人发指令），两边各用一个机器人、各存各的设置；下面是能发的指令和最近收到的。
+ * 「来财飞书」：来财和飞书之间的事都在这一页，一件事一张卡片。两件事用的是同一个机器人（飞书「企业自建应用」的
+ * 机器人）：「机器人」是你发给电脑（给它发指令），「通知」是电脑发给你（它往会话里发消息）；通知的设置在飞书里对它说，
+ * 页面上只看。两张卡片读的是后端的同一份状态。下面是能发的指令和最近收到的。
  * 以后飞书这边多一种来往，在这里加一张卡片；多一种指令只要后端的指令表里加一行。
  */
 export function WhackFeishuPanel({ onActions }: {
-  /** 去「来财动作」页：遥控能叫的动作在那里建。 */
+  /** 去「来财动作」页：机器人能叫的动作在那里建。 */
   onActions: () => void
 }) {
-  const notify = useLoaded(getWhackNotify)
   const remote = useLoaded(getWhackRemote)
 
   const listening = remote.value?.remote.enabled === true
@@ -100,37 +100,38 @@ export function WhackFeishuPanel({ onActions }: {
     return () => { window.clearInterval(timer); controller.abort() }
   }, [listening, refreshRemote])
 
-  const loading = notify.loading || remote.loading
+  const loading = remote.loading
   // 已经有内容时再读没读到：卡片照旧，原因写在最上面
-  const stale = [notify.value ? notify.problem : null, remote.value ? remote.problem : null].filter(Boolean).join('；')
+  const stale = remote.value ? remote.problem : null
 
   return (
     <div className="mg-page fs-page">
       {stale && <MessageBanner kind="error">{stale}</MessageBanner>}
       <div className="mg-page-toolbar">
         <button type="button" className="mg-btn mg-small mg-secondary" disabled={loading}
-          onClick={() => { notify.reload(); remote.reload() }}>
+          onClick={remote.reload}>
           {loading ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}刷新
         </button>
         <span className="mg-toolbar-summary">
-          通知是电脑发给你，遥控是你发给电脑：两边各用一个飞书机器人，各管各的。
-          {listening && ` 遥控开着，每 ${REFRESH_MS / 1000} 秒自动刷新。`}
+          一个飞书机器人管两件事：你在飞书里对它说话是发指令，来财的通知它发回会话里。
+          {listening && ` 机器人开着，每 ${REFRESH_MS / 1000} 秒自动刷新。`}
         </span>
       </div>
 
-      <div className="fs-grid">
-        {notify.value
-          ? <NotifyCard state={notify.value} onState={notify.set} onReload={notify.reload} />
-          : <Waiting title="通知" problem={notify.problem} onRetry={notify.reload} />}
-        {remote.value
-          ? <RemoteCard state={remote.value} onState={remote.set} />
-          : <Waiting title="遥控" problem={remote.problem} onRetry={remote.reload} />}
-      </div>
-
-      {remote.value && (
-        <div className="fs-grid fs-grid-wide">
-          <CommandsCard commands={remote.value.commands} onActions={onActions} />
-          <RecentCard recent={remote.value.recent} listening={listening} />
+      {remote.value ? (
+        <>
+          <div className="fs-grid">
+            <RemoteCard state={remote.value} onState={remote.set} />
+            <NotifyCard state={remote.value} onState={remote.set} />
+          </div>
+          <div className="fs-grid fs-grid-wide">
+            <CommandsCard commands={remote.value.commands} onActions={onActions} />
+            <RecentCard recent={remote.value.recent} listening={listening} />
+          </div>
+        </>
+      ) : (
+        <div className="fs-grid">
+          <Waiting title="机器人和通知" problem={remote.problem} onRetry={remote.reload} />
         </div>
       )}
     </div>

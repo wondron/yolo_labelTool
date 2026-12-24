@@ -1,4 +1,4 @@
-/* 来财飞书：一件事一张卡片。上面一行是通知和遥控，下面一行是能发的指令和最近收到的 */
+/* 来财飞书：一件事一张卡片。上面一行是机器人和通知，下面一行是能发的指令和最近收到的 */
 .fs-page { max-width: 1320px; }
 .fs-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
 .fs-grid + .fs-grid { margin-top: 14px; }
@@ -40,18 +40,18 @@
   .fs-tone-busy > i { animation: none; }
 }
 
-/* 「怎么拿到 Webhook 地址」：收起来的说明 */
-.fs-howto { margin: 0 0 12px; border: 1px solid #e6ebf3; border-radius: 9px; background: #f8fafc; }
-.fs-howto > summary {
-  display: flex; align-items: center; gap: 6px; padding: 8px 12px; color: #475569; font-size: 13px; cursor: pointer;
-  list-style: none;
+/* 通知的每一项（只看）：左边是哪一项，右边是现在怎么样、在飞书里说哪一句改它；关着的淡一些 */
+.fs-facts { margin: 0; border-top: 1px solid #eef2f7; }
+.fs-fact { display: grid; grid-template-columns: 11.5em minmax(0, 1fr); gap: 2px 14px; padding: 9px 0; }
+.fs-fact + .fs-fact { border-top: 1px solid #f1f4f8; }
+.fs-fact dt { color: #334155; font-size: 13.5px; font-weight: 600; line-height: 1.5; }
+.fs-fact dd { min-width: 0; margin: 0; }
+.fs-fact dd strong { display: block; color: #223046; font-size: 13.5px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.fs-fact dd small { display: block; color: var(--muted); font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
+.fs-fact-off dd strong { color: #7b8798; font-weight: 500; }
+@media (max-width: 560px) {
+  .fs-fact { grid-template-columns: minmax(0, 1fr); }
 }
-.fs-howto > summary::-webkit-details-marker { display: none; }
-.fs-howto > summary:focus-visible { outline: 2px solid #85a8e2; outline-offset: 2px; }
-.fs-howto[open] > summary { border-bottom: 1px solid #e6ebf3; }
-.fs-howto ol { margin: 8px 0 0; padding: 0 14px 0 32px; color: #475569; font-size: 13px; line-height: 1.75; }
-.fs-howto li { margin: 3px 0; }
-.fs-howto p { margin: 6px 0 10px; padding: 0 14px; color: var(--muted); font-size: 12.5px; line-height: 1.75; }
 
 /* 输入框：名字在上，下面一直有一句说明 */
 .fs-field { margin-top: 10px; }
@@ -68,6 +68,8 @@
 .fs-help.fs-bad { color: #a1554a; }
 .fs-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .fs-actions-end { display: inline-flex; gap: 8px; margin-left: auto; }
+/* 按钮现在为什么按不了 */
+.fs-actions-why { flex: 1; min-width: 180px; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
 
 /* 开关：点了就生效 */
 .fs-toggles { margin-top: 6px; }
@@ -100,7 +102,7 @@
 .fs-last { margin: 10px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; }
 .fs-last.fs-bad { color: #a1554a; }
 
-/* 遥控的四步：做完的打勾，轮到的那一步写着怎么做 */
+/* 设置机器人的四步：做完的打勾，轮到的那一步写着怎么做 */
 .fs-steps-box { margin: 0 0 12px; border: 1px solid #e6ebf3; border-radius: 9px; background: #f8fafc; }
 .fs-steps-head {
   display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 12px; border-radius: 9px; color: #334155;

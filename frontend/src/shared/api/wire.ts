@@ -1654,24 +1654,35 @@ export interface WhackUncertainFramesResponseWire {
   other_reason: number
 }
 
-/** GET、PUT /api/whack/notify 和 POST /api/whack/notify/test：把来财的事发到飞书的设置。 */
+/** 通知发到的那个会话：只说它是单聊还是群、是谁定在那里的（会话的 ID 不给页面）。 */
+export interface WhackNotifyChatWire {
+  /** 是群；false：和机器人的单聊。 */
+  group: boolean
+  /** 是谁定在那里的（名字，没问到名字时是 open_id）。 */
+  by: string
+}
+
+/**
+ * 通知的设置（GET /api/whack/remote 里的 notify）：来财有事时，飞书机器人往哪个会话发、哪几种会发。都是在飞书里对
+ * 机器人说的（「通知 开」「盈亏提醒 300」…），页面上只看不改。
+ */
 export interface WhackNotifyWire {
-  /** 飞书群自定义机器人的 Webhook 地址；空的：不发。 */
-  feishu_webhook: string
-  /** 机器人的安全设置开了「签名校验」时的密钥；没开就空着。 */
-  feishu_secret: string
+  /** 通知开着；关了什么都不发。 */
+  enabled: boolean
+  /** 发到哪个会话；还没定（名单上还没有人给机器人发过指令）为 null。 */
+  chat?: WhackNotifyChatWire | null
   /** 自动停止点击时发一条。 */
   on_stop: boolean
   /** 点击中出错、设备断开时发一条。 */
   on_error: boolean
-  /** 大怪盈亏每多赚或多亏一个阈值就通知，0 关闭。旧后端没有。 */
-  boss_net_threshold?: number
+  /** 大怪盈亏每多赚或多亏这么多就提醒一次，0 关闭。 */
+  boss_net_threshold: number
 }
 
 /** boss_net：大怪盈亏提醒；stop：自动停止；error：点击中出错；test：测试消息。 */
 export type WhackNotifyKindWire = 'boss_net' | 'stop' | 'error' | 'test'
 
-/** 一次发送的结果。 */
+/** 一次发通知的结果。 */
 export interface WhackNotifySentWire {
   /** 发的时刻（本地时间）。 */
   at: string
@@ -1681,25 +1692,9 @@ export interface WhackNotifySentWire {
   error?: string | null
 }
 
-export interface WhackNotifyResponseWire {
-  ok: true
-  notify: WhackNotifyWire
-  /** 后端启动以来最近一次发送的结果；还没发过为 null。 */
-  last?: WhackNotifySentWire | null
-}
-
-/** PUT /api/whack/notify：只传要改的。 */
-export type WhackNotifyPatchWire = Partial<WhackNotifyWire>
-
-/** POST /api/whack/notify/test：用这里给的地址和密钥发，没给的用存着的。 */
-export interface WhackNotifyTestRequestWire {
-  feishu_webhook?: string
-  feishu_secret?: string
-}
-
 /**
- * 飞书遥控（GET / PUT /api/whack/remote）：在飞书里给机器人发一句话，后端照着做再回一句。机器人是飞书「企业自建应用」
- * 的机器人（用长连接收消息），和发通知的群机器人不是一个。设置存在数据目录的 remote.json 里，和可调参数分开。
+ * 飞书机器人（GET / PUT /api/whack/remote）：在飞书里给机器人发一句话，后端照着做再回一句；来财有事时它也往通知的会话
+ * 发一条。机器人是飞书「企业自建应用」的机器人（用长连接收消息）。凭据和名单存在数据目录的 remote.json 里，和可调参数分开。
  */
 export interface WhackRemoteUserWire {
   /** 飞书给的 open_id（这个人在这个应用下的 ID）。 */
@@ -1709,7 +1704,7 @@ export interface WhackRemoteUserWire {
 }
 
 export interface WhackRemoteWire {
-  /** 开着：后端连着飞书收指令。 */
+  /** 开着：后端连着飞书收指令，有事也发通知；关着两样都不做。 */
   enabled: boolean
   /** 飞书应用的 App ID（cli_ 开头）。 */
   app_id: string
@@ -1754,7 +1749,7 @@ export interface WhackRemoteUnsentWire {
 
 /** 能发的一种指令：页面上的指令表照它画，后端加一种这里就多一行。 */
 export interface WhackRemoteCommandWire {
-  /** 归在哪一类：查看、点击、设备、动作、倍率。 */
+  /** 归在哪一类：查看、点击、设备、动作、倍率、通知。 */
   group: string
   /** 怎么写（一个例子）。 */
   usage: string
@@ -1773,9 +1768,13 @@ export interface WhackRemoteResponseWire {
   unsent?: WhackRemoteUnsentWire | null
   /** 能发哪些指令，按类排好了。 */
   commands: WhackRemoteCommandWire[]
+  /** 通知的设置。旧后端没有（那时通知是另外配置的）。 */
+  notify?: WhackNotifyWire
+  /** 后端启动以来最近一次发通知的结果；还没发过为 null。 */
+  notified?: WhackNotifySentWire | null
 }
 
-/** PUT /api/whack/remote：只传要改的；users 整个替换。 */
+/** PUT /api/whack/remote：只传要改的；users 整个替换。通知的那几项不在这里改。 */
 export type WhackRemotePatchWire = Partial<WhackRemoteWire>
 
 /** POST /api/whack/remote/try：这一句发给机器人会被认成什么；只认，不真的去做。 */

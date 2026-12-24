@@ -430,10 +430,13 @@ class WhackEngine:
         self._files = ConfigFiles(settings.data_dir)
         self.config: WhackConfig = self._files.load_config()
         self.holes: Holes = self._files.load_holes()
-        # 把事情发到手机上（飞书）：自动停止了、点击中出了错。只排队，从不等网络
+        # 把事情发到手机上（飞书）：大怪盈亏到了提醒线、自动停止了、点击中出了错。只排队，从不等网络
         self.notify = Notifier(self._files)
         # 用飞书发指令（遥控）：设置里开着就连着飞书收消息。这里只是建出来，等下面都备好了才开始收
         self.remote = Remote(self._files, self)
+        # 通知由收指令的那个机器人发到和它对话的会话里：机器人开着（凭据也填了）才发
+        self.notify.send = lambda chat_id, text: self.remote.send(chat_id, text)
+        self.notify.ready = lambda: self.remote.config.ready
         # 动作，以及绑定它们的触发条件（列表的顺序是同时到期时的先后）
         self.flows: list[Flow]
         self.triggers: list[Trigger]

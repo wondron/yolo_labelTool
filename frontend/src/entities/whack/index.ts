@@ -1,7 +1,7 @@
 export {
   getWhackStatus, getWhackDevices, connectWhack, disconnectWhack, startWhack, stopWhack, estopWhack,
-  getWhackConfig, putWhackConfig, resetWhackConfig, getWhackNotify, putWhackNotify, testWhackNotify,
-  getWhackRemote, putWhackRemote, reconnectWhackRemote, tryWhackRemote,
+  getWhackConfig, putWhackConfig, resetWhackConfig,
+  getWhackRemote, putWhackRemote, reconnectWhackRemote, tryWhackRemote, testWhackNotify,
   getWhackHoles, putWhackHoles, resetWhackHoles,
   calibrateWhackHoles, saveWhackClip, getWhackStats, getWhackTrend, getWhackSessions, getWhackBalance, getWhackGains,
   getWhackEvents, getWhackEvent,
@@ -16,8 +16,8 @@ export {
 } from './balance'
 export { toWhackGainRow, toWhackGains, gainOf, gainSeconds, type WhackGainRow } from './gains'
 export {
-  FEISHU_WEBHOOK_PREFIX, MAX_BOSS_NET_THRESHOLD, NOTIFY_KIND_LABELS, toWhackNotifyState, toNotifyPatch, webhookProblem, secretProblem,
-  sentText, clockText, type WhackNotify, type WhackNotifyKind, type WhackNotifySent, type WhackNotifyState,
+  NOTIFY_KIND_LABELS, toWhackNotify, toWhackNotifySent, notifyChatText, notifyWantsNothing, sentText, clockText,
+  type WhackNotify, type WhackNotifyChat, type WhackNotifyKind, type WhackNotifySent,
 } from './notify'
 export {
   toWhackRemoteState, toWhackRemoteTry, toRemotePatch, appProblem, remoteUserText, linkText, unsentText, groupCommands,
