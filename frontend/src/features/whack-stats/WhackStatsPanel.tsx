@@ -54,7 +54,7 @@ function saveTab(tab: StatsTab): void {
   }
 }
 
-/** 下次打开「打地鼠统计」页时先看哪个页签：别的页面跳过来之前调用。 */
+/** 下次打开「来财统计」页时先看哪个页签：别的页面跳过来之前调用。 */
 export function showStatsTab(tab: StatsTab): void {
   saveTab(tab)
 }
@@ -244,8 +244,8 @@ export function WhackStatsPanel({ onLive, onPurge }: {
       {sessionId === null && stats && stats.totalMoles === 0 ? (
         <section className="mg-panel">
           <EmptyState icon={ChartColumn} title="还没有记录"
-            description="在「打地鼠」页连接设备并开始点击；每只地鼠判定后都会记下来，这里按类型统计打掉要几下。">
-            <button type="button" className="mg-btn mg-primary" onClick={onLive}>去打地鼠</button>
+            description="在「来财」页连接设备并开始点击；每只地鼠判定后都会记下来，这里按类型统计打掉要几下。">
+            <button type="button" className="mg-btn mg-primary" onClick={onLive}>去来财</button>
           </EmptyState>
         </section>
       ) : (

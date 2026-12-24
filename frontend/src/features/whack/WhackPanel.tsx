@@ -35,15 +35,15 @@ export type ShowBanner = (banner: Banner | null) => void
  * The whack-a-mole loop on a device. The main column: what it is doing with start / stop / emergency stop (kept
  * in view while the page scrolls), the picture, every hole, the automatic flows. Beside it, kept in view as
  * well: the device and the parameters.
- * 画面上和画面下面有动作的快捷按钮（点一下就执行）；动作和触发条件本身在「打地鼠动作」页设置。
+ * 画面上和画面下面有动作的快捷按钮（点一下就执行）；动作和触发条件本身在「来财动作」页设置。
  */
 export function WhackPanel({ onStats, onBalance, onAnnotate, onActions }: {
   onStats: () => void
-  /** 去「打地鼠统计」页看余额曲线 */
+  /** 去「来财统计」页看余额曲线 */
   onBalance: () => void
   /** Opens a video in the annotation workbench. */
   onAnnotate: (videoKey: string) => void
-  /** 去「打地鼠动作」页 */
+  /** 去「来财动作」页 */
   onActions: () => void
 }) {
   const { whack, workspace, refreshWhack, refreshVideos, setWhack } = useWorkbench()

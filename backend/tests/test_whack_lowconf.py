@@ -110,7 +110,7 @@ class KeeperCase(unittest.TestCase):
 
         def sink(frame: HardFrame) -> KeptFrame:
             written.append(frame.t)
-            return KeptFrame("key", "打地鼠低置信度 第1次", len(written))
+            return KeptFrame("key", "来财低置信度 第1次", len(written))
 
         keeper = self.keeper(sink)
         for t in (1.0, 2.0, 3.0):
@@ -118,7 +118,7 @@ class KeeperCase(unittest.TestCase):
         self.assertTrue(keeper.flush())
         self.assertEqual(written, [1.0, 2.0, 3.0])
         self.assertEqual(keeper.status(), {"session_id": 1, "saved": 3, "dropped": 0, "video_key": "key",
-                                           "video_name": "打地鼠低置信度 第1次", "error": None})
+                                           "video_name": "来财低置信度 第1次", "error": None})
 
     def test_failures_are_counted_and_told(self) -> None:
         outcomes: list[Exception | None] = [errors.insufficient_storage("磁盘满了"), RuntimeError("boom"), None]
@@ -270,7 +270,7 @@ class KeepCase(AppCase):
                  detection(DOG, ELSEWHERE, 0.2))  # 这里没有 小狗
         first = self.keep(hard(session_id=7, t0=100.0, t=112.34, found=found))
         self.assertEqual(first.index, 123)  # 场次开始后 12.34 s，以十分之一秒计
-        self.assertTrue(first.video_name.startswith("打地鼠低置信度 第7次 "), first.video_name)
+        self.assertTrue(first.video_name.startswith("来财低置信度 第7次 "), first.video_name)
         video = self.video(first.video_key)
         self.assertEqual((video["source"], video["name"], video["status"]), ("whack_lowconf", first.video_name, "ready"))
         self.assertEqual((video["fps"], video["interval_seconds"], video["width"], video["height"]), (10.0, 0.1, 320, 148))
@@ -406,7 +406,7 @@ class EngineCase(WhackCase):
                      if video["key"] == lowconf["video_key"])
         self.assertEqual((video["source"], video["name"], video["frame_count"]),
                          ("whack_lowconf", lowconf["video_name"], 1))
-        self.assertTrue(video["name"].startswith(f"打地鼠低置信度 第{session}次 "), video["name"])
+        self.assertTrue(video["name"].startswith(f"来财低置信度 第{session}次 "), video["name"])
         [frame] = self.client.get(f"/api/videos/{video['key']}/frames").json()["frames"]
         annotation = self.client.get(f"/api/videos/{video['key']}/frames/{frame['index']}/annotation").json()
         self.assertEqual(annotation["status"], "suggested")

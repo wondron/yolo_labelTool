@@ -217,10 +217,10 @@ class HardFrameKeeper:
             except errors.AppError as exc:
                 error = exc.detail
             except Exception:  # noqa: BLE001 - 一帧无法保留不能阻止其他帧
-                logger.exception("keeping a frame of 低置信度截图 failed")
+                logger.exception("保存低置信度截图时出错")
                 error = "保存低置信度截图失败，请查看后端日志"
         if error is not None and error != self._logged:
-            logger.warning("低置信度截图 not kept: %s", error)
+            logger.warning("低置信度截图没有存下：%s", error)
         self._logged = error
         with self._lock:
             if frame.session_id != self._session:  # 之后的场次自己计数

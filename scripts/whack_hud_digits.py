@@ -16,7 +16,7 @@ script fails when one of them comes out wrong.
 余额过 1 亿后游戏写成「1.0345亿」：这样的样本（text 写成 "1.0345亿"）只截最后的「亿」字，存成 digits.json 里
 名为「亿」的一张图；它的数位和别的余额一样，只在读回来时核对。样本可以是保存位置里的图片（image，在 --root
 下），也可以是点击记录的关键帧（keyframe，在 --keyframes 下）。用作样本的关键帧要先从 backend/output/whack/keyframes
-复制到 --keyframes 下的同名位置：「打地鼠数据」页能只删关键帧，也能彻底删除记录，复制出来的不受影响。
+复制到 --keyframes 下的同名位置：「来财数据」页能只删关键帧，也能彻底删除记录，复制出来的不受影响。
 """
 
 from __future__ import annotations

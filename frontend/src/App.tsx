@@ -37,15 +37,15 @@ const NAVIGATION = [
   { key: 'dataset' as const, name: '生成数据集', icon: PackageCheck, description: '划分训练集与验证集，用于 YOLO26' },
   { key: 'check' as const, name: '标注质检', icon: ScanSearch, description: '用训练好的模型把已标注的帧再推理一遍，找出和标注对不上的帧，去改标注' },
   { key: 'detect' as const, name: '检测展示', icon: Film, description: '上传测试视频，逐帧检测并生成带框成片' },
-  { key: 'whack' as const, name: '打地鼠', icon: Hammer, description: '连接安卓设备，实时检测并按洞点击地鼠，记下每只打了几下' },
-  { key: 'whack-actions' as const, name: '打地鼠动作', icon: Workflow, description: '把一串点击、滑动存成动作：摆到实时画面上点一下就执行，或绑定触发条件（类别、玩家、倍率、余额）自动执行' },
-  { key: 'whack-stats' as const, name: '打地鼠统计', icon: ChartColumn, description: '出现与结果、每类地鼠打掉要几下（众数、占比与样本数）、随时间的变化和每一只的记录' },
-  { key: 'whack-data' as const, name: '打地鼠数据', icon: Database, description: '记录按场次或时间段清理，先进回收站，也可以只删关键帧；自动截图；模型拿不准的低置信度截图和记成不确定的画面，拿去标注和训练' },
-  { key: 'whack-feishu' as const, name: '打地鼠飞书', icon: MessagesSquare, description: '大怪盈亏达标、自动停止、出错或断开时通知飞书群，也可以在飞书里发指令（开始、停止、执行动作、调倍率）' },
+  { key: 'whack' as const, name: '来财', icon: Hammer, description: '连接安卓设备，实时检测并按洞点击地鼠，记下每只打了几下' },
+  { key: 'whack-actions' as const, name: '来财动作', icon: Workflow, description: '把一串点击、滑动存成动作：摆到实时画面上点一下就执行，或绑定触发条件（类别、玩家、倍率、余额）自动执行' },
+  { key: 'whack-stats' as const, name: '来财统计', icon: ChartColumn, description: '出现与结果、每类地鼠打掉要几下（众数、占比与样本数）、随时间的变化和每一只的记录' },
+  { key: 'whack-data' as const, name: '来财数据', icon: Database, description: '记录按场次或时间段清理，先进回收站，也可以只删关键帧；自动截图；模型拿不准的低置信度截图和记成不确定的画面，拿去标注和训练' },
+  { key: 'whack-feishu' as const, name: '来财飞书', icon: MessagesSquare, description: '大怪盈亏达标、自动停止、出错或断开时通知飞书群，也可以在飞书里发指令（开始、停止、执行动作、调倍率）' },
 ]
 
 /** Where a group of the navigation starts, and its name. */
-const GROUP_STARTS: Partial<Record<View, string>> = { import: '数据管理', whack: '打地鼠' }
+const GROUP_STARTS: Partial<Record<View, string>> = { import: '数据管理', whack: '来财' }
 
 /** Pages that were renamed: an old address still opens the page that replaced it. */
 const RENAMED: Readonly<Record<string, View>> = { 'detect-tap': 'whack' }

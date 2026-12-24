@@ -5,8 +5,8 @@ import {
 } from '../../entities/whack'
 
 /**
- * 触发条件的列表，一行一个：开关、什么时候执行哪个动作、现在满不满足。两个页面共用：「打地鼠」页只有开关
- * （盯着画面时顺手开关），「打地鼠动作」页还能改、排顺序、删除（给了对应的回调才有那些按钮）。
+ * 触发条件的列表，一行一个：开关、什么时候执行哪个动作、现在满不满足。两个页面共用：「来财」页只有开关
+ * （盯着画面时顺手开关），「来财动作」页还能改、排顺序、删除（给了对应的回调才有那些按钮）。
  */
 export function TriggerRows({ triggers, flows, states, connected, saving, firing, onToggle, onEdit, onMove, onRemove }: {
   triggers: readonly WhackTrigger[]

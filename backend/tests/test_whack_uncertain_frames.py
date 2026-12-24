@@ -165,7 +165,7 @@ class UncertainFramesCase(AppCase):
         self.assertEqual(result, {"ok": True, "videos": 1, "added": 2, "existing": 1, "before_start": 1,
                                   "missing": 0, "other_size": 0, "other_reason": 1})
         [video] = self.videos()
-        self.assertTrue(video["name"].startswith(f"打地鼠不确定 第{session}次 "), video["name"])
+        self.assertTrue(video["name"].startswith(f"来财不确定 第{session}次 "), video["name"])
         self.assertEqual((video["status"], video["fps"], video["width"], video["height"]), ("ready", 10.0, 320, 148))
         self.assertEqual((video["frame_count"], video["done_count"], video["suggested_count"]), (2, 0, 0))
         self.assertEqual(video["duration_seconds"], 20.2)
@@ -198,7 +198,7 @@ class UncertainFramesCase(AppCase):
             shots = UncertainShots(clock, ((T_START + 1.0, picture(40)),))
             runtime.keep_uncertain_frames.keep(runtime.workspaces.require(), shots)
         names = [video["name"] for video in self.videos()]
-        self.assertEqual(names, ["打地鼠不确定 第45次 2026-12-12 01:00:00", "打地鼠不确定 第9次 2026-12-11 22:30:46"])
+        self.assertEqual(names, ["来财不确定 第45次 2026-12-12 01:00:00", "来财不确定 第9次 2026-12-11 22:30:46"])
         self.assertEqual(self.videos()[0]["imported_at"], "2026-12-12T08:00:00+00:00")
 
     def test_pictures_that_cannot_go_in(self) -> None:

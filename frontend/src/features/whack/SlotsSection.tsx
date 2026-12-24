@@ -338,7 +338,7 @@ export function SlotsSection({ whack, forecasts, onStats, onBalance }: {
   whack: WhackStatus | null
   forecasts: Forecasts
   onStats: () => void
-  /** 去「打地鼠统计」页看余额曲线 */
+  /** 去「来财统计」页看余额曲线 */
   onBalance: () => void
 }) {
   const slots = whack?.slots ?? []

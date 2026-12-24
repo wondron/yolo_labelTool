@@ -374,7 +374,7 @@ class LabelCheckUseCase:
                 try:
                     annotation = self._labels.read(workspace, key, name)
                 except errors.AppError as exc:  # 标注文件被手工改坏了：这一帧不比，其余的照常
-                    logger.warning("%s: %s", name, exc.detail)
+                    logger.warning("%s：%s", name, exc.detail)
         if image is None or annotation is None:
             job.unreadable += 1
             return
@@ -479,7 +479,8 @@ class LabelCheckUseCase:
                     entry.state = LabelFixState.OPEN
             if touching:
                 self._compare_again(job, result, annotation)
-                logger.info("%s: %s %d of its differences, %d left open", name, action.value, len(touching),
+                logger.info("%s：%s %d 处差异，还有 %d 处没处理", name, "按模型改了" if applying else "撤销了",
+                            len(touching),
                             sum(1 for entry in result.entries if entry.state is LabelFixState.OPEN))
             return result
 

@@ -959,7 +959,7 @@ class RemoteCase(WhackCase):
         self.plug(FakeGame(script=[]))
         reply = self.tell("连接", sender="ou_wang")
         self.assertIn("还没有允许你", reply)
-        self.assertIn("「打地鼠飞书」页", reply)
+        self.assertIn("「来财飞书」页", reply)
         self.assertEqual(self.status()["state"], "idle")  # 什么都没做
         status = self.remote.status()
         self.assertEqual((status["pending"]["id"], status["pending"]["name"]), ("ou_wang", "小王"))
@@ -1049,7 +1049,7 @@ class RemoteCase(WhackCase):
         self.assertEqual(len(self.remote.status()["recent"]), 20)  # 只留最近的
 
     def test_an_action_by_its_name_and_the_word_when_it_is_done(self) -> None:
-        self.assertEqual(self.tell("动作"), "还没有建动作：在电脑上打地鼠页面的「动作」里建。")
+        self.assertEqual(self.tell("动作"), "还没有建动作：在电脑上打开「来财动作」页去建。")
         game = FakeGame(script=[Spawn(0.2, 0, MOUSE, 999, lifetime=30)], door=DOOR, next_room=[])
         self.put_flows([ROOM_SWITCH])
         self.connect(game)

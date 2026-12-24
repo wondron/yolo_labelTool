@@ -224,8 +224,8 @@ describe('how a change went', () => {
   })
 
   it('says why it did not work', () => {
-    expect(stakeLogText(entry({ status: 'failed', error: '读不出倍率：控件被挡住了，或者画面上不是打地鼠的桌面', taps: 0, after: null })))
-      .toBe('自动调到 1,000，没切成：读不出倍率：控件被挡住了，或者画面上不是打地鼠的桌面（点了 0 下）。')
+    expect(stakeLogText(entry({ status: 'failed', error: '读不出倍率：控件被挡住了，或者画面上不是来财的桌面', taps: 0, after: null })))
+      .toBe('自动调到 1,000，没切成：读不出倍率：控件被挡住了，或者画面上不是来财的桌面（点了 0 下）。')
     expect(stakeLogText(entry({ status: 'cancelled', origin: 'manual', error: '开始点击了', taps: 1, after: null })))
       .toBe('手动调到 1,000，取消了：开始点击了（点了 1 下）。')
     expect(stakeLogText(entry({ status: 'cancelled', error: null, after: null }))).toBe('自动调到 1,000，取消了（点了 1 下）。')

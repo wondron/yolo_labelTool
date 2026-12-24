@@ -659,8 +659,8 @@ class WhackStore:
             except OSError as exc:
                 raise errors.storage_error(exc) from exc
             except sqlite3.Error as exc:
-                logger.exception("cannot open %s", self.path)
-                raise errors.internal_error(f"cannot open {self.path}: {exc}") from exc
+                logger.exception("打不开数据库 %s", self.path)
+                raise errors.internal_error(f"打不开数据库 {self.path}：{exc}") from exc
             self._schema_ready = True
             return True
 
@@ -678,8 +678,8 @@ class WhackStore:
             finally:
                 connection.close()
         except sqlite3.Error as exc:
-            logger.exception("cannot open %s", self.path)
-            raise errors.internal_error(f"cannot open {self.path}: {exc}") from exc
+            logger.exception("打不开数据库 %s", self.path)
+            raise errors.internal_error(f"打不开数据库 {self.path}：{exc}") from exc
         if self.id_floor is not None:
             session_floor, mole_floor, bonus_floor = self.id_floor()
             self._next_session = max(self._next_session, session_floor)
@@ -808,7 +808,7 @@ class WhackStore:
             connection.close()
 
     def _failed(self, message: str) -> None:
-        logger.error("%s (%s)", message, self.path)
+        logger.error("%s（%s）", message, self.path)
         self.error = message
 
     def _write(self, connection: sqlite3.Connection, item: Any) -> None:
@@ -830,7 +830,7 @@ class WhackStore:
                                    (item.amount, item.stake, item.payout, item.mole_id))
             elif isinstance(item, _Bonus):
                 if item.session_id in self._gone:
-                    logger.info("a late bonus of session %d is dropped: the session was taken out", item.session_id)
+                    logger.info("第 %d 场迟到的随机奖励不记了：这一场已经整场移走", item.session_id)
                 else:
                     connection.execute(
                         "INSERT INTO bonus_events (id, session_id, class_name, t_appear, stake, created_at)"
@@ -846,13 +846,12 @@ class WhackStore:
                         (item.session_id, item.t, item.balance))
             elif isinstance(item, _Mole):
                 if item.settled.session_id in self._gone:
-                    logger.info("a late record of session %d is dropped: the session was taken out",
-                                item.settled.session_id)
+                    logger.info("第 %d 场迟到的记录不记了：这一场已经整场移走", item.settled.session_id)
                 else:
                     self._write_mole(connection, item)
                     self._collect_uncertain(connection, item)
         except (sqlite3.Error, OSError) as exc:
-            self._failed(f"写入打地鼠记录失败：{exc}")
+            self._failed(f"写入来财记录失败：{exc}")
 
     def _collect_uncertain(self, connection: sqlite3.Connection, item: _Mole) -> None:
         """要拿去标注的动物：它的原始画面留到这一批提交之后交给 uncertain_sink。第一帧没看到它的那一张排在
@@ -879,10 +878,10 @@ class WhackStore:
         except errors.AppError as exc:
             error = exc.detail
         except Exception:  # noqa: BLE001 - 放不进保存位置不能影响记录
-            logger.exception("handing 不确定的画面 over failed")
+            logger.exception("转交不确定的画面时出错")
             error = "放进保存位置失败，请查看后端日志"
         if error is not None and error != self._sink_logged:
-            logger.warning("不确定的画面 not kept: %s", error)
+            logger.warning("不确定的画面没有存下：%s", error)
         self._sink_logged = error
 
     def _keyframes(self, item: _Mole) -> dict[str, str | None]:

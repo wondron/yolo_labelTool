@@ -23,7 +23,7 @@ function stakeFact(stake: WhackStake): { value: string; unsure: boolean; title: 
   if (stake.current === null) {
     return {
       value: '读不出', unsure: true,
-      title: '控件被挡住、变暗，或者画面上不是打地鼠的桌面；刚点过控件也要等一下才读得到',
+      title: '控件被挡住、变暗，或者画面上不是来财的桌面；刚点过控件也要等一下才读得到',
     }
   }
   if (!stake.sure) {

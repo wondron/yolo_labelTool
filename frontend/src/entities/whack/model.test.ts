@@ -68,8 +68,8 @@ function status(patch: Partial<WhackStatusWire> = {}): WhackStatusWire {
     ],
     calibration: null,
     clip: { frames: 98, seconds: 9.8, bytes: 5_200_000, keep_seconds: 10, fps: 10 },
-    lowconf: { session_id: 3, saved: 12, full: false, video_key: '打地鼠低置信度_第3次_09da66d8',
-      video_name: '打地鼠低置信度 第3次 2026-12-06 10:00:02', dropped: 1, error: null },
+    lowconf: { session_id: 3, saved: 12, full: false, video_key: '来财低置信度_第3次_09da66d8',
+      video_name: '来财低置信度 第3次 2026-12-06 10:00:02', dropped: 1, error: null },
     flow: null,
     flow_runs: [],
     triggers: [{ id: 'dragon', holds: null, rest_s: 4.5 }],
@@ -134,8 +134,8 @@ describe('whack status', () => {
     expect(mapped.layout?.points).toHaveLength(2)
     expect(mapped.clip).toEqual({ frames: 98, seconds: 9.8, bytes: 5_200_000, keepSeconds: 10, fps: 10 })
     expect(mapped.lowconf).toEqual({
-      sessionId: 3, saved: 12, full: false, videoKey: '打地鼠低置信度_第3次_09da66d8',
-      videoName: '打地鼠低置信度 第3次 2026-12-06 10:00:02', dropped: 1, error: null,
+      sessionId: 3, saved: 12, full: false, videoKey: '来财低置信度_第3次_09da66d8',
+      videoName: '来财低置信度 第3次 2026-12-06 10:00:02', dropped: 1, error: null,
     })
     expect(mapped.stake).toMatchObject({
       auto: true, current: 1000, sure: true, wanted: 1000, why: 'boss', taps: 'bosses', others: 0, balance: 2_350_000,
@@ -266,7 +266,7 @@ describe('whack status', () => {
   })
 
   it('reads the video 保留数据 made', () => {
-    const video = { key: '打地鼠_2026-12-07_18_47_07_09da66d8', name: '打地鼠 2026-12-07 18:47:07' }
+    const video = { key: '来财_2026-12-07_18_47_07_09da66d8', name: '来财 2026-12-07 18:47:07' }
     expect(toWhackKeptClip({ ok: true, video, frames: 98, seconds: 9.8 })).toEqual({
       videoKey: video.key, videoName: video.name, frames: 98, seconds: 9.8,
     })

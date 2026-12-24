@@ -119,7 +119,7 @@ def list_devices(adb: str) -> list[AdbDevice]:
     """adb server 未运行时启动它（每条 adb 命令都会这样做）。"""
     code, text = _run(adb, ["devices", "-l"])
     if code != 0:
-        logger.warning("adb devices failed (%s): %s", code, text.strip()[:200])
+        logger.warning("adb devices 执行失败（退出码 %s）：%s", code, text.strip()[:200])
         return []
     return parse_devices(text)
 
@@ -149,7 +149,7 @@ def require_ready_device(adb: str, serial: str | None) -> AdbDevice:
 def push(adb: str, serial: str, local: Path, remote: str) -> None:
     code, text = _run(adb, ["-s", serial, "push", str(local), remote], timeout=_PUSH_TIMEOUT)
     if code != 0:
-        logger.warning("adb push failed (%s): %s", code, text.strip()[:300])
+        logger.warning("adb push 执行失败（退出码 %s）：%s", code, text.strip()[:300])
         raise errors.scrcpy_failed("无法把 scrcpy-server 传到设备上，请确认设备已授权 USB 调试")
 
 

@@ -22,7 +22,7 @@ def create_lifespan(settings: Settings):
         runtime.workspaces.open_saved()
         runtime.worker.start()
         app.state.runtime = runtime
-        logger.info("started | save directory=%s", runtime.workspaces.path)
+        logger.info("后端已启动，保存位置：%s", runtime.workspaces.path)
         try:
             yield
         finally:
@@ -34,6 +34,6 @@ def create_lifespan(settings: Settings):
             await run_in_threadpool(runtime.video_detect.stop)
             # 抬起手指，记录尚未结束的内容，释放设备，写入剩余部分
             await run_in_threadpool(runtime.whack.close)
-            logger.info("stopped")
+            logger.info("后端已停止")
 
     return lifespan

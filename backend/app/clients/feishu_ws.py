@@ -498,7 +498,7 @@ class WsClient:
         try:
             self.warm_up()
         except Exception:
-            logger.exception("feishu ws: getting ready to connect failed")
+            logger.exception("飞书长连接：连接前的准备失败")
         failures = 0
         while not self._stop.is_set():
             self._on_state("connecting", None)
@@ -506,7 +506,7 @@ class WsClient:
                 endpoint = self.open(self._app_id, self._app_secret)
                 socket = self.connect(endpoint.url)
             except WsError as exc:
-                logger.warning("feishu ws: not connected: %s", exc.detail)
+                logger.warning("飞书长连接没连上：%s", exc.detail)
                 self._on_state("failed", exc.detail)
                 if exc.fatal:
                     return
@@ -514,7 +514,7 @@ class WsClient:
                 failures += 1
                 continue
             except Exception:
-                logger.exception("feishu ws: connecting failed")
+                logger.exception("飞书长连接：连接时出错")
                 self._on_state("failed", "连接飞书时出错了，详情在后端日志里")
                 self._stop.wait(_RETRY_S[-1])
                 continue
@@ -522,14 +522,14 @@ class WsClient:
                 socket.close()
                 return
             failures = 0
-            logger.info("feishu ws: connected")
+            logger.info("飞书长连接已连上")
             self._on_state("connected", None)
             try:
                 self._serve(socket, endpoint)
             except WsError as exc:
-                logger.warning("feishu ws: %s", exc.detail)
+                logger.warning("飞书长连接：%s", exc.detail)
             except Exception:
-                logger.exception("feishu ws: receiving failed")
+                logger.exception("飞书长连接：接收消息时出错")
             finally:
                 socket.close()
             self._stop.wait(_RETRY_S[0])
@@ -571,7 +571,7 @@ class WsClient:
                 try:
                     self._on_message(message)
                 except Exception:
-                    logger.exception("feishu ws: handling a message failed")
+                    logger.exception("飞书长连接：处理一条消息时出错")
 
     def _whole(self, frame: Frame) -> bytes | None:
         """这一帧所在的那条消息的全部内容；拆成了几帧、还没收齐时为 None。"""

@@ -23,7 +23,7 @@ describe('deleting frames', () => {
   })
 })
 
-describe('打地鼠存下的画面', () => {
+describe('来财存下的画面', () => {
   it('reads where the pictures came from', () => {
     const lowconf = toVideo({ ...VIDEO, source: 'whack_lowconf' })!
     const uncertain = toVideo({ ...VIDEO, source: 'whack_uncertain' })!
@@ -31,7 +31,7 @@ describe('打地鼠存下的画面', () => {
     expect([lowconf.source, uncertain.source, imported.source]).toEqual(['whack_lowconf', 'whack_uncertain', null])
     expect([isLowconfVideo(uncertain), isUncertainVideo(uncertain), isUncertainVideo(lowconf)]).toEqual([false, true, false])
     expect([pictureSourceText(lowconf), pictureSourceText(uncertain), pictureSourceText(imported)])
-      .toEqual(['打地鼠低置信度截图', '打地鼠不确定的画面', null])
+      .toEqual(['来财低置信度截图', '来财不确定的画面', null])
   })
 
   it('takes a source it does not know for an imported video', () => {

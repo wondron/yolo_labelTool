@@ -5,12 +5,12 @@ import { FlowRuns } from './FlowRuns'
 import { TriggerRows } from './TriggerRows'
 
 /**
- * 「打地鼠」页上的自动执行：每个触发条件开没开、现在满不满足，最近执行过哪些动作。盯着画面的时候在这里顺手
- * 开关；动作和触发条件本身在「打地鼠动作」页设置。
+ * 「来财」页上的自动执行：每个触发条件开没开、现在满不满足，最近执行过哪些动作。盯着画面的时候在这里顺手
+ * 开关；动作和触发条件本身在「来财动作」页设置。
  */
 export function TriggersSection({ whack, book, saving, store, onActions }: FlowBookStore & {
   whack: WhackStatus | null
-  /** 去「打地鼠动作」页 */
+  /** 去「来财动作」页 */
   onActions: () => void
 }) {
   const flows = book?.flows ?? []
@@ -32,7 +32,7 @@ export function TriggersSection({ whack, book, saving, store, onActions }: FlowB
         ) : triggers.length === 0 ? (
           <p className="wk-muted">
             {flows.length === 0
-              ? '还没有动作。在「打地鼠动作」页把一串点击、滑动存成动作：可以摆到上面的画面上点一下就执行，'
+              ? '还没有动作。在「来财动作」页把一串点击、滑动存成动作：可以摆到上面的画面上点一下就执行，'
                 + '也可以绑定触发条件（看到某些类别、桌上来了别的玩家、倍率、余额）自动执行。'
               : `有 ${flows.length} 个动作，都还没有触发条件：只在上面的画面上手动执行。`}
           </p>

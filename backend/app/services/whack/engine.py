@@ -81,6 +81,7 @@ from app.services.whack.hud import (
     MISFIT,
     NOTHING,
     OFF,
+    REASON_TEXT,
     STAKES,
     Digits,
     Hud,
@@ -114,6 +115,12 @@ from app.services.whack.tracker import (
 )
 
 logger = logging.getLogger("whack")
+
+# 写日志用的说法，和页面上的一样
+_BY_TEXT = {"auto": "自动", "manual": "手动", "restore": "停止后调回"}  # 动作、倍率更改是怎么来的
+_METHOD_TEXT = {"arrows": "点箭头", "panel": "面板直选"}
+_FLOW_TEXT = {"done": "完成", "cancelled": "已停止", "failed": "失败"}
+_STAKE_TEXT = {"done": "切好了", "cancelled": "取消了", "failed": "没切成"}
 
 CALIBRATION_SECONDS = (5.0, 120.0)
 _MISFIT_REST_S = 30.0  # 触发条件到期时动作不适合这一帧（另一种宽高比）：这么长时间内不再重试
@@ -469,13 +476,13 @@ class WhackEngine:
         try:
             self._digits = Digits.load()
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            logger.error("the digits for reading the game's controls could not be loaded: %s", exc)
+            logger.error("读倍率和余额用的数字模板加载失败：%s", exc)
         # 读结算牌子上的数的对象（None：它的数字无法加载，或者读取出过错：不读，大怪没有倍数）
         self._amounts: Amounts | None = None
         try:
             self._amounts = Amounts.load()
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            logger.error("the digits for reading the settlement could not be loaded: %s", exc)
+            logger.error("读结算牌子用的数字模板加载失败：%s", exc)
         self._stake_log: deque[dict[str, Any]] = deque(maxlen=20)
         # 数据管理 正在进行："records"（移出或移回：不允许开始场次）或 "trash"
         self._tidying: str | None = None
@@ -541,10 +548,10 @@ class WhackEngine:
                 self._state, self._error = WhackState.ERROR, exc.detail
             raise
         except Exception as exc:
-            logger.exception("connecting failed")
+            logger.exception("连接设备失败")
             with self._lock:
                 self._state, self._error = WhackState.ERROR, "连接失败，请查看后端日志"
-            raise errors.internal_error(f"whack connect failed: {exc!r}") from exc
+            raise errors.internal_error(f"连接设备失败：{exc!r}") from exc
         names = dict(detector.names)
         run = _Run(controller=controller, detector=detector, tracker=Tracker(self.config, self.holes, names),
                    names=names, device_label=device_label, model_label=path.name,
@@ -568,7 +575,7 @@ class WhackEngine:
         if cancelled:
             controller.close()
             return
-        logger.info("whack connected: %s, model %s on %s", device_label, path.name, detector.device)
+        logger.info("设备已连接：%s，模型 %s 在 %s 上运行", device_label, path.name, detector.device)
 
     def disconnect(self) -> None:
         with self._lock:
@@ -637,7 +644,7 @@ class WhackEngine:
             run.stop.set()
             self._abort.set()
         if error:
-            logger.warning("whack stopped: %s", error)
+            logger.warning("出错停下，设备连接已关闭：%s", error)
         run.controller.close()
         current = threading.current_thread()
         for thread in run.threads:
@@ -704,11 +711,11 @@ class WhackEngine:
                 # 赚了多少就停靠读余额：读不了的话，别让人以为它在管着（设了亏了多少就停时根本不让开始，见上面）
                 notice = f"赚了多少就停没有生效：{unread}"
                 self._notice = f"{self._notice}；{notice}" if self._notice else notice
-        logger.info("whack session %d started", session_id)
+        logger.info("第 %d 场开始", session_id)
         # 只写这一场真会等的：作用是大怪的类（设了等待的小怪、不参与的都不等）。config 是上面在锁里取的，和场次存下的一致
-        waits = ", ".join(f"{name} {ms} ms" for name, ms in sorted(config.class_wait_ms.items())
-                          if ms > 0 and config.role(name) is ClassRole.BOSS)
-        logger.info("whack session %d: bosses wait %s before they are tapped", session_id, waits or "not at all")
+        waits = "、".join(f"{name} {ms} 毫秒" for name, ms in sorted(config.class_wait_ms.items())
+                         if ms > 0 and config.role(name) is ClassRole.BOSS)
+        logger.info("第 %d 场：大怪出来后先等多久再点：%s", session_id, waits or "都不等")
 
     def stop(self) -> None:
         """正在进行的点击会完成，之后不再有别的点击；正在运行的动作也会被停止，倍率
@@ -762,11 +769,11 @@ class WhackEngine:
         charges = session.charges
         charges.flush()  # 最后几下等不到余额了：按扣了钱算
         self.store.end_session(session.id, t)
-        logger.info("whack session %d ended: %d taps, %d killed, %d stolen, %d escaped, %d uncertain, "
-                    "balance %s → %s", session.id, session.taps, session.killed, session.stolen, session.escaped,
-                    session.uncertain, session.balance_start, session.balance)
-        logger.info("whack session %d: the bosses took %d taps: %d charged, %d free, %d not told from the balance "
-                    "(counted as charged)", session.id, charges.sent, charges.paid, charges.free, charges.unread)
+        logger.info("第 %d 场结束：点击 %d 下，打掉 %d 只，被抢 %d 只，超时 %d 只，不确定 %d 只，余额 %s → %s", session.id,
+                    session.taps, session.killed, session.stolen, session.escaped, session.uncertain,
+                    _known(session.balance_start), _known(session.balance))
+        logger.info("第 %d 场：大怪共点 %d 下，扣了钱 %d 下，没扣钱 %d 下，余额上看不出的 %d 下（按扣了钱算）", session.id,
+                    charges.sent, charges.paid, charges.free, charges.unread)
 
     def _record(self, settled: Settled) -> None:
         config = self.config
@@ -855,7 +862,7 @@ class WhackEngine:
             "id": bonus_id, "session_id": bonus.session_id, "class_name": name, "at": _now(), "stake": stake,
             "reward": None, "payout": None,
         })
-        logger.info("a bonus (%s) came at stake %s: bonus %s", name, stake, bonus_id)
+        logger.info("出了随机奖励「%s」：倍率 %s，编号 %s", name, _known(stake), "无" if bonus_id is None else bonus_id)
 
     def _follow_payout(self, run: _Run, frame: Frame) -> None:
         """持锁，跟踪器看过这一帧之后。屏幕上是我们打掉的某只大怪的奖励页，或者某次随机奖励（钥匙）的宝库
@@ -888,7 +895,7 @@ class WhackEngine:
         try:
             value = amounts.read(frame.image, box, gold=plaque)
         except Exception:  # noqa: BLE001 - 一个读数不值得赔上这个连接
-            logger.exception("reading the settlement failed: not read again")
+            logger.exception("读结算牌子出错，之后不再读")
             self._amounts = None
             return watch
         if value is not None:
@@ -902,11 +909,11 @@ class WhackEngine:
         paid = run.paid.pop(watch.uid, None)
         if paid is None:
             return
-        what = "bonus" if paid.bonus else "mole"
+        what = "随机奖励" if paid.bonus else "记录"
         amount = watch.amount
         if amount is None:
-            logger.info("the %s of %s (%s %d) was not read: %d readings, none of them held",
-                        "plaque" if paid.plaque else "settlement", paid.class_name, what, paid.record_id, watch.reads)
+            logger.info("%s（%s %d）的%s没读出来：读到 %d 次，没有一个数停住过", paid.class_name, what, paid.record_id,
+                        "左下角的结算牌子" if paid.plaque else "结算页", watch.reads)
             return
         plaque = amount
         if not paid.bonus and paid.class_name == DRAGON_HEAD and paid.stake:
@@ -932,9 +939,9 @@ class WhackEngine:
                 if not paid.bonus:
                     item["reward_stake"] = paid.stake
                 break
-        treasures = f" (the plaque {plaque} + the treasures {amount - plaque})" if amount != plaque else ""
-        logger.info("%s (%s %d) paid %d at stake %s: payout %s%s", paid.class_name, what, paid.record_id, amount,
-                    paid.stake, payout, treasures)
+        treasures = f"（牌子上 {plaque} + 三块宝藏 {amount - plaque}）" if amount != plaque else ""
+        logger.info("%s（%s %d）赢了 %d%s：倍率 %s，倍数 %s", paid.class_name, what, paid.record_id, amount, treasures,
+                    _known(paid.stake), _known(payout))
 
     # -- 线程 --------------------------------------------------------------------------
 
@@ -973,8 +980,8 @@ class WhackEngine:
         except errors.AppError as exc:
             self._shutdown(run, error=exc.detail)
         except Exception:
-            logger.exception("whack loop failed")
-            self._shutdown(run, error="打地鼠循环出错，请查看后端日志")
+            logger.exception("识别和点击的循环出错")
+            self._shutdown(run, error="来财循环出错，请查看后端日志")
 
     def _read_hud(self, run: _Run, frame: Frame) -> Reading | None:
         """这一帧中游戏控件显示的内容（循环的线程，不持锁）。None：不读取它们，
@@ -985,7 +992,7 @@ class WhackEngine:
         try:
             return digits.read(frame.image, hud, panel=run.panel_wanted)
         except Exception:  # noqa: BLE001 - 控件显示什么不值得赔上这个连接
-            logger.exception("reading the game's controls failed: not read again on this connection")
+            logger.exception("读游戏控件出错，这次连接不再读")
             run.hud_broken = True
             return None
 
@@ -1058,12 +1065,12 @@ class WhackEngine:
                 if not run.tap_busy and run.stake_job is None and not stopping:
                     trigger, flow = due
                     order = run.flow = _FlowJob(flow, "auto", _now(), trigger_id=trigger.id)
-                    logger.info("flow %r is due (trigger %s)", flow.name, trigger.id)
+                    logger.info("触发条件 %s 满足了，准备执行动作「%s」", trigger.id, flow.name)
             elif (session is not None and not stopping and job is None and run.stake_job is None and run.holes_match
                     and not run.tap_busy and (now - frame.t) * 1000 <= config.stale_frame_ms):
                 if want is not None and self._stake_due(run, frame.t, now, want, have):
                     order = run.stake_job = _StakeJob(want, "auto", config.stake_method, _now())
-                    logger.info("stake %s → %s (%s)", have, want, why)
+                    logger.info("准备切倍率 %s → %s：%s", have, want, REASON_TEXT.get(why, why))
                 else:
                     # 大怪出来后按它这一类先等一会儿再点（class_wait_ms，见 Target.t_ready）
                     targets = [target for target in run.tracker.targets() if target.t_ready <= frame.t]
@@ -1116,7 +1123,7 @@ class WhackEngine:
         if busy and t - session.t_due < _STOP_DEFER_S:
             return False
         reason, notice = session.due
-        logger.info("whack session %d: %s: stopping", session.id, reason)
+        logger.info("第 %d 场：%s，自动停止点击", session.id, reason)
         self.stop()
         self._notice = notice
         self.notify.post("stop", self._stop_report(session, notice, run.device_label))
@@ -1223,11 +1230,11 @@ class WhackEngine:
         """持锁：现在是不是该自动停了，是的话为 (写进日志的, 页面上的提示)。几种都设了的话，哪一种先到就按
         哪一种。balance：这一帧读到的余额（_see_balance），看余额的几种要确认（_balance_stop）。"""
         if config.stop_minutes > 0 and now - session.t_start >= config.stop_minutes * _MINUTE_S:
-            return (f"tapped for {config.stop_minutes} minutes",
+            return (f"点击满 {config.stop_minutes} 分钟",
                     f"点击满 {config.stop_minutes:,} 分钟，已自动停止点击")
         if 0 < config.stop_profit <= session.boss_net:
-            return (f"the bosses paid {session.boss_payout:.1f} for {session.boss_taps} taps "
-                    f"({session.boss_net:+.1f}, at least {config.stop_profit})",
+            return (f"大怪的倍数合计 {session.boss_payout:.1f}，击打 {session.boss_taps} 下"
+                    f"（相减 {session.boss_net:+.1f}，设的是 {config.stop_profit}）",
                     f"大怪的「倍数 − 击打数」到了 {session.boss_net:+,.0f}（设的是 {config.stop_profit:,}），"
                     "已自动停止点击")
         return self._balance_stop(run, session, balance, t, config)
@@ -1245,14 +1252,12 @@ class WhackEngine:
         why = self._balance_why(run, session, balance, t, config)
         if why is None:
             if session.t_holding is not None:
-                logger.info("whack session %d: the balance %d is within the limits again: tapping on",
-                            session.id, balance)
+                logger.info("第 %d 场：余额 %d 又回到线内，接着点", session.id, balance)
             session.t_holding = session.holding = None
             return None
         if session.t_holding is None:
             session.t_holding = t
-            logger.info("whack session %d: %s: making sure for %.0f s, not tapping meanwhile", session.id,
-                        why[0], _STOP_HOLD_S)
+            logger.info("第 %d 场：%s，先停手确认 %.0f 秒", session.id, why[0], _STOP_HOLD_S)
         session.holding = why
         return why if t - session.t_holding >= _STOP_HOLD_S else None
 
@@ -1265,7 +1270,7 @@ class WhackEngine:
             return None
         if session.balance_start is None:
             session.balance_start = state.balance
-            logger.info("whack session %d: the balance at the start is %d", session.id, state.balance)
+            logger.info("第 %d 场：本金（开始时的余额）%d", session.id, state.balance)
         session.balance, session.t_balance = state.balance, t
         return state.balance
 
@@ -1352,7 +1357,7 @@ class WhackEngine:
             return None
         gain = balance - start
         head = f"余额 {_money(balance)}，本金 {_money(start)}"
-        log = f"the balance is {balance}, {gain:+d} on {start}"
+        log = f"余额 {balance}（本金 {start}，{gain:+d}）"
         if config.stop_gain_wan > 0 and gain >= config.stop_gain_wan * 10_000:
             return log, f"{head}，赚了 {_money(gain)}（设的是赚 {config.stop_gain_wan:,} 万），已自动停止点击"
         if config.stop_gain_pct > 0 and start > 0 and gain * 100 >= start * config.stop_gain_pct:
@@ -1372,7 +1377,7 @@ class WhackEngine:
                              "已自动停止点击")
         floor = config.stake_low if config.stake_auto else run.hud.stake_at(t)
         if floor is not None and balance < floor:
-            return (f"the balance {balance} is below the stake {floor}",
+            return (f"余额 {balance} 不够点一下（倍率 {floor}）",
                     f"余额只剩 {_money(balance)}，不够点一下（倍率 {floor:,}），已自动停止点击")
         return None
 
@@ -1484,8 +1489,8 @@ class WhackEngine:
             "steps": len(flow.steps),
         })
         log = logger.info if status == "done" else logger.warning
-        log("flow %r (%s) %s after %d of %d steps%s", flow.name, trigger, status, steps_done, len(flow.steps),
-            f": {error}" if error else "")
+        log("动作「%s」（%s）%s：做了 %d / %d 步%s", flow.name, _BY_TEXT.get(trigger, trigger),
+            _FLOW_TEXT.get(status, status), steps_done, len(flow.steps), f"，原因：{error}" if error else "")
 
     def _flow_over(self, run: _Run, job: _FlowJob, status: str, error: str | None) -> None:
         """持锁。每个触发条件都重新开始计时（屏幕已是另一个了），绑定这个动作的触发条件各自
@@ -1666,7 +1671,7 @@ class WhackEngine:
                 raise errors.whack_flow_misfit(self._misfit(flow, latest.frame.width, latest.frame.height))
             job = run.flow = _FlowJob(flow, "manual", _now())
             run.orders.put_nowait(job)  # 给它留位置：最多只有一个点击在等待
-        logger.info("flow %r ordered by hand", flow.name)
+        logger.info("手动执行动作「%s」", flow.name)
 
     def cancel_flow(self) -> None:
         """停止正在运行的动作（正在进行的按下会被提前截断）；没有动作在运行时什么都不做。"""
@@ -1813,7 +1818,7 @@ class WhackEngine:
             return
         job = run.stake_job = _StakeJob(low, "restore", self.config.stake_method, _now())
         run.orders.put_nowait(job)  # 给它留位置：最多一个点击和一个动作在等待
-        logger.info("stake back to %s", low)
+        logger.info("点击结束，把倍率调回 %s", low)
 
     def set_stake(self, stake: int, method: str | None = None) -> None:
         """现在手动设置游戏的倍率：用于查看它的控件是否在布局所说的位置，以及
@@ -1840,7 +1845,7 @@ class WhackEngine:
                 raise errors.whack_stake_unreadable(self._hud_misfit(latest.frame.width, latest.frame.height))
             job = run.stake_job = _StakeJob(stake, "manual", method or self.config.stake_method, _now())
             run.orders.put_nowait(job)
-        logger.info("stake %s ordered by hand", stake)
+        logger.info("手动把倍率调到 %s", stake)
 
     def _set_stake(self, run: _Run, job: _StakeJob) -> bool:
         """在点击线程中更改倍率：点击游戏的控件，每一次都对照之后帧
@@ -1875,7 +1880,7 @@ class WhackEngine:
                 return
             with self._lock:
                 job.fell_back = True
-            logger.warning("the stake's panel did not set %s: by the arrows", job.target)
+            logger.warning("面板没能把倍率调到 %s，改用箭头", job.target)
         # 用箭头：一次点击一档，从帧显示的当前倍率朝目标方向
         have = self._await_stake(run, job, deadline)
         misses = 0
@@ -1936,7 +1941,7 @@ class WhackEngine:
                             job.before = have
                         return have
             if time.perf_counter() >= deadline:
-                raise _StakeFailed("读不出倍率：控件被挡住了，或者画面上不是打地鼠的桌面")
+                raise _StakeFailed("读不出倍率：控件被挡住了，或者画面上不是来财的桌面")
             job.cancel.wait(_WAIT_POLL_S)
         return None
 
@@ -1994,8 +1999,9 @@ class WhackEngine:
             "taps": job.taps, "before": job.before, "after": run.hud.stake if status == "done" else None,
         })
         log = logger.info if status == "done" else logger.warning
-        log("stake %s → %s (%s, %s) %s after %d taps in %.1f s%s", job.before, job.target, job.origin, job.method,
-            status, job.taps, elapsed, f": {error}" if error else "")
+        log("倍率 %s → %s %s（%s，%s）：点了 %d 下，用时 %.1f 秒%s", _known(job.before), job.target,
+            _STAKE_TEXT.get(status, status), _BY_TEXT.get(job.origin, job.origin),
+            _METHOD_TEXT.get(job.method, job.method), job.taps, elapsed, f"，原因：{error}" if error else "")
 
     def _hud_overlay(self, run: _Run, t: float) -> tuple[list[tuple[Rect, str, bool]], str | None]:
         """持锁，供预览用：游戏控件被读取成的内容，每个为（框、文字、是否
@@ -2042,7 +2048,7 @@ class WhackEngine:
                                    flow_text=flow_text, controls=controls, stake_text=stake_text)
                     self.preview.publish(encode_jpeg(image))
                 except Exception:  # noqa: BLE001 - 一张坏的预览不能终止连接
-                    logger.exception("whack preview failed")
+                    logger.exception("生成预览画面出错")
             run.stop.wait(max(0.005, 1.0 / fps - (time.perf_counter() - started)))
 
     def _recorder(self, run: _Run) -> None:
@@ -2067,7 +2073,7 @@ class WhackEngine:
             try:
                 jpeg = encode_frame(frame.image, self._jpeg_quality)
             except Exception:  # noqa: BLE001 - 一帧无法保留不能终止连接
-                logger.exception("keeping a frame for 保留数据 failed")
+                logger.exception("给保留数据存一帧时出错")
                 continue
             self.clip.add(ClipFrame(t=tick, width=frame.width, height=frame.height, jpeg=jpeg),
                           keep_seconds=config.clip_seconds)
@@ -2112,13 +2118,13 @@ class WhackEngine:
                 calibration.status, calibration.error = "failed", exc.detail
             return
         except Exception:
-            logger.exception("hole calibration failed")
+            logger.exception("标定洞位出错")
             with self._lock:
                 calibration.status, calibration.error = "failed", "标定出错，请查看后端日志"
             return
         with self._lock:
             calibration.status, calibration.holes = "done", len(holes.points)
-        logger.info("calibrated %d holes from %d anchors", len(holes.points), len(anchors))
+        logger.info("标定出 %d 个洞，用了 %d 个出现过的位置", len(holes.points), len(anchors))
 
     def set_holes(self, holes: Holes) -> None:
         with self._lock:
@@ -2140,8 +2146,7 @@ class WhackEngine:
             before, self.config = self.config, config
             changes = _config_changes(before, config)
             if changes:
-                logger.info("whack config changed%s: %s", " while tapping" if self._session is not None else "",
-                            changes)
+                logger.info("参数已更改%s：%s", "（点击中）" if self._session is not None else "", changes)
             run = self._run
             if run is not None:
                 run.tracker.configure(config)
@@ -2445,6 +2450,11 @@ def _duration(seconds: float) -> str:
     if hours:
         return f"{hours} 小时 {minutes} 分 {rest} 秒"
     return f"{minutes} 分 {rest} 秒" if minutes else f"{rest} 秒"
+
+
+def _known(value: object) -> object:
+    """写日志用：还没读到的（None）写成「未知」。"""
+    return "未知" if value is None else value
 
 
 def _money(coins: int) -> str:

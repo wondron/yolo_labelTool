@@ -122,7 +122,7 @@ function SessionRow({ session, checked, frozen, why, onCheck, onRange, onWhole }
 }
 
 /**
- * 打地鼠数据, on three tabs. 记录: every session with what it holds and takes on the disk, and the trash.
+ * 来财数据, on three tabs. 记录: every session with what it holds and takes on the disk, and the trash.
  * Records leave by whole sessions or by a stretch of time, always into the trash first: from there they come
  * back as they were, or go for good, which alone frees the disk. Nothing is taken out or brought back while a
  * session is being played. 也可以只删几次的关键帧：记录留着，图片直接删掉、不进回收站，点击中也行（正在进行的
@@ -409,8 +409,8 @@ export function WhackDataPanel({ onLive, onSettings, onAnnotate, onReview, reque
           ) : sessions.length === 0 && trash.length === 0 ? (
             <section className="mg-panel">
               <EmptyState icon={Database} title="还没有记录"
-                description="在「打地鼠」页连接设备并开始点击；每一次的记录会列在这里，可以整场清理，也可以只清理不可靠的那一段时间。">
-                <button type="button" className="mg-btn mg-primary" onClick={onLive}>去打地鼠</button>
+                description="在「来财」页连接设备并开始点击；每一次的记录会列在这里，可以整场清理，也可以只清理不可靠的那一段时间。">
+                <button type="button" className="mg-btn mg-primary" onClick={onLive}>去来财</button>
               </EmptyState>
             </section>
           ) : (

@@ -8,12 +8,12 @@ test.beforeEach(async ({ page }) => {
   await backend.install(page)
 })
 
-test('飞书的事在单独的「打地鼠飞书」页，不在「参数」面板里', async ({ page }) => {
+test('飞书的事在单独的「来财飞书」页，不在「参数」面板里', async ({ page }) => {
   await page.goto('/?view=whack')
   await expect(page.getByRole('tab', { name: '类别', exact: true })).toBeVisible()
   await expect(page.getByRole('tab', { name: '通知' })).toHaveCount(0)
 
-  await page.getByRole('button', { name: '打地鼠飞书', exact: true }).click()
+  await page.getByRole('button', { name: '来财飞书', exact: true }).click()
   await expect(page).toHaveURL(/view=whack-feishu/)
   for (const name of ['通知', '遥控', '能发的指令', '最近的指令']) {
     await expect(page.getByRole('region', { name, exact: true })).toBeVisible()
@@ -259,7 +259,7 @@ test('指令：还没有存着的动作时，说去哪里建', async ({ page }) 
   await page.goto('/?view=whack-feishu')
   const commands = page.getByRole('region', { name: '能发的指令', exact: true })
   await expect(commands.getByText('还没有存着的动作')).toBeVisible()
-  await expect(commands.getByRole('button', { name: '打地鼠动作' })).toBeVisible()
+  await expect(commands.getByRole('button', { name: '来财动作' })).toBeVisible()
   // 遥控没开：最近的指令那一块说明什么时候会有
   await expect(page.getByRole('region', { name: '最近的指令', exact: true }))
     .toContainText('遥控打开并连上以后，收到的会列在这里')

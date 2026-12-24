@@ -1,5 +1,6 @@
 """通过真实 API 和真实文件上传、抽帧、浏览和删除视频。"""
 
+import json
 import time
 import unittest
 from unittest.mock import patch
@@ -55,6 +56,25 @@ class ImportTest(AppCase):
         second = self.import_video(name="1.mp4", seed=5)
         self.assertNotEqual(first["key"], second["key"])
         self.assertEqual(len(self.client.get("/api/videos").json()["videos"]), 2)
+
+    def test_saved_pictures_of_the_game_are_shown_by_its_new_name(self):
+        """页面上的「打地鼠」2026-12-24 改叫「来财」：那之前存下的片段和截图，名字读出来是新的，文件和 key 不动；
+        用户自己上传的视频，名字照旧。"""
+        uploaded = self.import_video(name="打地鼠 教学.mp4")
+        folder = self.save_dir / "videos"
+        record = json.loads((folder / f"{uploaded['key']}.json").read_text(encoding="utf-8"))
+        written = {}
+        for source, name in (("whack_clip", "打地鼠 2026-12-13 10:00:00"), ("whack_lowconf", "打地鼠低置信度 第7次"),
+                             ("whack_uncertain", "打地鼠不确定 第7次")):
+            file = folder / f"打地鼠_{source}.json"
+            written[file] = json.dumps({**record, "key": file.stem, "name": name, "sha256": source, "source": source},
+                                       ensure_ascii=False)
+            file.write_text(written[file], encoding="utf-8")
+        names = {video["key"]: video["name"] for video in self.client.get("/api/videos").json()["videos"]}
+        self.assertEqual(names, {uploaded["key"]: "打地鼠 教学.mp4", "打地鼠_whack_clip": "来财 2026-12-13 10:00:00",
+                                 "打地鼠_whack_lowconf": "来财低置信度 第7次",
+                                 "打地鼠_whack_uncertain": "来财不确定 第7次"})
+        self.assertEqual({file: file.read_text(encoding="utf-8") for file in written}, written)
 
     def test_rejected_uploads_leave_nothing_behind(self):
         self.assertFails(self.upload(b"x", name="a.txt"), 415, "UNSUPPORTED_MEDIA_TYPE")

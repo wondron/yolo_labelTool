@@ -1292,15 +1292,15 @@ class BossWaitCase(StakeCase):
         """每场开始时写下各类大怪等多久（不等的不写），分析时对得上。"""
         with mock.patch.object(engine_module.logger, "info") as info:
             _, session = self.play(list(self.SCRIPT), class_wait_ms={"狮子": 1500})
-        info.assert_any_call("whack session %d: bosses wait %s before they are tapped", session,
-                             "牛魔王 2000 ms, 狮子 1500 ms, 腾蛇 2000 ms, 龙头 3000 ms")
+        info.assert_any_call("第 %d 场：大怪出来后先等多久再点：%s", session,
+                             "牛魔王 2000 毫秒、狮子 1500 毫秒、腾蛇 2000 毫秒、龙头 3000 毫秒")
 
     def test_the_log_leaves_out_classes_that_are_no_bosses(self) -> None:
         """设了等待、作用却不是大怪的类（小怪、不参与的）不会等，日志里也不写。"""
         with mock.patch.object(engine_module.logger, "info") as info:
             _, session = self.play(list(self.SCRIPT), class_wait_ms={"老鼠": 800}, class_roles={"腾蛇": "ignore"})
-        info.assert_any_call("whack session %d: bosses wait %s before they are tapped", session,
-                             "牛魔王 2000 ms, 狮子 1500 ms, 龙头 3000 ms")
+        info.assert_any_call("第 %d 场：大怪出来后先等多久再点：%s", session,
+                             "牛魔王 2000 毫秒、狮子 1500 毫秒、龙头 3000 毫秒")
 
     def test_the_stake_goes_up_while_the_boss_waits(self) -> None:
         """开着自动倍率：狮子等的时候照常先把倍率调到大怪倍率，等够了第一下就按大怪倍率点。（座位要约 2 秒
@@ -1530,8 +1530,8 @@ class AutoStopCase(StakeCase):
             self.assertEqual(changed.status_code, 200, changed.text)
             waits = self.client.put("/api/whack/config", json={"class_wait_ms": {"狮子": 1750, "新怪": 300}})
             self.assertEqual(waits.status_code, 200, waits.text)
-        info.assert_any_call("whack config changed%s: %s", "", "stop_minutes 0 → 90, stop_loss_pct 0 → 30")
-        info.assert_any_call("whack config changed%s: %s", "", "class_wait_ms {新怪 - → 300, 狮子 1500 → 1750}")
+        info.assert_any_call("参数已更改%s：%s", "", "stop_minutes 0 → 90, stop_loss_pct 0 → 30")
+        info.assert_any_call("参数已更改%s：%s", "", "class_wait_ms {新怪 - → 300, 狮子 1500 → 1750}")
         # 整张表替换，没列出的类别用默认的
         self.assertEqual(waits.json()["config"]["class_wait_ms"],
                          {**body["defaults"]["class_wait_ms"], "狮子": 1750, "新怪": 300})

@@ -98,7 +98,7 @@ class ImportClipCase(unittest.TestCase):
     def test_written_as_a_video(self) -> None:
         frames = self.frames(3)
         record = self.use_case.save(self.workspace, frames, fps=10)
-        self.assertTrue(record.name.startswith("打地鼠 "))
+        self.assertTrue(record.name.startswith("来财 "))
         self.assertEqual((record.width, record.height, record.fps, record.interval_seconds), (8, 6, 10.0, 0.1))
         self.assertAlmostEqual(record.duration_seconds, 0.3)
         self.assertTrue(record.complete)

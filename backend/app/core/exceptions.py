@@ -55,17 +55,17 @@ def app_error_response(request: Request, exc: AppError) -> JSONResponse:
     trace_id = get_trace_id(request)
     if is_internal(exc):
         # 客户端得到公开文字：detail 及其原因链只存在于这里。
-        logger.error("%s %s -> %d %s: %s | trace_id=%s", request.method, request.url.path,
+        logger.error("请求失败：%s %s 返回 %d %s：%s | trace_id=%s", request.method, request.url.path,
                      exc.http_status, exc.code, exc.detail, trace_id, exc_info=exc)
     else:
-        logger.info("%s %s -> %d %s: %s | trace_id=%s", request.method, request.url.path,
+        logger.info("请求失败：%s %s 返回 %d %s：%s | trace_id=%s", request.method, request.url.path,
                     exc.http_status, exc.code, exc.detail, trace_id)
     return error_response(request, exc.code, client_detail(exc), exc.http_status)
 
 
 def unexpected_error_response(request: Request, exc: BaseException) -> JSONResponse:
     # detail 留在日志中（带 trace id）；客户端得到通用消息。
-    logger.error("unhandled error %s %s | trace_id=%s", request.method, request.url.path,
+    logger.error("未处理的异常：%s %s | trace_id=%s", request.method, request.url.path,
                  get_trace_id(request), exc_info=exc)
     generic = internal_error("unhandled exception")
     return error_response(request, generic.code, client_detail(generic), generic.http_status)
@@ -110,7 +110,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(OSError)
     async def handle_os_error(request: Request, exc: OSError) -> JSONResponse:
         # 磁盘已满、没有权限、盘被拔出：使用页面的人可以据此处理原因
-        logger.error("%s %s file error | trace_id=%s", request.method, request.url.path,
+        logger.error("读写文件出错：%s %s | trace_id=%s", request.method, request.url.path,
                      get_trace_id(request), exc_info=exc)
         failure = storage_error(exc)
         return error_response(request, failure.code, failure.detail, failure.http_status)

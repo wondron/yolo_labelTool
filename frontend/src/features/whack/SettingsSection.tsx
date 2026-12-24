@@ -157,7 +157,7 @@ function KeyframesRow({ state, picked, onPick }: {
         </select>
       </div>
       <p className="wk-param-help" id={`${id}-help`}>
-        出现、最后一帧和特效三张，存在数据目录 keyframes 下，在「打地鼠数据」页的「自动截图」里看。
+        出现、最后一帧和特效三张，存在数据目录 keyframes 下，在「来财数据」页的「自动截图」里看。
         拿去标注的画面由下面的「不确定的画面」管，和这里各管各的。默认「{KEYFRAME_MODE_LABELS[state.defaults.keyframes]}」
       </p>
     </div>

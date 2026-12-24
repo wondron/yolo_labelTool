@@ -134,7 +134,7 @@ class LoadedModel:
     def _release(self, uses: int) -> None:
         with self._lock:
             if self._uses == uses and self._detector is not None:  # 自这个计时器设置以来未使用
-                logger.info("letting go of %s, unused for %gs", self._file[0] if self._file else "?", self._keep_seconds)
+                logger.info("释放模型 %s：%g 秒没有用到", self._file[0] if self._file else "?", self._keep_seconds)
                 self._detector = self._file = None
                 self._timer = None
 
@@ -258,7 +258,7 @@ class AutoLabelUseCase:
         with workspace.lock:  # 视频可能正在被删除，而 Windows 无法删除打开着的文件
             image = self._videos.read_image(workspace, key, index)
         if image is None:  # 自运行开始后被删除，或已损坏：保持原样，留给人查看
-            logger.warning("%s: no readable image", name)
+            logger.warning("%s：图片不在了或已损坏，跳过这一帧", name)
             return 0
         boxes = [Box(**asdict(found)) for found in detector.detect(image, job.confidence, classes)]
         with workspace.lock:

@@ -110,8 +110,8 @@ export function KeyframeGallery({ sessions, pictures, regions, changed, onError,
     return (
       <section className="mg-panel">
         <EmptyState icon={Camera} title="还没有自动截图"
-          description="点击时每只地鼠判定后会存下关键帧：确认出现、最后看到和特效三张，最后一张上画着它的框和每一下点在哪里。在「打地鼠」页的参数「画面 → 关键帧截图」里选全存、只存不确定的或不存。">
-          <button type="button" className="mg-btn mg-primary" onClick={onLive}>去打地鼠</button>
+          description="点击时每只地鼠判定后会存下关键帧：确认出现、最后看到和特效三张，最后一张上画着它的框和每一下点在哪里。在「来财」页的参数「画面 → 关键帧截图」里选全存、只存不确定的或不存。">
+          <button type="button" className="mg-btn mg-primary" onClick={onLive}>去来财</button>
         </EmptyState>
       </section>
     )

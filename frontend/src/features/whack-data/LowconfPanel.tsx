@@ -106,7 +106,7 @@ export function LowconfPanel({ onLive, onSettings, onAnnotate, onReview }: {
               ? '现在是关闭的：点「改参数」，在「画面 → 低置信度截图」里打开。'
               : '开始点击后，模型拿不准的画面会自动存进当前保存位置，存下的每一次点击都列在这里。'}>
             <button type="button" className="mg-btn mg-primary" onClick={config && !config.lowconf ? onSettings : onLive}>
-              {config && !config.lowconf ? '改参数' : '去打地鼠'}
+              {config && !config.lowconf ? '改参数' : '去来财'}
             </button>
           </EmptyState>
         ) : (

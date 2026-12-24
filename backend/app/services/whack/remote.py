@@ -165,7 +165,7 @@ def remote_from_json(data: Any) -> RemoteConfig:
     )
     problem = remote_problem(config)
     if problem is not None:
-        logger.warning("ignoring the whack remote settings: %s", problem)
+        logger.warning("忽略存着的遥控设置：%s", problem)
         return RemoteConfig()
     return config
 
@@ -183,6 +183,12 @@ class Command:
     arg: Any = None
 
 
+# 写日志用的说法
+_KIND_TEXT = {
+    "help": "帮助", "status": "状态", "connect": "连接", "disconnect": "断开", "start": "开始", "stop": "停止",
+    "estop": "急停", "flows": "列出动作", "flow": "执行动作", "cancel": "停止动作", "stake": "调倍率",
+    "config_stake": "改自动倍率的一档", "stake_auto": "开关自动倍率", "bad_amount": "倍率没看懂", "unknown": "没看懂",
+}
 _WORDS = {
     "帮助": "help", "help": "help", "?": "help", "？": "help", "指令": "help", "菜单": "help",
     "状态": "status", "进度": "status",
@@ -419,8 +425,8 @@ class Remote:
                 if pending is not None and config.allows(pending.id):
                     self._pending = None
             # App Secret 不进日志
-            logger.info("whack remote settings changed: %s, app %s, %d allowed", "on" if config.enabled else "off",
-                        "set" if config.app_id and config.app_secret else "not set", len(config.users))
+            logger.info("遥控设置已更改：%s，应用凭据%s，允许 %d 人", "开着" if config.enabled else "关着",
+                        "已填" if config.app_id and config.app_secret else "没填全", len(config.users))
             same = (before.ready, before.app_id, before.app_secret) == (
                 config.ready, config.app_id, config.app_secret)
             if not same:
@@ -491,7 +497,7 @@ class Remote:
             try:
                 self._queue.put_nowait(message)
             except queue.Full:
-                logger.warning("whack remote: too many messages are waiting, one is dropped")
+                logger.warning("遥控：排着的消息太多，丢掉一条")
                 return
             if self._worker is None or not self._worker.is_alive():
                 self._worker = threading.Thread(target=self._work, name="whack-remote", daemon=True)
@@ -512,13 +518,13 @@ class Remote:
                     self._say(message, self.handle(message))
                 self._follow_up()
             except Exception:
-                logger.exception("whack remote: handling a message failed")
+                logger.exception("遥控：处理一条消息时出错")
 
     def _say(self, message: BotMessage, text: str) -> None:
         try:
             self.reply(message.reply_to, text)
         except FeishuError as exc:
-            logger.warning("whack remote: the answer was not sent: %s", exc.detail)
+            logger.warning("遥控：回复没发出去：%s", exc.detail)
             with self._lock:
                 self._unsent = Unsent(_now(), exc.detail)
             return
@@ -543,10 +549,10 @@ class Remote:
         try:
             name = self.name_of(sender_id).strip()[:MAX_USER_NAME]
         except FeishuError as exc:
-            logger.info("whack remote: no name for %s: %s", sender_id, exc.detail)
+            logger.info("遥控：没问到 %s 的名字：%s", sender_id, exc.detail)
             name = ""
         except Exception:
-            logger.exception("whack remote: asking for the name of %s failed", sender_id)
+            logger.exception("遥控：问 %s 的名字时出错", sender_id)
             name = ""
         with self._lock:
             if len(self._names) >= _NAMES:
@@ -566,25 +572,25 @@ class Remote:
         if allowed is None:
             with self._lock:
                 self._pending = Pending(message.sender_id, name, _now())
-            logger.info("whack remote: a message from %s, who is not allowed: nothing done", who)
-            return "还没有允许你给打地鼠发指令。请在电脑上打开「打地鼠飞书」页，在「允许的人」里点「允许」。"
+            logger.info("遥控：%s 不在允许的人里，发来的消息没有执行", who)
+            return "还没有允许你给来财发指令。请在电脑上打开「来财飞书」页，在「允许的人」里点「允许」。"
         if message.kind != "text" or not message.text:
             return "只认文字指令。发「帮助」看有哪些。"
         if message.created_ms is not None:
             age = self.clock() - message.created_ms / 1000
             if age > STALE_S:
-                logger.info("whack remote: %r from %s came %d s late: nothing done", message.text, who, age)
+                logger.info("遥控：%s 发来的 %r 晚到了 %d 秒，没有执行", who, message.text, age)
                 return self._heard(who, message.text,
                                    f"这条指令是 {_ago(age)}前发的，隔得太久，没有执行；还要做的话再发一次。")
         engine = self._engine
         command = parse(message.text, [flow.name for flow in engine.flows])
-        logger.info("whack remote: %s says %r (%s)", who, message.text, command.kind)
+        logger.info("遥控：%s 发来 %r（%s）", who, message.text, _KIND_TEXT.get(command.kind, command.kind))
         try:
             reply = self._do(command, message)
         except errors.AppError as exc:
             reply = f"没做成：{exc.detail}"
         except Exception:
-            logger.exception("whack remote: %r failed", message.text)
+            logger.exception("遥控：执行 %r 时出错", message.text)
             reply = "出错了，没做成；详情在后端日志里。"
         return self._heard(who, message.text, reply)
 
@@ -620,7 +626,7 @@ class Remote:
         if kind == "flows":
             names = [flow.name for flow in engine.flows]
             if not names:
-                return "还没有建动作：在电脑上打地鼠页面的「动作」里建。"
+                return "还没有建动作：在电脑上打开「来财动作」页去建。"
             return "有这些动作（发名字就执行）：\n" + "\n".join(names)
         if kind == "flow":
             return self._run_flow(str(arg), message)

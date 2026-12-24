@@ -69,8 +69,8 @@ export interface VideoItemWire {
   skipped_count: number
   cover_index: number | null
   /**
-   * whack_lowconf：打地鼠的低置信度截图；whack_uncertain：打地鼠记成不确定的动物的画面。都是每次点击一个，
-   * 帧号是开始点击后的第几个 0.1 秒。whack_clip：打地鼠「保留数据」存下的片段。null：上传的视频。
+   * whack_lowconf：来财的低置信度截图；whack_uncertain：来财记成不确定的动物的画面。都是每次点击一个，
+   * 帧号是开始点击后的第几个 0.1 秒。whack_clip：来财「保留数据」存下的片段。null：上传的视频。
    * 不为 null 的没有视频文件：size_bytes 是现有帧图像一共多大，删掉几张会跟着变小。
    */
   source?: 'whack_clip' | 'whack_lowconf' | 'whack_uncertain' | null
@@ -1654,7 +1654,7 @@ export interface WhackUncertainFramesResponseWire {
   other_reason: number
 }
 
-/** GET、PUT /api/whack/notify 和 POST /api/whack/notify/test：把打地鼠的事发到飞书的设置。 */
+/** GET、PUT /api/whack/notify 和 POST /api/whack/notify/test：把来财的事发到飞书的设置。 */
 export interface WhackNotifyWire {
   /** 飞书群自定义机器人的 Webhook 地址；空的：不发。 */
   feishu_webhook: string

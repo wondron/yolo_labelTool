@@ -30,7 +30,7 @@ AUTO_LABEL_CONFIG:
   device_id: 0
 
 WHACK_CONFIG:
-  # 打地鼠页面：画面走 scrcpy 视频流，点击走 scrcpy 控制通道（不用 adb screencap / input tap）。
+  # 来财页面：画面走 scrcpy 视频流，点击走 scrcpy 控制通道（不用 adb screencap / input tap）。
   # 检测用上面 AUTO_LABEL_CONFIG 的默认模型和显卡设置。阈值、点击间隔、类别作用在页面上改。
   # scrcpy-server 文件（scrcpy 3.x）。留空时自动找：PATH 里 scrcpy 同目录的 → pip 包 scrcpy-core 自带的
   # 例：D:/tools/scrcpy-win64-v3.3.4/scrcpy-server

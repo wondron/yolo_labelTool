@@ -56,6 +56,10 @@ class VideoRecord:
 SOURCE_CLIP = "whack_clip"  # 打地鼠「保留数据」存下的片段（2026-12-13 之前存的没写这一项，那天补上了）
 SOURCE_LOWCONF = "whack_lowconf"  # 打地鼠的低置信度截图
 SOURCE_UNCERTAIN = "whack_uncertain"  # 打地鼠记成不确定的动物的画面
+# 「打地鼠」在页面上 2026-12-24 改叫「来财」。那之前存下的这三种，文件里的名字还以旧叫法开头：读出来时换成新的，
+# key 和文件夹名不动。上传的视频是用户自己起的名字，不换
+_WHACK_SOURCES = (SOURCE_CLIP, SOURCE_LOWCONF, SOURCE_UNCERTAIN)
+_OLD_WHACK_NAME, _WHACK_NAME = "打地鼠", "来财"
 
 
 def make_key(name: str, sha256: str) -> str:
@@ -84,7 +88,7 @@ class VideosRepository:
             try:
                 records.append(self._load(path))
             except (ValueError, TypeError) as exc:
-                logger.warning("ignoring %s: %s", path, exc)
+                logger.warning("已略过损坏的视频记录 %s：%s", path, exc)
         return sorted(records, key=lambda record: (record.imported_at, record.key), reverse=True)
 
     def get(self, workspace: Workspace, key: str) -> VideoRecord:
@@ -114,14 +118,17 @@ class VideosRepository:
     def _load(path: Path) -> VideoRecord:
         data = json.loads(read_file(path).decode("utf-8"))  # 抽帧重写它时页面在轮询
         if not isinstance(data, dict):
-            raise ValueError("not a JSON object")
+            raise ValueError("不是一个 JSON 对象")
         # 文件中的一个列表；在帧可以被删除之前写出，一个也没有
         data["deleted_frames"] = tuple(sorted({int(index) for index in data.get("deleted_frames") or ()}))
         if data.get("source") is not None and not isinstance(data["source"], str):
-            raise ValueError("source is not a string")
+            raise ValueError("source 不是字符串")
+        name = data.get("name")
+        if data.get("source") in _WHACK_SOURCES and isinstance(name, str) and name.startswith(_OLD_WHACK_NAME):
+            data["name"] = _WHACK_NAME + name.removeprefix(_OLD_WHACK_NAME)
         record = VideoRecord(**data)
         if record.key != path.stem:
-            raise ValueError(f"key {record.key!r} does not match the file name")
+            raise ValueError(f"key {record.key!r} 和文件名对不上")
         return record
 
     # -- 帧 ---------------------------------------------------------------------------

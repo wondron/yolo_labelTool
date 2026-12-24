@@ -402,7 +402,7 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
                     try:
                         roles[str(name)] = ClassRole(role)
                     except ValueError:
-                        logger.warning("ignoring unknown role %r of class %r", role, name)
+                        logger.warning("忽略类别 %r 的作用 %r：没有这一种", name, role)
                 changes["class_roles"] = with_default_roles(roles)
         elif item.name == "class_life_ms":
             if isinstance(value, dict):
@@ -411,7 +411,7 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
                     if lifetime_ok(life):
                         lifetimes[str(name)] = int(life)
                     else:
-                        logger.warning("ignoring lifetime %r of class %r", life, name)
+                        logger.warning("忽略类别 %r 的出场时长 %r：不对或超出范围", name, life)
                 changes["class_life_ms"] = with_default_lifetimes(lifetimes)
         elif item.name == "class_wait_ms":
             if isinstance(value, dict):
@@ -420,7 +420,7 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
                     if wait_ok(wait):
                         waits[str(name)] = int(wait)
                     else:
-                        logger.warning("ignoring wait %r of class %r", wait, name)
+                        logger.warning("忽略类别 %r 的等待时间 %r：不对或超出范围", name, wait)
                 changes["class_wait_ms"] = with_default_waits(waits)
         elif item.name == "keyframes":
             if value in ("all", "uncertain", "none"):
@@ -429,46 +429,45 @@ def config_from_json(data: Any, base: WhackConfig | None = None) -> WhackConfig:
             if isinstance(value, list) and all(isinstance(reason, str) for reason in value):
                 unknown = sorted(set(value) - set(UNCERTAIN_REASONS))
                 if unknown:
-                    logger.warning("ignoring the unknown reasons %s in uncertain_reasons", unknown)
+                    logger.warning("忽略参数 uncertain_reasons 里不认识的原因 %s", unknown)
                 changes["uncertain_reasons"] = uncertain_reasons_of(value)
             else:
-                logger.warning("ignoring uncertain_reasons=%r in the whack config", value)
+                logger.warning("忽略无效的参数 uncertain_reasons=%r", value)
         elif item.name == "lowconf_skip_classes":
             if isinstance(value, list) and all(isinstance(name, str) for name in value):
                 names = lowconf_skip_of(value)
                 if len(names) != len(set(value)):
-                    logger.warning("ignoring some of lowconf_skip_classes=%r in the whack config", value)
+                    logger.warning("参数 lowconf_skip_classes=%r 里有几个没用上：名字不对，或者太多了", value)
                 changes["lowconf_skip_classes"] = names
             else:
-                logger.warning("ignoring lowconf_skip_classes=%r in the whack config", value)
+                logger.warning("忽略无效的参数 lowconf_skip_classes=%r", value)
         elif item.name in ("lowconf", "stake_auto", "uncertain_frames"):
             if isinstance(value, bool):
                 changes[item.name] = value
             else:
-                logger.warning("ignoring %s=%r in the whack config", item.name, value)
+                logger.warning("忽略无效的参数 %s=%r", item.name, value)
         elif item.name in ("stake_low", "stake_boss", "stake_dragon"):
             if not isinstance(value, bool) and value in STAKES:
                 changes[item.name] = int(value)
             else:
-                logger.warning("ignoring %s=%r in the whack config: not a stake of the game", item.name, value)
+                logger.warning("忽略无效的参数 %s=%r：不是游戏里有的倍率", item.name, value)
         elif item.name == "stake_method":
             if value in STAKE_METHODS:
                 changes["stake_method"] = value
             else:
-                logger.warning("ignoring stake_method=%r in the whack config", value)
+                logger.warning("忽略无效的参数 stake_method=%r", value)
         elif item.name in LIMITS and _number_ok(item.name, value):
             changes[item.name] = float(value) if isinstance(base.__getattribute__(item.name), float) else int(value)
         else:
-            logger.warning("ignoring %s=%r in the whack config", item.name, value)
+            logger.warning("忽略无效的参数 %s=%r", item.name, value)
     if data.get("boss_wait_ms"):  # 12-12 改成按类的 class_wait_ms 之前，等待是所有大怪一个值
-        logger.warning("ignoring boss_wait_ms=%r in the whack config: bosses wait by class now (class_wait_ms)",
-                       data["boss_wait_ms"])
+        logger.warning("忽略参数 boss_wait_ms=%r：大怪的等待时间现在按类别设（class_wait_ms）", data["boss_wait_ms"])
     config = replace(base, **changes)
     if lowconf_problem(config) is not None:  # 各自在范围内，但合起来不是一个区间
-        logger.warning("ignoring the band %s–%s of 低置信度截图", config.lowconf_min, config.lowconf_max)
+        logger.warning("忽略低置信度截图的区间 %s–%s：下限要小于上限", config.lowconf_min, config.lowconf_max)
         config = replace(config, lowconf_min=base.lowconf_min, lowconf_max=base.lowconf_max)
     if stake_problem(config) is not None:  # 各自是一个倍率，但大怪的那个低于通常的那个
-        logger.warning("ignoring the stakes %s and %s of 自动倍率", config.stake_low, config.stake_boss)
+        logger.warning("忽略自动倍率的两档 %s 和 %s：打大怪的不能低于平时的", config.stake_low, config.stake_boss)
         config = replace(config, stake_low=base.stake_low, stake_boss=base.stake_boss)
     return config
 
@@ -547,7 +546,7 @@ def holes_from_json(data: Any) -> Holes | None:
         return replace(holes, boss_regions=default_boss_regions(len(points)))
     problem = boss_regions_problem(regions, len(points))
     if problem is not None:
-        logger.warning("ignoring the boss regions of the holes: %s", problem)
+        logger.warning("忽略洞位里的大怪位置：%s", problem)
         return replace(holes, boss_regions=default_boss_regions(len(points)))
     return replace(holes, boss_regions=tuple(tuple(region) for region in regions))
 
@@ -579,7 +578,7 @@ class ConfigFiles:
         except FileNotFoundError:
             return None
         except (OSError, ValueError) as exc:
-            logger.warning("cannot read %s: %s", path, exc)
+            logger.warning("读不了 %s：%s", path, exc)
             return None
 
     def _write(self, name: str, data: Any) -> None:

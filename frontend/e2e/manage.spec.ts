@@ -63,9 +63,9 @@ test('后端没有启动时说明怎么启动，启动后自动恢复', async ({
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
 
-test('打开网页先是「打地鼠」页；以前只带视频和帧号的地址照旧打开标注工作台', async ({ page }) => {
+test('打开网页先是「来财」页；以前只带视频和帧号的地址照旧打开标注工作台', async ({ page }) => {
   await page.goto('/')
-  await expect(page.getByRole('button', { name: '打地鼠', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('button', { name: '来财', exact: true })).toHaveAttribute('aria-current', 'page')
   await expect(page).toHaveURL(/\/\?view=whack$/)
 
   // 以前标注工作台的地址不写 view

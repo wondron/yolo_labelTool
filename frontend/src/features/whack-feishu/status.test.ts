@@ -17,7 +17,7 @@ function remote(over: Partial<WhackRemoteState['remote']> = {}, link: WhackRemot
   }
 }
 
-describe('打地鼠飞书页最上面的两格', () => {
+describe('来财飞书页最上面的两格', () => {
   it('says how the notices stand', () => {
     expect(notifySummary(notify({ feishuWebhook: '' })).label).toBe('没设置')
     expect(notifySummary(notify({ onStop: false, onError: false }))).toMatchObject({ tone: 'warn', label: '地址填了，但不会发' })

@@ -1,4 +1,4 @@
-/* 打地鼠. The main column: the loop's bar (kept in view), the picture, the holes, the flows. Beside it, kept in
+/* 来财. The main column: the loop's bar (kept in view), the picture, the holes, the flows. Beside it, kept in
    view as well: the device, and the parameters scrolling inside their own panel. */
 /* No room under the page of its own: the side, as high as the page shows, then ends where the page does */
 .wk-page { --wk-gap: 14px; display: flex; flex-direction: column; gap: 14px; padding-bottom: 0; }
@@ -525,7 +525,7 @@
 .wk-quickbar .wk-muted { font-size: 12.5px; line-height: 1.5; }
 .wk-quickbar-running, .wk-quickbar-running:disabled { border-color: #f5c97a; background: #fffaf0; color: #7c4a03; }
 
-/* 「打地鼠动作」页：左边的实时画面滚动时留在原处，右边是列表，或正在改的那一个 */
+/* 「来财动作」页：左边的实时画面滚动时留在原处，右边是列表，或正在改的那一个 */
 .wk-actions-split { grid-template-columns: minmax(0, 1.15fr) minmax(380px, 1fr); }
 .wk-stage-column { position: sticky; top: 0; min-width: 0; }
 /* 画面连同它下面的工具和提示要在一屏里放得下 */
@@ -581,7 +581,7 @@
   .wk-flow-item { flex-wrap: wrap; }
   .wk-flow-actions { justify-content: flex-start; width: 100%; }
 }
-/* 「打地鼠动作」页放不下两栏，或者屏幕太矮：画面跟着页面滚 */
+/* 「来财动作」页放不下两栏，或者屏幕太矮：画面跟着页面滚 */
 @media (max-width: 1100px) {
   .wk-actions-split { grid-template-columns: 1fr; }
 }

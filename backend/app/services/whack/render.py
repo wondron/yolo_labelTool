@@ -191,5 +191,5 @@ def render(image: np.ndarray, *, detections: Sequence[Detection], names: Mapping
 def encode_jpeg(image: np.ndarray, quality: int = 70) -> bytes:
     ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
-        raise ValueError("JPEG encoding failed")
+        raise ValueError("图片编码成 JPEG 失败")
     return data.tobytes()

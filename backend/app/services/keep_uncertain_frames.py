@@ -4,7 +4,7 @@
     images/<key>/<key>_012345.jpg    开始点击后 1234.5 s 的那一帧（每秒 FPS 帧，和低置信度截图的编号一样）
     videos/<key>.json                随这个场次的第一张写入，之后每次放进来都更新（时长和大小）
 
-每个场次一个视频，名字和 key 由场次决定（「打地鼠不确定 第31次 2026-12-11 22:30:46」），所以从记录里放进来
+每个场次一个视频，名字和 key 由场次决定（「来财不确定 第31次 2026-12-11 22:30:46」），所以从记录里放进来
 的和点击时放进来的进同一个视频。帧号由画面的时间决定：落在同一个 0.1 秒里的算同一张（几只动物常在同一帧
 里被确认），只放一张；已经有的、在页面上删掉的那一张都不再放，所以从记录里放可以重复做。开始点击之前的画面
 没有帧号，不放（这样的都是开始时已经在场的）。
@@ -83,8 +83,8 @@ def video_name(session: SessionClock) -> str:
     try:
         started = datetime.fromisoformat(session.started_at)
     except ValueError:
-        return f"打地鼠不确定 第{session.session_id}次"
-    return f"打地鼠不确定 第{session.session_id}次 {started:%Y-%m-%d %H:%M:%S}"
+        return f"来财不确定 第{session.session_id}次"
+    return f"来财不确定 第{session.session_id}次 {started:%Y-%m-%d %H:%M:%S}"
 
 
 def started_utc(session: SessionClock) -> str:
@@ -144,7 +144,7 @@ class KeepUncertainFramesUseCase:
                 for old in sorted(self._kept)[:-_COUNTED_SESSIONS]:
                     del self._kept[old]
                 if limit is not None and kept + result.added >= limit:
-                    logger.info("不确定的画面 of session %d: the %d a session may keep are kept", session_id, limit)
+                    logger.info("第 %d 场的不确定的画面已放满上限 %d 张，后面的不再放", session_id, limit)
         return result
 
     def import_records(self, workspace: Workspace, keyframes: Iterable[UncertainKeyframe], *,
@@ -175,7 +175,9 @@ class KeepUncertainFramesUseCase:
                     continue
                 pictures.append(_Picture(keyframe.t, jpeg, *size))
             self._put(workspace, session, pictures, result)
-        logger.info("不确定的画面 from the records: %s", result.to_json())
+        logger.info("从记录里放不确定的画面：放进 %d 个视频共 %d 张；没放的有：已有或删掉过的 %d 张，开始点击之前的 %d 张，"
+                    "关键帧读不出的 %d 张，尺寸不一样的 %d 张，原因没选的 %d 只", result.videos, result.added,
+                    result.existing, result.before_start, result.missing, result.other_size, result.other_reason)
         return result
 
     def _put(self, workspace: Workspace, session: SessionClock, pictures: Sequence[_Picture],
@@ -229,7 +231,7 @@ class KeepUncertainFramesUseCase:
                             try:
                                 self._videos.delete(workspace, fresh)
                             except OSError:
-                                logger.warning("cannot remove the empty video %s", fresh.key)
+                                logger.warning("空视频 %s 删不掉", fresh.key)
         except OSError as exc:
             raise errors.storage_error(exc) from exc
 
@@ -268,5 +270,5 @@ class KeepUncertainFramesUseCase:
             source=SOURCE_UNCERTAIN,
         )
         self._videos.save(workspace, record)
-        logger.info("不确定的画面 of session %d go into %s", session.session_id, record.key)
+        logger.info("第 %d 场的不确定的画面存到视频 %s", session.session_id, record.key)
         return record

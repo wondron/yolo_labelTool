@@ -1,4 +1,4 @@
-/* 打地鼠数据: the records session by session, and the trash. The bar and its key are the statistics page's. */
+/* 来财数据: the records session by session, and the trash. The bar and its key are the statistics page's. */
 .wd-page { display: flex; flex-direction: column; gap: 14px; }
 .wd-page > .message-banner, .wd-page .mg-metrics, .wd-toolbar { margin-bottom: 0; }
 .wd-page .mg-info { margin-top: 0; }

@@ -66,7 +66,7 @@ class ImportVideoUseCase:
         try:
             part.unlink(missing_ok=True)
         except OSError as exc:  # 留给下次启动时的 Workspace.prepare
-            logger.warning("cannot delete the rejected upload %s: %s", part, exc)
+            logger.warning("没收下的上传文件 %s 删不掉：%s", part, exc)
 
     def _check_request(self, workspace: Workspace, name: str, declared_size: int | None) -> str:
         suffix = PurePath(name).suffix.lower().lstrip(".")

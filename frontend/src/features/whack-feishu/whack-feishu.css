@@ -1,4 +1,4 @@
-/* 打地鼠飞书：一件事一张卡片。上面一行是通知和遥控，下面一行是能发的指令和最近收到的 */
+/* 来财飞书：一件事一张卡片。上面一行是通知和遥控，下面一行是能发的指令和最近收到的 */
 .fs-page { max-width: 1320px; }
 .fs-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
 .fs-grid + .fs-grid { margin-top: 14px; }

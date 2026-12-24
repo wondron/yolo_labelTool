@@ -411,7 +411,7 @@ def _legacy_trigger(entry: dict[str, Any], flow: Flow) -> Trigger | None:
             "hold_ms": old.get("hold_ms", 500), "cooldown_ms": entry.get("cooldown_ms", 10_000),
         }, f"动作「{flow.name}」原来的触发条件")
     except FlowError as exc:
-        logger.warning("ignoring the trigger of an old flow of flows.json: %s", exc)
+        logger.warning("略过 flows.json 里旧动作自带的触发条件：%s", exc)
         return None
 
 
@@ -429,10 +429,10 @@ def flows_from_json(data: Any) -> tuple[list[Flow], list[Trigger]]:
         try:
             flow = flow_from_json(entry)
         except FlowError as exc:
-            logger.warning("ignoring a flow of flows.json: %s", exc)
+            logger.warning("略过 flows.json 里的一个动作：%s", exc)
             continue
         if flow.id in ids:
-            logger.warning("ignoring a second flow with id %s", flow.id)
+            logger.warning("略过 flows.json 里 id 重复的动作 %s", flow.id)
             continue
         ids.add(flow.id)
         flows.append(flow)
@@ -446,11 +446,10 @@ def flows_from_json(data: Any) -> tuple[list[Flow], list[Trigger]]:
         try:
             trigger = trigger_from_json(entry)
         except FlowError as exc:
-            logger.warning("ignoring a trigger of flows.json: %s", exc)
+            logger.warning("略过 flows.json 里的一个触发条件：%s", exc)
             continue
         if trigger.id in seen or trigger.flow_id not in ids:
-            logger.warning("ignoring trigger %s of flows.json: a second one with its id, or its flow is not there",
-                           trigger.id)
+            logger.warning("略过 flows.json 里的触发条件 %s：id 重复了，或者它的动作不在了", trigger.id)
             continue
         seen.add(trigger.id)
         triggers.append(trigger)

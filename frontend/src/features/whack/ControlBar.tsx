@@ -85,7 +85,7 @@ export function ControlBar({
       <div className="wk-bar-status">
         <span className={`wk-lamp wk-lamp-${lamp(whack)}`} aria-hidden="true" />
         <div>
-          <h2>{whack ? statusTitle(whack) : '打地鼠'}</h2>
+          <h2>{whack ? statusTitle(whack) : '来财'}</h2>
           {(note || waitingFor) && (
             <p className="wk-subtitle">
               {note}

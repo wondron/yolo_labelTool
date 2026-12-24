@@ -113,7 +113,7 @@ class Amounts:
     def __init__(self, templates: Sequence[tuple[str, float, np.ndarray]]) -> None:
         """templates：（数字、它被截取的那块的 width / height、它的 GLYPH 尺寸图像，值在 0..1）。"""
         if not templates:
-            raise ValueError("no digit templates")
+            raise ValueError("没有数字模板")
         rows = []
         for _, _, picture in templates:
             row = np.asarray(picture, np.float32).reshape(-1)
@@ -129,12 +129,12 @@ class Amounts:
         data = json.loads(path.read_text(encoding="utf-8"))
         width, height = data["size"]
         if (width, height) != GLYPH:
-            raise ValueError(f"{path.name} holds digits of {width} × {height}, not {GLYPH[0]} × {GLYPH[1]}")
+            raise ValueError(f"{path.name} 里的数字模板是 {width} × {height}，要的是 {GLYPH[0]} × {GLYPH[1]}")
         templates = []
         for entry in data["templates"]:
             rows = entry["rows"]
             if len(rows) != height or any(len(row) != width for row in rows):
-                raise ValueError(f"{path.name}: a picture of digit {entry['digit']} is not {width} × {height}")
+                raise ValueError(f"{path.name} 里数字 {entry['digit']} 有一张图不是 {width} × {height}")
             picture = np.array([[int(char) for char in row] for row in rows], np.float32) / 9.0
             templates.append((str(entry["digit"]), float(entry["aspect"]), picture))
         return cls(templates)

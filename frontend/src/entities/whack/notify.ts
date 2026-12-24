@@ -4,7 +4,7 @@ import type {
 import { asCount, asOneOf, asText, untrusted } from '../../shared/lib'
 
 /**
- * 把打地鼠的事发到手机上（后端 app/services/whack/notify.py）：大怪盈亏达标、自动停止、点击中出错或设备断开时，往飞书群的
+ * 把来财的事发到手机上（后端 app/services/whack/notify.py）：大怪盈亏达标、自动停止、点击中出错或设备断开时，往飞书群的
  * 自定义机器人发一条消息。设置和可调参数分开存，恢复默认参数不动它。
  */
 

@@ -107,7 +107,7 @@ export function QuickButtons({ flows, mode, blocked, ordering, running, selected
 }
 
 /**
- * 画面下面的一排：没有摆到画面上的动作，点一下就执行（摆上去的在画面上点）；末尾是去「打地鼠动作」页的入口。
+ * 画面下面的一排：没有摆到画面上的动作，点一下就执行（摆上去的在画面上点）；末尾是去「来财动作」页的入口。
  */
 export function QuickBar({ flows, blocked, ordering, running, onRun, onActions }: {
   /** 全部动作；null：还在读 */

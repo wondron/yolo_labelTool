@@ -19,6 +19,12 @@ logger = logging.getLogger("auto_label")
 
 # 足够长，以覆盖加载模型这一无法中断的步骤
 _STOP_TIMEOUT_SECONDS = 20.0
+# 写日志用的说法
+_ENDED_TEXT = {
+    AutoLabelStatus.FINISHED: "完成",
+    AutoLabelStatus.CANCELLED: "已停止",
+    AutoLabelStatus.FAILED: "失败",
+}
 
 
 class AutoLabelWorker:
@@ -70,21 +76,21 @@ class AutoLabelWorker:
     # -- 线程 -----------------------------------------------------------------------
 
     def _run(self, job: AutoLabelJob) -> None:
-        logger.info("labelling %d frames with %s", len(job.frames), job.model_path)
+        logger.info("开始自动标注 %d 帧，模型 %s", len(job.frames), job.model_path)
         status, job.error = self._process(job)
         job.status = status  # 最后设置：看到运行已结束的人也会看到它的错误
-        logger.info("%s after %d frames, %d of them with boxes", status, job.done, job.labelled)
+        logger.info("自动标注%s：处理了 %d 帧，其中 %d 帧有框", _ENDED_TEXT.get(status, status), job.done, job.labelled)
 
     def _process(self, job: AutoLabelJob) -> tuple[AutoLabelStatus, str | None]:
         try:
             self._label(job, lambda: job.cancelled or self._stopping)
         except errors.AppError as exc:
-            logger.warning("failed: %s", exc.detail)
+            logger.warning("自动标注失败：%s", exc.detail)
             return AutoLabelStatus.FAILED, errors.client_detail(exc)
         except OSError as exc:
-            logger.exception("failed")
+            logger.exception("自动标注失败")
             return AutoLabelStatus.FAILED, errors.storage_error(exc).detail
         except Exception:  # 没有别人会报告它
-            logger.exception("failed")
+            logger.exception("自动标注失败")
             return AutoLabelStatus.FAILED, "自动标注失败，请查看后端日志"
         return (AutoLabelStatus.FINISHED if job.done == len(job.frames) else AutoLabelStatus.CANCELLED), None

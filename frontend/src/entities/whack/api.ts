@@ -30,7 +30,7 @@ async function status(path: string, action: string, method: 'GET' | 'POST' = 'PO
 }
 
 export function getWhackStatus(signal?: AbortSignal): Promise<WhackStatus> {
-  return status('/api/whack/status', '读取打地鼠状态', 'GET', undefined, signal)
+  return status('/api/whack/status', '读取来财状态', 'GET', undefined, signal)
 }
 
 export async function getWhackDevices(signal?: AbortSignal): Promise<WhackDevices> {
@@ -63,12 +63,12 @@ export function estopWhack(): Promise<WhackStatus> {
 }
 
 export async function getWhackConfig(signal?: AbortSignal): Promise<WhackConfigState> {
-  const action = '读取打地鼠参数'
+  const action = '读取来财参数'
   return checked(toWhackConfigState(await requestJson('/api/whack/config', { signal, action })), action)
 }
 
 export async function putWhackConfig(patch: Partial<WhackConfig>): Promise<WhackConfigState> {
-  const action = '保存打地鼠参数'
+  const action = '保存来财参数'
   return checked(toWhackConfigState(await requestJson('/api/whack/config', {
     method: 'PUT', json: toConfigPatch(patch), action,
   })), action)

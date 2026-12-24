@@ -35,6 +35,14 @@ from app.core.enums import TrainExportKind, TrainExportStatus
 
 logger = logging.getLogger("train_export")
 
+# 写日志用的说法
+_KIND_TEXT = {TrainExportKind.TRAIN: "训练", TrainExportKind.EXPORT: "导出"}
+_ENDED_TEXT = {
+    TrainExportStatus.FINISHED: "完成",
+    TrainExportStatus.CANCELLED: "已停止",
+    TrainExportStatus.FAILED: "出错",
+}
+
 # 固定的解释器 —— API/引擎绝不能接受覆盖。
 PYTHON_EXE = Path(r"D:\99-tools\anaconda\envs\onnxgpu\python.exe")
 DEFAULT_PRETRAINED_WEIGHTS = Path(r"C:\Users\47202\PROJECT\ultralytics\yolo26n.pt")
@@ -652,13 +660,13 @@ class TrainExportEngine:
                 try:
                     proc.wait(timeout=CANCEL_WAIT_SECONDS)
                 except subprocess.TimeoutExpired:
-                    logger.warning("cancel: process still alive after terminate; killing")
+                    logger.warning("停止任务：进程没有按时退出，强制结束")
                     try:
                         proc.kill()
                     except OSError:
-                        logger.warning("kill failed", exc_info=True)
+                        logger.warning("强制结束进程失败", exc_info=True)
             except OSError:
-                logger.warning("terminate/kill failed", exc_info=True)
+                logger.warning("结束进程失败", exc_info=True)
 
         if process is not None and process.poll() is None:
             threading.Thread(
@@ -745,7 +753,7 @@ class TrainExportEngine:
     # -- 子进程 ------------------------------------------------------------
 
     def _run_subprocess(self, job: TrainExportJob, argv: list[str]) -> None:
-        logger.info("start %s: %s", job.kind, " ".join(argv))
+        logger.info("开始%s：%s", _KIND_TEXT.get(job.kind, job.kind), " ".join(argv))
         process: subprocess.Popen[str] | None = None
         try:
             try:
@@ -820,7 +828,7 @@ class TrainExportEngine:
                     job.status = TrainExportStatus.FAILED
                     job.error = _summarize_child_failure(list(job.log_tail), returncode)
         except Exception:  # noqa: BLE001 — 绝不能让作业卡在运行中
-            logger.exception("train/export worker crashed")
+            logger.exception("训练/导出的工作线程出错")
             with self._lock:
                 if job._cancel_requested or job.status == TrainExportStatus.CANCELLING:
                     job.status = TrainExportStatus.CANCELLED
@@ -846,7 +854,7 @@ class TrainExportEngine:
                         job.status = TrainExportStatus.FAILED
                         if not job.error:
                             job.error = "任务异常结束"
-            logger.info("end %s status=%s", job.kind, job.status)
+            logger.info("%s结束：%s", _KIND_TEXT.get(job.kind, job.kind), _ENDED_TEXT.get(job.status, job.status))
 
     def _append_log(self, job: TrainExportJob, line: str) -> None:
         job.log_line_count += 1

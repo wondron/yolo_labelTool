@@ -14,7 +14,7 @@ const MAX_TRY = 200
  */
 export function CommandsCard({ commands, onActions }: {
   commands: readonly WhackRemoteCommand[]
-  /** 去「打地鼠动作」页。 */
+  /** 去「来财动作」页。 */
   onActions: () => void
 }) {
   const [text, setText] = useState('')
@@ -133,14 +133,14 @@ export function CommandsCard({ commands, onActions }: {
           {flows === null ? null : flows.length === 0 ? (
             <p className="fs-note">
               还没有存着的动作：「换房间」这样的一串点击，先在
-              <button type="button" className="mg-text-button" onClick={onActions}>打地鼠动作</button>
+              <button type="button" className="mg-text-button" onClick={onActions}>来财动作</button>
               页里存成动作，再发它的名字。
             </p>
           ) : (
             <>
               <p className="fs-note">
                 现在存着的动作，发名字就执行（在
-                <button type="button" className="mg-text-button" onClick={onActions}>打地鼠动作</button>
+                <button type="button" className="mg-text-button" onClick={onActions}>来财动作</button>
                 页里改）：
               </p>
               <ul className="fs-flow-names" aria-label="存着的动作">

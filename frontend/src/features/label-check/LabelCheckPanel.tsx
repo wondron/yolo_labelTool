@@ -142,7 +142,7 @@ function LabelCheckForm({
   const blocked = isLabelling(autoLabel?.job) ? '自动标注正在进行：等它完成或先停止，再来检查。'
     : isVideoDetectActive(videoDetect?.job) ? '正在检测展示视频：等它完成或先取消，再来检查。'
       : whack?.state === 'connecting' || whack?.state === 'connected'
-        ? '打地鼠正连着设备、在用显卡，检查会拖慢它的点击：先到「打地鼠」页断开设备，再来检查。'
+        ? '来财正连着设备、在用显卡，检查会拖慢它的点击：先到「来财」页断开设备，再来检查。'
         : null
   const missing = !path.trim() ? '先填模型文件的路径' : labelled.length === 0 ? '还没有已标注的帧' : chosen.length === 0 ? '先勾选视频' : null
 

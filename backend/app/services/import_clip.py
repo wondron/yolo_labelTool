@@ -75,7 +75,7 @@ class ImportClipUseCase:
 
         # 以其第一帧出现在屏幕上的时刻命名，使用本机的本地时间
         shown_at = datetime.now().astimezone() - timedelta(seconds=time.perf_counter() - placed[0][1].t)
-        name = f"打地鼠 {shown_at:%Y-%m-%d %H:%M:%S}"
+        name = f"来财 {shown_at:%Y-%m-%d %H:%M:%S}"
         newest = placed[-1][1]
         record = VideoRecord(
             key=make_key(name, sha256),
@@ -98,5 +98,5 @@ class ImportClipUseCase:
         except OSError:
             shutil.rmtree(workspace.images_dir / record.key, ignore_errors=True)  # 没有记录就不能有帧
             raise
-        logger.info("kept %d frames of whack-a-mole as %s", len(placed), record.key)
+        logger.info("保留数据：存下 %d 帧，视频 %s", len(placed), record.key)
         return record

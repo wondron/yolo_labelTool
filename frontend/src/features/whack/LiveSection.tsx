@@ -30,7 +30,7 @@ function calibrationText(calibration: WhackCalibration): string {
 
 /**
  * The session in numbers, the game's stake, the live preview with the holes, and setting the holes up.
- * 画面上还有动作的快捷按钮（在「打地鼠动作」页摆的位置），画面下面一排是没摆上去的动作：点一下就执行。
+ * 画面上还有动作的快捷按钮（在「来财动作」页摆的位置），画面下面一排是没摆上去的动作：点一下就执行。
  */
 export function LiveSection({ whack, stream, flows, onEditing, onActions, onStatus, onBanner }: {
   whack: WhackStatus | null
@@ -40,7 +40,7 @@ export function LiveSection({ whack, stream, flows, onEditing, onActions, onStat
   flows: readonly WhackFlow[] | null
   /** The holes are being moved on the picture, or no longer: tapping does not start meanwhile. */
   onEditing: (editing: boolean) => void
-  /** 去「打地鼠动作」页 */
+  /** 去「来财动作」页 */
   onActions: () => void
   onStatus: (status: WhackStatus) => void
   onBanner: ShowBanner

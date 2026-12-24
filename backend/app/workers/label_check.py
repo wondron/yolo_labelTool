@@ -19,6 +19,12 @@ logger = logging.getLogger("label_check")
 
 # 足够长，以覆盖加载模型这一无法中断的步骤
 _STOP_TIMEOUT_SECONDS = 20.0
+# 写日志用的说法
+_ENDED_TEXT = {
+    LabelCheckStatus.FINISHED: "完成",
+    LabelCheckStatus.CANCELLED: "已停止",
+    LabelCheckStatus.FAILED: "失败",
+}
 
 
 class LabelCheckWorker:
@@ -70,22 +76,23 @@ class LabelCheckWorker:
     # -- 线程 -----------------------------------------------------------------------
 
     def _run(self, job: LabelCheckJob) -> None:
-        logger.info("checking the labels of %d frames against %s", len(job.frames), job.model_path)
+        logger.info("开始标注质检 %d 帧，模型 %s", len(job.frames), job.model_path)
         status, job.error = self._process(job)
         job.finished_at = datetime.now().astimezone().isoformat(timespec="seconds")
         job.status = status  # 最后设置：看到检查已结束的人也会看到它的错误和全部结果
-        logger.info("%s after %d frames, %d of them differ from the model", status, job.done, len(job.results))
+        logger.info("标注质检%s：检查了 %d 帧，其中 %d 帧和模型不一致", _ENDED_TEXT.get(status, status), job.done,
+                    len(job.results))
 
     def _process(self, job: LabelCheckJob) -> tuple[LabelCheckStatus, str | None]:
         try:
             self._check(job, lambda: job.cancelled or self._stopping)
         except errors.AppError as exc:
-            logger.warning("failed: %s", exc.detail)
+            logger.warning("标注质检失败：%s", exc.detail)
             return LabelCheckStatus.FAILED, errors.client_detail(exc)
         except OSError as exc:
-            logger.exception("failed")
+            logger.exception("标注质检失败")
             return LabelCheckStatus.FAILED, errors.storage_error(exc).detail
         except Exception:  # 没有别人会报告它
-            logger.exception("failed")
+            logger.exception("标注质检失败")
             return LabelCheckStatus.FAILED, "标注质检失败，请查看后端日志"
         return (LabelCheckStatus.FINISHED if job.done == len(job.frames) else LabelCheckStatus.CANCELLED), None

@@ -11,7 +11,7 @@ export async function getLabelCheck(signal?: AbortSignal): Promise<LabelCheck> {
   return checked(toLabelCheck(await requestJson('/api/label-check', { signal, action })), action)
 }
 
-/** 一开始就返回；检查本身不写任何标注文件。自动标注、检测展示在进行或打地鼠连着设备时后端会拒绝。 */
+/** 一开始就返回；检查本身不写任何标注文件。自动标注、检测展示在进行或来财连着设备时后端会拒绝。 */
 export async function startLabelCheck(choices: LabelCheckChoices, videoKeys: readonly string[]): Promise<LabelCheck> {
   const action = '开始标注质检'
   return checked(toLabelCheck(await requestJson('/api/label-check', { method: 'POST', json: toStartRequest(choices, videoKeys), action })), action)

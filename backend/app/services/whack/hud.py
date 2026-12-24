@@ -155,14 +155,14 @@ DEFAULT_HUD = _default_hud()
 def _rect(value: Any) -> Rect:
     x1, y1, x2, y2 = (float(v) for v in value)
     if not (0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1):
-        raise ValueError(f"not a box inside the frame: {value!r}")
+        raise ValueError(f"不是画面里的一个框：{value!r}")
     return x1, y1, x2, y2
 
 
 def _point(value: Any) -> Point:
     x, y = (float(v) for v in value)
     if not (0 <= x <= 1 and 0 <= y <= 1):
-        raise ValueError(f"not a point inside the frame: {value!r}")
+        raise ValueError(f"不是画面里的一个点：{value!r}")
     return x, y
 
 
@@ -176,11 +176,10 @@ def hud_from_json(data: Any) -> Hud | None:
             seats=tuple(_rect(rect) for rect in data["seats"]),
         )
     except (KeyError, TypeError, ValueError) as exc:
-        logger.warning("hud.json is not a layout of the controls: %s", exc)
+        logger.warning("hud.json 不是一份控件布局：%s", exc)
         return None
     if hud.frame_width <= 0 or hud.frame_height <= 0 or len(hud.panel) not in (0, len(STAKES)) or len(hud.seats) > 8:
-        logger.warning("hud.json is not a layout of the controls: a frame size, %d panel buttons or none, at most "
-                       "8 seats", len(STAKES))
+        logger.warning("hud.json 不是一份控件布局：要有画面尺寸，面板按钮 %d 个或者不写，座位最多 8 个", len(STAKES))
         return None
     return hud
 
@@ -331,10 +330,10 @@ class Digits:
         值在 0..1）。没有 YI 的模板时，过 1 亿的余额读不出来。"""
         digits = [(char, aspect, picture) for char, aspect, picture in templates if char in _DIGIT_CHARS]
         if not digits:
-            raise ValueError("no digit templates")
+            raise ValueError("没有数字模板")
         strange = sorted({char for char, _, _ in templates if char not in _DIGIT_CHARS and char != YI})
         if strange:
-            raise ValueError(f"templates of what is no digit: {', '.join(strange)}")
+            raise ValueError(f"有的模板不是数字：{'、'.join(strange)}")
         self._digits = _bank([(aspect, picture) for _, aspect, picture in digits])
         self._values = np.array([int(char) for char, _, _ in digits], np.int64)
         yi = [(aspect, picture) for char, aspect, picture in templates if char == YI]
@@ -345,12 +344,12 @@ class Digits:
         data = json.loads(path.read_text(encoding="utf-8"))
         width, height = data["size"]
         if (width, height) != GLYPH:
-            raise ValueError(f"{path.name} holds digits of {width} × {height}, not {GLYPH[0]} × {GLYPH[1]}")
+            raise ValueError(f"{path.name} 里的数字模板是 {width} × {height}，要的是 {GLYPH[0]} × {GLYPH[1]}")
         templates = []
         for entry in data["templates"]:
             rows = entry["rows"]
             if len(rows) != height or any(len(row) != width for row in rows):
-                raise ValueError(f"{path.name}: a picture of digit {entry['digit']} is not {width} × {height}")
+                raise ValueError(f"{path.name} 里数字 {entry['digit']} 有一张图不是 {width} × {height}")
             picture = np.array([[int(char) for char in row] for row in rows], np.float32) / 9.0
             templates.append((str(entry["digit"]), float(entry["aspect"]), picture))
         return cls(templates)
@@ -736,6 +735,19 @@ POOR = "poor"  # 独自一人，有大怪可打，但余额不允许更高（或
 DRAGON = "dragon"  # 龙头在场：打龙头的倍率，不看桌上有没有别人
 BACK = "back"  # 自动倍率关着：龙头走了，调回它出来之前游戏里的倍率
 REASONS = (OFF, MISFIT, IDLE, OTHERS, UNSURE, QUIET, BOSS, POOR, DRAGON, BACK)
+# 写日志用的说法
+REASON_TEXT = {
+    OFF: "自动倍率没开",
+    MISFIT: "画面和控件布局对不上",
+    IDLE: "没在点击",
+    OTHERS: "桌上有别的玩家",
+    UNSURE: "还不确定桌上有没有别的玩家",
+    QUIET: "只有自己，没有大怪",
+    BOSS: "只有自己，有大怪在场",
+    POOR: "只有自己，有大怪在场，但余额不够",
+    DRAGON: "龙头在场",
+    BACK: "龙头走了，调回原来的倍率",
+}
 
 
 def wanted(state: HudState, t: float, *, low: int, boss: int, bankroll: int, boss_up: bool,

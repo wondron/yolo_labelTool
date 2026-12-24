@@ -7,7 +7,7 @@ import { StreamImage } from './StreamImage'
 const PREVIEW_RETRY_MS = 2000
 
 /**
- * 「打地鼠动作」页左边的实时画面。画面上叠什么（动作的步骤、快捷按钮）、画面下面放什么（工具、提示）由页面
+ * 「来财动作」页左边的实时画面。画面上叠什么（动作的步骤、快捷按钮）、画面下面放什么（工具、提示）由页面
  * 决定；整个页面只有这一个画面流。
  */
 export function ActionStage({ whack, stream, title, subtitle, overlay, children, onLive }: {
@@ -20,7 +20,7 @@ export function ActionStage({ whack, stream, title, subtitle, overlay, children,
   overlay?: ReactNode
   /** 画面下面的 */
   children?: ReactNode
-  /** 去「打地鼠」页（在那里连接设备） */
+  /** 去「来财」页（在那里连接设备） */
   onLive: () => void
 }) {
   const [broken, setBroken] = useState(false)
@@ -68,7 +68,7 @@ export function ActionStage({ whack, stream, title, subtitle, overlay, children,
                   : '还没有连接设备。动作的步骤和触发条件现在也能改；要在画面上选点、录制、摆快捷按钮，先连接设备。'}
               </p>
               {state !== 'connecting' && (
-                <button type="button" className="mg-btn mg-small mg-secondary" onClick={onLive}>去「打地鼠」页连接</button>
+                <button type="button" className="mg-btn mg-small mg-secondary" onClick={onLive}>去「来财」页连接</button>
               )}
             </div>
           )}

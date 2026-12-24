@@ -11,7 +11,7 @@ function row(id: number, startedAt: string, patch: Partial<WhackDataSessionRowWi
 }
 
 /**
- * 「打地鼠数据」页的记录：正在点第 73 次（它没有关键帧，也选不了），第 68、27 次带着关键帧。
+ * 「来财数据」页的记录：正在点第 73 次（它没有关键帧，也选不了），第 68、27 次带着关键帧。
  * GET /api/whack/data 的样子，按 backend/app/schemas/whack.py 的 WhackDataResponse 写的。
  */
 export function whackData(): WhackDataResponseWire {

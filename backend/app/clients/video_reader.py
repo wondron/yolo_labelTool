@@ -120,7 +120,7 @@ def encode_jpeg(image: np.ndarray, quality: int) -> bytes:
     """cv2.imwrite 在含非 ASCII 字符的 Windows 路径上会静默失败，因此调用方自己写入这些字节。"""
     ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
-        raise errors.internal_error("cv2.imencode failed")
+        raise errors.internal_error("图片编码成 JPEG 失败（cv2.imencode）")
     return data.tobytes()
 
 
@@ -135,7 +135,7 @@ def make_thumbnail(jpeg: bytes, long_side: int, quality: int) -> bytes:
     if image is None or max(image.shape[:2]) < long_side:
         image = decode_jpeg(jpeg)
     if image is None:
-        raise errors.internal_error("frame image cannot be decoded")
+        raise errors.internal_error("帧的图片解码失败")
     scale = long_side / max(image.shape[:2])
     if scale < 1:
         size = (max(1, round(image.shape[1] * scale)), max(1, round(image.shape[0] * scale)))

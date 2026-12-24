@@ -31,12 +31,12 @@ function buttonsBut(flows: readonly WhackFlow[], id: string): WhackPoint[] {
 }
 
 /**
- * 「打地鼠动作」页。左边是设备的实时画面，一直看得见；右边是动作和触发条件的列表，或正在改的那一个。
- * 动作是设备上的一串固定操作：可以摆一个快捷按钮到画面上（在这里拖到顺手的位置，回到「打地鼠」页点一下就
+ * 「来财动作」页。左边是设备的实时画面，一直看得见；右边是动作和触发条件的列表，或正在改的那一个。
+ * 动作是设备上的一串固定操作：可以摆一个快捷按钮到画面上（在这里拖到顺手的位置，回到「来财」页点一下就
  * 执行），也可以绑定触发条件，条件满足时自动执行。
  */
 export function WhackActionsPanel({ onLive }: {
-  /** 去「打地鼠」页 */
+  /** 去「来财」页 */
   onLive: () => void
 }) {
   const { whack, refreshWhack, setWhack } = useWorkbench()
@@ -156,7 +156,7 @@ export function WhackActionsPanel({ onLive }: {
     stage = { subtitle: '对着画面设置条件', below: <TableFacts whack={whack} /> }
   } else {
     stage = {
-      subtitle: '把动作的快捷按钮摆到顺手的位置，回到「打地鼠」页点一下就执行',
+      subtitle: '把动作的快捷按钮摆到顺手的位置，回到「来财」页点一下就执行',
       overlay: <QuickButtons flows={shown} mode="place" selected={dragged?.id ?? null} onPlace={place} />,
       below: connected && (
         <p className="wk-hint">
@@ -272,7 +272,7 @@ export function WhackActionsPanel({ onLive }: {
                                     <Zap size={14} />加触发条件
                                   </button>
                                   <label className="wk-fcheck wk-action-pin"
-                                    title="在实时画面上放一个写着动作名字的按钮：在这一页拖到顺手的位置，在「打地鼠」页点一下就执行">
+                                    title="在实时画面上放一个写着动作名字的按钮：在这一页拖到顺手的位置，在「来财」页点一下就执行">
                                     <input type="checkbox" checked={flow.button !== null} disabled={saving}
                                       onChange={() => togglePin(flow)} />
                                     画面按钮

@@ -172,5 +172,5 @@ class WorkspaceManager:
             workspace = self._opened.get(path) or Workspace(path)
             workspace.prepare()
             self._opened[path] = workspace
-            logger.info("save directory: %s", path)
+            logger.info("已打开保存位置：%s", path)
             return workspace

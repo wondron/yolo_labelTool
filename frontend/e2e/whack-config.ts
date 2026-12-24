@@ -1,7 +1,7 @@
 import type { WhackConfigResponseWire, WhackConfigWire } from '../src/shared/api'
 
 /**
- * 打地鼠的参数：真后端在临时目录里（没有模型、什么都没改过）回的 GET /api/whack/config，保存的和默认的一样，2026-12-14
+ * 来财的参数：真后端在临时目录里（没有模型、什么都没改过）回的 GET /api/whack/config，保存的和默认的一样，2026-12-14
  * 取的（2026-12-15 加了 lowconf_skip_classes，和临时目录里的真后端对过，别的都没变）。后端的参数有增减时照样重新取
  * 一份：在 backend 下用 tests.test_whack_api 里的 WhackCase 起一个，读这个接口。
  */

@@ -103,14 +103,14 @@ class KeepHardFramesUseCase:
             raise
         if fresh:
             self._open = current
-            logger.info("低置信度截图 of session %d go into %s", frame.session_id, current.key)
+            logger.info("第 %d 场的低置信度截图存到视频 %s", frame.session_id, current.key)
         return KeptFrame(current.key, current.name, index)
 
     @staticmethod
     def _new_record(frame: HardFrame) -> VideoRecord:
         # 以其第一帧出现在屏幕上的时刻命名，使用本机的本地时间
         shown_at = datetime.now().astimezone() - timedelta(seconds=max(0.0, time.perf_counter() - frame.t))
-        name = f"打地鼠低置信度 第{frame.session_id}次 {shown_at:%Y-%m-%d %H:%M:%S}"
+        name = f"来财低置信度 第{frame.session_id}次 {shown_at:%Y-%m-%d %H:%M:%S}"
         sha256 = hashlib.sha256(f"{name}\n{uuid.uuid4().hex}".encode()).hexdigest()  # 只是为了区分它
         return VideoRecord(
             key=make_key(name, sha256),

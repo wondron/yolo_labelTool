@@ -136,23 +136,23 @@ class ExtractionWorker:
                 self._changed.notify_all()
 
     def _process(self, job: ExtractionJob) -> tuple[VideoStatus, str | None]:
-        label = f"{job.record.key} (every {job.record.interval_seconds:g}s)"
-        logger.info("extracting %s", label)
+        label = f"{job.record.key}（每 {job.record.interval_seconds:g} 秒一帧）"
+        logger.info("开始抽帧：%s", label)
         try:
             self._extract(job, lambda: job.cancelled or self._stopping)
         except ReadingStopped:
-            logger.info("stopped %s after %d new frames", label, job.added)
+            logger.info("抽帧已停止：%s，新增 %d 帧", label, job.added)
             return VideoStatus.INTERRUPTED, None
         except errors.AppError as exc:
-            logger.warning("failed %s: %s", label, exc.detail)
+            logger.warning("抽帧失败：%s：%s", label, exc.detail)
             return VideoStatus.FAILED, errors.client_detail(exc)
         except OSError as exc:
-            logger.exception("failed %s", label)
+            logger.exception("抽帧失败：%s", label)
             return VideoStatus.FAILED, errors.storage_error(exc).detail
         except Exception:  # 无论是什么，线程都必须继续存活以处理下一个视频
-            logger.exception("failed %s", label)
+            logger.exception("抽帧失败：%s", label)
             return VideoStatus.FAILED, "抽帧失败，请查看后端日志"
-        logger.info("finished %s, %d new frames", label, job.added)
+        logger.info("抽帧完成：%s，新增 %d 帧", label, job.added)
         return VideoStatus.READY, None
 
     @staticmethod
@@ -160,4 +160,4 @@ class ExtractionWorker:
         try:
             job.source.unlink(missing_ok=True)
         except OSError as exc:  # 留给下次启动时的 Workspace.prepare
-            logger.warning("cannot delete the uploaded file %s: %s", job.source, exc)
+            logger.warning("上传的文件 %s 删不掉：%s", job.source, exc)

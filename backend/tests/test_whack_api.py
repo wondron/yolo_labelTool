@@ -762,7 +762,7 @@ class ClipCase(WhackCase):
 
         body = self.keep()  # 断开之前屏幕上的内容
         video = body["video"]
-        self.assertTrue(video["name"].startswith("打地鼠 "), video["name"])
+        self.assertTrue(video["name"].startswith("来财 "), video["name"])
         self.assertEqual((video["status"], video["fps"], video["interval_seconds"]), ("ready", 10.0, 0.1))
         self.assertEqual((video["width"], video["height"]), (320, 148))
         self.assertEqual(body["frames"], video["frame_count"])

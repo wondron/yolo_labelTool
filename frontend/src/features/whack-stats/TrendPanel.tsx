@@ -349,7 +349,7 @@ export function TrendPanel({ sessionId, effect, tick, view, onView, selected, on
             </button>
             {onPurge && (
               <button type="button" className="mg-btn mg-small mg-secondary"
-                title="到「打地鼠数据」页清理这一段的记录：先看会清掉多少，再确认" onClick={() => onPurge(picked)}>
+                title="到「来财数据」页清理这一段的记录：先看会清掉多少，再确认" onClick={() => onPurge(picked)}>
                 <Eraser size={14} />清理这一段…
               </button>
             )}

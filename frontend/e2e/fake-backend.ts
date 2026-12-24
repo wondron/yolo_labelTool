@@ -41,7 +41,7 @@ export const TRAINED = {
 
 const ESC = '\u001b'
 
-/** 打地鼠统计页所说的结果 → 记录里的 (outcome, effect_role)，和真后端的 RESULTS 一样（null：不看）。 */
+/** 来财统计页所说的结果 → 记录里的 (outcome, effect_role)，和真后端的 RESULTS 一样（null：不看）。 */
 const WHACK_RESULTS: Readonly<Record<string, readonly [string, string | null]>> = {
   killed: ['killed', 'kill_self'], stolen: ['killed', 'kill_other'], escaped: ['escaped', null], uncertain: ['uncertain', null],
 }
@@ -143,7 +143,7 @@ export class FakeBackend {
   /** 这一次检查要比的帧，按比的先后。 */
   private checkFrames: [string, number][] = []
   private checkCount = 0
-  /** 打地鼠的参数：现在保存的。保存的和默认的分开复制：样本里它们是同一个对象，存参数时不能把默认的也改了。 */
+  /** 来财的参数：现在保存的。保存的和默认的分开复制：样本里它们是同一个对象，存参数时不能把默认的也改了。 */
   whackConfig = {
     ...WHACK_CONFIG, config: structuredClone(WHACK_CONFIG.config), defaults: structuredClone(WHACK_CONFIG.defaults),
   }
@@ -185,7 +185,7 @@ export class FakeBackend {
   whackGains: WhackGainRowWire[] = [...WHACK_GAINS]
   /** GET /api/whack/sessions/{id}/balance 给的余额曲线，按第几次放；没放的那一次回 404。 */
   readonly whackBalances = new Map<number, WhackBalanceResponseWire>()
-  /** 「打地鼠数据」页的记录；只删关键帧时跟着变。 */
+  /** 「来财数据」页的记录；只删关键帧时跟着变。 */
   whackData = whackData()
   /** 每次只删关键帧时给的场次，按先后。 */
   readonly whackKeyframeDeletes: number[][] = []

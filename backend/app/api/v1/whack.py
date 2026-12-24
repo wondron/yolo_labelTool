@@ -171,7 +171,7 @@ def post_estop(state: StateDep) -> WhackStatusResponse:
 @router.post("/api/whack/clip", response_model=WhackClipResponse, status_code=201,
              summary="Keep the last seconds of the screen as annotation data",
              description="把内存里最近 clip_seconds 秒的画面（每秒 clip_fps 帧，原始画面，不带框）存进当前保存位置，"
-                         "成为一个可以标注的视频（名字是「打地鼠 + 第一帧的时间」）。存过的帧从内存里去掉，不会存两次。"
+                         "成为一个可以标注的视频（名字是「来财 + 第一帧的时间」）。存过的帧从内存里去掉，不会存两次。"
                          "连接设备后开始缓存；断开（包括急停）后仍可以保存断开前的画面，直到下次连接的画面把它们挤掉。"
                          "内存里没有画面时返回 WHACK_CLIP_EMPTY（422）。",
              responses=error_statuses(422, 503, 507))
@@ -690,7 +690,7 @@ def post_data_keyframes_delete(state: StateDep, body: WhackKeyframesDeleteReques
 @router.post("/api/whack/data/uncertain-frames", response_model=WhackUncertainFramesResponse,
              summary="Put the pictures of the uncertain moles into the save directory",
              description="把记录里每只记成不确定的动物「确认出现时」的关键帧（这一张没有画框）放进当前保存位置，"
-                         "每次点击一个视频（「打地鼠不确定 第N次 …」），帧号是开始点击后的第几个 0.1 秒，不带标注。"
+                         "每次点击一个视频（「来财不确定 第N次 …」），帧号是开始点击后的第几个 0.1 秒，不带标注。"
                          "只放记成不确定的原因在设置的 uncertain_reasons 里的；不看 uncertain_frames 开没开，"
                          "也不算进 uncertain_max_frames。"
                          "另外两张关键帧画着框和点击位置，不放。可以重复做：已经有的、在页面上删掉了的、同一个 0.1 秒里"

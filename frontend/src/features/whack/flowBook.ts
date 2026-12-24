@@ -66,7 +66,7 @@ export function runBlocked(flow: Pick<WhackFlow, 'frameWidth' | 'frameHeight'>, 
   if (calibration === 'running' || calibration === 'computing') return '正在标定洞位，等它结束'
   if (!flowFits(flow, whack.frame)) {
     return `动作的点是在 ${flow.frameWidth}×${flow.frameHeight} 的画面上选的，和现在的画面比例不同：`
-      + '请到「打地鼠动作」页重新选点'
+      + '请到「来财动作」页重新选点'
   }
   return undefined
 }

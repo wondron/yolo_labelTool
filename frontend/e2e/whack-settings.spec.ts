@@ -8,7 +8,7 @@ test.beforeEach(async ({ page }) => {
   await backend.install(page)
 })
 
-/** 打开「打地鼠」页，参数翻到这一页。 */
+/** 打开「来财」页，参数翻到这一页。 */
 async function params(page: Page, tab: '点击' | '画面') {
   await page.goto('/?view=whack')
   await page.getByRole('tab', { name: tab, exact: true }).click()

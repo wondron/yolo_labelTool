@@ -216,7 +216,8 @@ class ScrcpyController(Controller):
             options.append(f"max_fps={self._max_fps}")
         command = [f"CLASSPATH={DEVICE_JAR}", "app_process", "/", "com.genymobile.scrcpy.Server",
                    self._server.version, *options]
-        logger.info("starting scrcpy-server %s (%s) on %s", self._server.version, self._server.source, self.serial)
+        logger.info("正在设备 %s 上启动 scrcpy-server %s（来自 %s）", self.serial, self._server.version,
+                    self._server.source)
         return adb_client.start_shell(self._adb, self.serial, command)
 
     def _open_socket(self, name: str, timeout: float) -> socket.socket:
@@ -252,7 +253,7 @@ class ScrcpyController(Controller):
         self._control.settimeout(_READ_TIMEOUT)
         self._spawn(self._video_loop, "scrcpy-video")
         self._spawn(self._control_loop, "scrcpy-control")
-        logger.info("scrcpy connected to %s (%s), %dx%d", self.serial, self.device_name, width, height)
+        logger.info("scrcpy 已连上设备 %s（%s），画面 %d×%d", self.serial, self.device_name, width, height)
 
     def _spawn(self, target: Any, name: str) -> None:
         thread = threading.Thread(target=target, name=name, daemon=True)
@@ -317,7 +318,7 @@ class ScrcpyController(Controller):
             line = raw.decode("utf-8", errors="replace").rstrip()
             if line:
                 self._server_log.append(line)
-                logger.info("[device] %s", line)
+                logger.info("[设备] %s", line)
 
     # -- 读取 ------------------------------------------------------------------------------
 
@@ -376,7 +377,7 @@ class ScrcpyController(Controller):
             if not self._closing.is_set():
                 self._fail("画面连接断开了：设备可能被拔出、锁屏或 scrcpy-server 已退出")
         except Exception:  # noqa: BLE001 - 线程必须报告，而不是静默死掉
-            logger.exception("scrcpy video loop failed")
+            logger.exception("scrcpy 画面线程出错")
             self._fail("解码画面失败，请查看后端日志")
 
     def _publish(self, frame: Any) -> None:
@@ -411,7 +412,7 @@ class ScrcpyController(Controller):
         with self._state_lock:
             if self._dead is None:
                 self._dead = reason
-                logger.warning("scrcpy %s: %s", self.serial, reason)
+                logger.warning("scrcpy 设备 %s：%s", self.serial, reason)
         self._slot.close()
 
     # -- Controller 接口 ----------------------------------------------------------------

@@ -32,14 +32,14 @@ export interface Video {
   skippedCount: number
   coverIndex: number | null
   /**
-   * whack_lowconf：打地鼠的低置信度截图；whack_uncertain：打地鼠记成不确定的动物的画面。都是每次点击一个，
+   * whack_lowconf：来财的低置信度截图；whack_uncertain：来财记成不确定的动物的画面。都是每次点击一个，
    * 不是视频文件。null：导入的视频。
    */
   source: VideoSource | null
 }
 
 export type VideoSource = 'whack_lowconf' | 'whack_uncertain'
-// 后端还有 whack_clip（打地鼠「保留数据」存下的片段）：这里不列，读成 null，页面上片段照旧和导入的视频一样显示
+// 后端还有 whack_clip（来财「保留数据」存下的片段）：这里不列，读成 null，页面上片段照旧和导入的视频一样显示
 const SOURCES: readonly VideoSource[] = ['whack_lowconf', 'whack_uncertain']
 
 const STATUSES: readonly VideoStatus[] = ['queued', 'extracting', 'ready', 'failed', 'interrupted']
@@ -81,20 +81,20 @@ export function toVideo(value: unknown): Video | null {
   }
 }
 
-/** 打地鼠's 低置信度截图 of one session: pictures, not frames of a video file. */
+/** 来财's 低置信度截图 of one session: pictures, not frames of a video file. */
 export function isLowconfVideo(video: Video): boolean {
   return video.source === 'whack_lowconf'
 }
 
-/** 打地鼠一次点击里记成不确定的动物的画面：也不是视频文件里的帧。 */
+/** 来财一次点击里记成不确定的动物的画面：也不是视频文件里的帧。 */
 export function isUncertainVideo(video: Video): boolean {
   return video.source === 'whack_uncertain'
 }
 
-/** 打地鼠存下的画面（不是视频文件里的帧）是哪一种，写在名字下面；导入的视频为 null。 */
+/** 来财存下的画面（不是视频文件里的帧）是哪一种，写在名字下面；导入的视频为 null。 */
 export function pictureSourceText(video: Video): string | null {
-  if (isLowconfVideo(video)) return '打地鼠低置信度截图'
-  if (isUncertainVideo(video)) return '打地鼠不确定的画面'
+  if (isLowconfVideo(video)) return '来财低置信度截图'
+  if (isUncertainVideo(video)) return '来财不确定的画面'
   return null
 }
 

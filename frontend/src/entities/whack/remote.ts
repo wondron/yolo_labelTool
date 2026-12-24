@@ -7,7 +7,7 @@ import { asOneOf, asText, untrusted } from '../../shared/lib'
 import { clockText } from './notify'
 
 /**
- * 用飞书给打地鼠发指令（后端 app/services/whack/remote.py）：在飞书里给机器人发一句话（「开始」「停止」「换房间」
+ * 用飞书给来财发指令（后端 app/services/whack/remote.py）：在飞书里给机器人发一句话（「开始」「停止」「换房间」
  * 「倍率 5万」…），后端照着做再回一句。机器人是飞书「企业自建应用」的机器人，和发通知的群机器人不是一个。
  * 只有名单上的人发的才做。
  */

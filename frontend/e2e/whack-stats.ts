@@ -3,7 +3,7 @@ import type {
 } from '../src/shared/api'
 
 /**
- * 打地鼠统计页的样本：真后端在临时目录里记了一场 23 只（小怪老鼠、鼹鼠、小狗，大怪白熊、狮子；有被抢、超时，3 只不确定，
+ * 来财统计页的样本：真后端在临时目录里记了一场 23 只（小怪老鼠、鼹鼠、小狗，大怪白熊、狮子；有被抢、超时，3 只不确定，
  * 「发现」里有「看不确定的那些」），回的 GET /api/whack/sessions、/api/whack/stats 和 /api/whack/events，2026-12-14 取的。
  * 后端的字段有增减时照样重新取一份：在 backend 下用 tests.test_whack_api 里的 WhackCase 起一个，用 tests.test_whack_store
  * 的 settled 往引擎的 store 里记这样一场，读这几个接口。

@@ -3,7 +3,7 @@ import type { WhackBalanceResponseWire, WhackGainRowWire } from '../src/shared/a
 import { FakeBackend } from './fake-backend'
 import { WHACK_GAINS } from './whack-stats'
 
-// 「打地鼠统计」的「盈亏」页签，和「余额曲线」下面点击时的倍率。
+// 「来财统计」的「盈亏」页签，和「余额曲线」下面点击时的倍率。
 // 哪一天、「今天」是哪天都按北京时间算：浏览器的时区和时钟定死，不跟着跑测试的机器走。
 test.use({ timezoneId: 'Asia/Shanghai' })
 

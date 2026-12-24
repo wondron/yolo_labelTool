@@ -65,7 +65,7 @@ function SessionFrames({ video, noun, onOpen }: { video: Video; noun: string; on
 }
 
 /**
- * 打地鼠存进保存位置的画面（低置信度截图、不确定的画面），每次点击一行：展开看每一张，确认模型的框或去标注，
+ * 来财存进保存位置的画面（低置信度截图、不确定的画面），每次点击一行：展开看每一张，确认模型的框或去标注，
  * 也可以整次删掉。
  */
 export function PictureVideoList({ videos, noun, onAnnotate, onReview }: {

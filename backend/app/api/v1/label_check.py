@@ -88,7 +88,7 @@ def _refuse_if_gpu_busy(state: ApplicationState) -> None:
     if state.video_detect.is_busy():
         raise errors.video_detect_busy("正在检测展示视频，请等它完成或先取消")
     if state.whack.holds_model:
-        raise errors.whack_busy("打地鼠正连着设备、在用显卡：标注质检会拖慢它的点击，请先断开设备再检查")
+        raise errors.whack_busy("来财正连着设备、在用显卡：标注质检会拖慢它的点击，请先断开设备再检查")
 
 
 @router.get(
@@ -111,7 +111,7 @@ def get_label_check(state: StateDep, workspace: WorkspaceDep) -> LabelCheckRespo
         "在后台用模型把所选视频里已标注的帧（没有框的负样本也算）再推理一遍，和标注对比，立即返回。检查本身不写任何"
         "标注文件。"
         "模型的类别按自动标注选过的对应、其余按同名对上；这里有而模型没有的类别不比。"
-        "同一时间只能有一次，否则返回 LABEL_CHECK_BUSY（409）；自动标注、检测展示在进行或打地鼠连着设备时也返回 409。"
+        "同一时间只能有一次，否则返回 LABEL_CHECK_BUSY（409）；自动标注、检测展示在进行或来财连着设备时也返回 409。"
         "没有已标注的帧返回 LABEL_CHECK_EMPTY（422）。"
     ),
     responses=error_statuses(404, 409, 422, 503),

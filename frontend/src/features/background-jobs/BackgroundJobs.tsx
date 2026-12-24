@@ -133,12 +133,12 @@ export function BackgroundJobs({ page, onDataset, onAutoLabel, onCheck, onDetect
     : auto && labelling ? `自动标注 ${autoValue(auto)}`
       : check && checking ? `标注质检 ${checkValue(check)}`
         : detect && detecting ? `检测展示 ${detectValue(detect)}`
-          : session && tapping ? `打地鼠 已点 ${session.taps}`
+          : session && tapping ? `来财 已点 ${session.taps}`
             : ended(trainNotice, trainNotice?.kind === 'export' ? '导出' : '训练')
               ?? ended(autoNotice, '自动标注')
               ?? ended(checkNotice, '标注质检')
               ?? ended(detectNotice, '检测展示')
-              ?? (whackNotice ? '打地鼠中断' : null)
+              ?? (whackNotice ? '来财中断' : null)
   useEffect(() => {
     document.title = tabTitle ? `${tabTitle} · ${APP_TITLE}` : APP_TITLE
   }, [tabTitle])
@@ -193,12 +193,12 @@ export function BackgroundJobs({ page, onDataset, onAutoLabel, onCheck, onDetect
       onOpen={() => { dismissDetect(); onDetect() }} onDismiss={dismissDetect} />)
   }
   if (session && tapping && page !== 'whack') {
-    pills.push(<Pill key="whack" label={`正在打地鼠，已点 ${session.taps} 下，打掉 ${session.killed} 只，查看`} onClick={onWhack}
+    pills.push(<Pill key="whack" label={`正在来财，已点 ${session.taps} 下，打掉 ${session.killed} 只，查看`} onClick={onWhack}
       progress={null}>
-      <span className="job-pill-text">打地鼠</span><span className="job-pill-value">{session.killed} 只</span>
+      <span className="job-pill-text">来财</span><span className="job-pill-value">{session.killed} 只</span>
     </Pill>)
   } else if (whackNotice) {
-    pills.push(<Notice key="whack" ok={false} text="打地鼠中断" action="查看"
+    pills.push(<Notice key="whack" ok={false} text="来财中断" action="查看"
       onOpen={() => { dismissWhack(); onWhack() }} onDismiss={dismissWhack} />)
   }
 

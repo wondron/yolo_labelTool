@@ -126,7 +126,7 @@ def _open(path: Path, providers: list[Any], *, optimize: bool) -> Any:
     try:
         return runtime.InferenceSession(str(path), options, providers=providers)
     except Exception as exc:  # onnxruntime 对每种原因都有自己的类型
-        logger.warning("cannot load %s", path, exc_info=exc)
+        logger.warning("无法加载模型 %s", path, exc_info=exc)
         raise errors.model_invalid(f"无法加载模型 {path.name}：文件损坏，或不是 ONNX 模型") from exc
 
 
@@ -159,7 +159,8 @@ class OnnxDetector:
         self.names = _class_names(self._session)
         self.device = "GPU" if self._session.get_providers()[0] == "CUDAExecutionProvider" else "CPU"
         self._input, self._type, self._size = self._read_input()
-        logger.info("loaded %s on %s, %d classes, input %dx%d", path, self.device, len(self.names), *self._size[::-1])
+        logger.info("已加载模型 %s：在 %s 上运行，%d 个类别，输入 %d×%d", path, self.device, len(self.names),
+                    *self._size[::-1])
 
     def _read_input(self) -> tuple[str, type, tuple[int, int]]:
         """模型输入的名称、数值类型和 (height, width)。"""
@@ -188,7 +189,7 @@ class OnnxDetector:
         try:
             output = self._session.run(None, {self._input: tensor})[0][0]
         except Exception as exc:
-            logger.exception("the model failed on %s", self.device)
+            logger.exception("模型在 %s 上运行失败", self.device)
             hint = "，可能是显存不够：关掉其他占用显卡的程序，或在 config.yaml 里把 use_gpu 改成 false" if self.device == "GPU" else ""
             raise errors.model_invalid(f"模型运行失败{hint}") from exc
         # 半精度模型的输出以半个像素为步长：不要在此之上再做取整

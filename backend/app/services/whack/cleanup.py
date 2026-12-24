@@ -254,11 +254,11 @@ def _failing(what: str) -> Iterator[None]:
     except sqlite3.OperationalError as exc:
         if "locked" in str(exc) or "busy" in str(exc):
             raise errors.whack_busy(f"数据库正忙，{what}没有完成，请稍后再试") from exc
-        logger.exception("%s failed", what)
-        raise errors.internal_error(f"{what}: {exc}") from exc
+        logger.exception("%s失败", what)
+        raise errors.internal_error(f"{what}失败：{exc}") from exc
     except sqlite3.Error as exc:
-        logger.exception("%s failed", what)
-        raise errors.internal_error(f"{what}: {exc}") from exc
+        logger.exception("%s失败", what)
+        raise errors.internal_error(f"{what}失败：{exc}") from exc
     except OSError as exc:
         raise errors.storage_error(exc) from exc
 
@@ -323,7 +323,7 @@ def _empty(folder: Path) -> tuple[int, int, int]:
                 break  # 别处刚删掉了
             except OSError as exc:
                 if attempt + 1 == _MOVE_TRIES:
-                    logger.warning("%s stays where it is: %s", path, exc)
+                    logger.warning("%s 没删掉，留在原处：%s", path, exc)
                     left += 1
                 else:
                     time.sleep(0.05)
@@ -347,7 +347,7 @@ def _move_file(source: Path, target: Path) -> int:
             return 0
         except OSError as exc:
             if attempt + 1 == _MOVE_TRIES:
-                logger.warning("%s stays where it is: %s", source, exc)
+                logger.warning("%s 没移走，留在原处：%s", source, exc)
             else:
                 time.sleep(0.05)
     return 1
@@ -434,7 +434,7 @@ class Cleanup:
                 return folder
             except FileExistsError:
                 continue
-        raise errors.internal_error(f"no free name for a trash entry at {stamp}")
+        raise errors.internal_error(f"回收站里 {stamp} 这一秒的名字都用完了")
 
     def _drop_empty_trash(self) -> None:
         try:
@@ -455,7 +455,7 @@ class Cleanup:
                                      ).fetchone() is not None:
                         bonus = max(bonus, entry.execute("SELECT COALESCE(MAX(id), 0) FROM bonus_events").fetchone()[0])
             except sqlite3.Error as exc:
-                logger.warning("the trash entry %s cannot be read: %s", folder.name, exc)
+                logger.warning("回收站里的 %s 读不出来：%s", folder.name, exc)
         return session, mole, bonus
 
     def _describe(self, folder: Path, *, scope: str = SCOPE_UNKNOWN, start: datetime | None = None,
@@ -511,7 +511,7 @@ class Cleanup:
         try:
             info = self._describe(folder)
         except (sqlite3.Error, OSError) as exc:
-            logger.warning("the trash entry %s cannot be read: %s", folder.name, exc)
+            logger.warning("回收站里的 %s 读不出来：%s", folder.name, exc)
             files, size = _scan(folder)
             return {
                 "name": folder.name, "created_at": _now(), "scope": SCOPE_UNKNOWN, "start": None, "end": None,
@@ -522,7 +522,7 @@ class Cleanup:
         try:
             self._write_info(folder, info)
         except OSError as exc:
-            logger.warning("no info.json for the trash entry %s: %s", folder.name, exc)
+            logger.warning("回收站里的 %s 写不了 info.json：%s", folder.name, exc)
         return info
 
     def entries(self) -> list[dict[str, Any]]:
@@ -651,7 +651,7 @@ class Cleanup:
                 connection.execute("VACUUM")
                 connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         except sqlite3.Error as exc:
-            logger.info("whack.db was not compacted: %s", exc)
+            logger.info("whack.db 没能压缩：%s", exc)
 
     def purge(self, picked: Selection) -> dict[str, Any]:
         """把 `picked` 要求的内容从数据库移出，放入回收站的一个新条目：该条目，按
@@ -683,8 +683,8 @@ class Cleanup:
                     )
                     if deleted != copied:
                         raise errors.internal_error(
-                            f"purge: copied {copied} (taps, moles, bonuses, balances, purges, sessions)"
-                            f" but would delete {deleted}")
+                            f"清理记录时数目对不上：抄进回收站的是 {copied}，要删的是 {deleted}"
+                            "（依次是点击、地鼠、随机奖励、余额、清理过的时间段、场次）")
                     now = _now()
                     live.executemany(
                         "INSERT INTO purges (session_id, t_from, t_to, trash, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -703,9 +703,9 @@ class Cleanup:
             try:
                 self._write_info(folder, info)
             except OSError as exc:
-                logger.warning("no info.json for the trash entry %s: %s", folder.name, exc)
+                logger.warning("回收站里的 %s 写不了 info.json：%s", folder.name, exc)
             self._compact()
-        logger.info("whack records taken out into %s: %d moles, %d taps, %d sessions whole", folder.name,
+        logger.info("记录已移进回收站 %s：%d 只地鼠、%d 下点击，其中整场移走 %d 场", folder.name,
                     info["moles"], info["clicks"], len(info["whole_session_ids"]))
         return info
 
@@ -796,7 +796,7 @@ class Cleanup:
                         top = tuple(live.execute(f"SELECT COALESCE(MAX(id), 0) FROM trash.{table}").fetchone()[0]
                                     for table in ("sessions", "mole_events", "bonus_events"))
                 except sqlite3.IntegrityError as exc:
-                    logger.warning("the trash entry %s does not fit the database: %s", name, exc)
+                    logger.warning("回收站里的 %s 和现在的数据库对不上：%s", name, exc)
                     raise errors.whack_data_conflict("回收站里的这一条和现在的记录对不上，没有恢复") from exc
             # 这些行已恢复；它们的关键帧随之恢复，条目就此处理完毕
             left = 0
@@ -811,7 +811,7 @@ class Cleanup:
                     "STORAGE_ERROR", f"记录已经恢复，但有 {left} 张关键帧正被占用、没能移回：请稍后再点一次恢复")
             shutil.rmtree(folder)
             self._drop_empty_trash()
-        logger.info("whack records brought back from %s: %d moles, %d taps", name, info["moles"], info["clicks"])
+        logger.info("已从回收站 %s 恢复记录：%d 只地鼠、%d 下点击", name, info["moles"], info["clicks"])
         return info, (top[0], top[1], top[2])
 
     # -- 彻底删除 ------------------------------------------------------------------------------
@@ -829,7 +829,7 @@ class Cleanup:
                 if self.store.ensure_schema():
                     with closing(self._live()) as live:
                         live.execute("UPDATE purges SET trash = NULL WHERE trash = ?", (folder.name,))
-                logger.info("the trash entry %s is gone for good", folder.name)
+                logger.info("回收站里的 %s 已彻底删除", folder.name)
             self._drop_empty_trash()
         return len(folders)
 
@@ -875,6 +875,6 @@ class Cleanup:
         if not moles and not removed and not left:
             raise nothing
         done = {"session_ids": sorted(touched), "moles": moles, "keyframes": removed, "bytes": size, "left_behind": left}
-        logger.info("the keyframes of sessions %s are gone for good: %d pictures, %d bytes, %d moles without them"
-                    " now, %d left behind", done["session_ids"], removed, size, moles, left)
+        logger.info("第 %s 场的关键帧已彻底删除：%d 张、%d 字节，%d 只不再带关键帧，%d 张没删掉",
+                    "、".join(map(str, done["session_ids"])), removed, size, moles, left)
         return done

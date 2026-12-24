@@ -33,7 +33,7 @@ class AutoLabelRepository:
         except FileNotFoundError:
             return None
         except ValueError as exc:
-            logger.warning("ignoring %s: %s", workspace.auto_label_file, exc)
+            logger.warning("已忽略读不出来的 %s：%s", workspace.auto_label_file, exc)
             return None
 
     def save(self, workspace: Workspace, choices: AutoLabelChoices) -> None:

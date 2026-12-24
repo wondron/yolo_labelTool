@@ -31,6 +31,10 @@ _QUEUED = 20  # 最多排这么多条没发的：再多的不要
 
 # boss_net：大怪盈亏达标；stop：自动停止；error：点击中出错、设备断开；test：页面上点的「发一条测试」
 Kind = Literal["boss_net", "stop", "error", "test"]
+# 写日志用的说法
+_KIND_TEXT: dict[str, str] = {
+    "boss_net": "大怪盈亏提醒", "stop": "自动停止总结", "error": "出错通知", "test": "测试消息",
+}
 Send = Callable[[str, str, str], None]  # (Webhook 地址, 签名密钥, 消息)，发不出去抛 FeishuError
 
 
@@ -81,12 +85,12 @@ def notify_from_json(data: Any, base: NotifyConfig | None = None) -> NotifyConfi
         if type(value) is type(getattr(base, item.name)):
             changes[item.name] = value.strip() if isinstance(value, str) else value
         else:
-            logger.warning("ignoring %s in the whack notify settings: not a %s", item.name,
+            logger.warning("忽略通知设置里的 %s：类型不对，要的是 %s", item.name,
                            type(getattr(base, item.name)).__name__)
     config = replace(base, **changes)
     problem = notify_problem(config)
     if problem is not None:
-        logger.warning("ignoring the whack notify settings: %s", problem)
+        logger.warning("忽略存着的通知设置：%s", problem)
         return base
     return config
 
@@ -169,11 +173,11 @@ class Notifier:
                 if config.feishu_webhook:
                     self._start()  # 现在就开：等点击中来了第一条消息再开，循环的线程要等它起来
         # 地址和密钥不进日志
-        logger.info("whack notify settings changed: feishu %s%s, on_stop %s, on_error %s",
-                    "set" if config.feishu_webhook else "not set",
-                    " (signed)" if config.feishu_secret else "", config.on_stop, config.on_error)
+        logger.info("通知设置已更改：飞书地址%s%s，自动停止时%s，出错时%s",
+                    "已填" if config.feishu_webhook else "没填", "（带签名）" if config.feishu_secret else "",
+                    "通知" if config.on_stop else "不通知", "通知" if config.on_error else "不通知")
         if before.feishu_webhook and not config.feishu_webhook:
-            logger.info("whack notify: no webhook any more, nothing will be sent")
+            logger.info("通知：飞书地址清空了，之后不再发")
 
     def post(self, kind: Kind, text: str) -> bool:
         """排一条消息去发，马上返回（从不等网络，也不等磁盘）：设置里要这一种、也排得上为 True。text 不用带消息前缀。
@@ -192,7 +196,7 @@ class Notifier:
             if queued:
                 self._start()  # 平时早就开着（__init__、set_config）：只有它被 close 停掉以后，这里才真的开
         if not queued:
-            logger.warning("whack notify: too many messages are waiting, this one is dropped: %s",
+            logger.warning("通知：排着的消息太多，这一条不发了：%s",
                            text.splitlines()[0] if text else "")
         return queued
 
@@ -226,7 +230,7 @@ class Notifier:
             # 点击中发消息时就不用再建
             self.warm_up()
         except Exception:
-            logger.exception("whack notify: getting ready to send failed")
+            logger.exception("通知：发消息前的准备失败")
         while True:
             item = self._queue.get()
             if item is None:
@@ -237,16 +241,16 @@ class Notifier:
             except FeishuError:
                 pass  # 记过了（_send）：发不出去不影响别的
             except Exception:
-                logger.exception("whack notify: sending failed")
+                logger.exception("通知：发消息时出错")
 
     def _send(self, kind: Kind, webhook: str, secret: str, text: str) -> None:
         try:
             self.send(webhook, secret, text)
         except FeishuError as exc:
-            logger.warning("whack notify: the %s message was not sent: %s", kind, exc.detail)
+            logger.warning("通知：%s没发出去：%s", _KIND_TEXT.get(kind, kind), exc.detail)
             with self._lock:
                 self._last = Sent(_now(), kind, False, exc.detail)
             raise
-        logger.info("whack notify: sent the %s message", kind)
+        logger.info("通知：%s已发出", _KIND_TEXT.get(kind, kind))
         with self._lock:
             self._last = Sent(_now(), kind, True)

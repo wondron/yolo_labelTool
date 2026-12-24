@@ -49,6 +49,12 @@ ACTIVE_STATUSES = frozenset(
         VideoDetectStatus.CANCELLING,
     }
 )
+# 写日志用的说法
+_ENDED_TEXT = {
+    VideoDetectStatus.FINISHED: "完成",
+    VideoDetectStatus.CANCELLED: "已停止",
+    VideoDetectStatus.FAILED: "失败",
+}
 _FREE_SPACE_MARGIN = 64 * 2**20
 _WRITE_SIZE = 8 * 2**20
 _FONT_CANDIDATES = (
@@ -298,11 +304,11 @@ def _open_writer(path: Path, fps: float, size: tuple[int, int]) -> tuple[cv2.Vid
     for fourcc_name in ("mp4v", "avc1", "H264", "X264"):
         writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*fourcc_name), fps, (width, height))
         if writer.isOpened():
-            logger.info("video writer opened with fourcc=%s -> %s", fourcc_name, path.name)
+            logger.info("视频编码器已打开：fourcc=%s，输出 %s", fourcc_name, path.name)
             return writer, "video/mp4"
         writer.release()
         last_error = fourcc_name
-    raise errors.internal_error(f"无法创建展示视频编码器（tried up to {last_error})")
+    raise errors.internal_error(f"无法创建展示视频编码器（依次试到 {last_error} 都不行）")
 
 
 class VideoDetectEngine:
@@ -581,21 +587,21 @@ class VideoDetectEngine:
         try:
             self._process(job, model_path, input_path, job_dir)
         except errors.AppError as exc:
-            logger.warning("failed: %s", exc.detail)
+            logger.warning("检测展示失败：%s", exc.detail)
             with self._lock:
                 if job.status in ACTIVE_STATUSES:
                     job.status = VideoDetectStatus.FAILED
                     job.error = errors.client_detail(exc)
                     self._append_log(job, f"失败：{job.error}")
         except OSError as exc:
-            logger.exception("failed")
+            logger.exception("检测展示失败")
             with self._lock:
                 if job.status in ACTIVE_STATUSES:
                     job.status = VideoDetectStatus.FAILED
                     job.error = errors.storage_error(exc).detail
                     self._append_log(job, f"失败：{job.error}")
         except Exception:  # noqa: BLE001 — 绝不能让作业卡在运行中
-            logger.exception("failed")
+            logger.exception("检测展示失败")
             with self._lock:
                 if job.status in ACTIVE_STATUSES:
                     job.status = VideoDetectStatus.FAILED
@@ -611,7 +617,7 @@ class VideoDetectEngine:
                         job.status = VideoDetectStatus.FAILED
                         if not job.error:
                             job.error = "任务异常结束"
-            logger.info("end video-detect status=%s", job.status)
+            logger.info("检测展示结束：%s", _ENDED_TEXT.get(job.status, job.status))
 
     def _process(self, job: VideoDetectJob, model_path: Path, input_path: Path, job_dir: Path) -> None:
         if self._should_stop(job):
