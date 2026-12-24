@@ -1,14 +1,13 @@
-import { useState } from 'react'
-import { ArrowDown, ArrowRight, ArrowUp, Pencil, Trash2 } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
 import {
   secondsText, triggerStateText, triggerSummary, type WhackFlow, type WhackTrigger, type WhackTriggerState,
 } from '../../entities/whack'
 
 /**
- * 触发条件的列表，一行一个：开关、什么时候执行哪个动作、现在满不满足。两个页面共用：「来财」页只有开关
- * （盯着画面时顺手开关），「来财动作」页还能改、排顺序、删除（给了对应的回调才有那些按钮）。
+ * 「来财」页上触发条件的列表，一行一个：开关、什么时候执行哪个动作、现在满不满足。盯着画面时顺手开关；
+ * 要改、排先后、删除，去「来财动作」页（那一页的列表在 ActionBook 里）。
  */
-export function TriggerRows({ triggers, flows, states, connected, saving, firing, onToggle, onEdit, onMove, onRemove }: {
+export function TriggerRows({ triggers, flows, states, connected, saving, firing, onToggle }: {
   triggers: readonly WhackTrigger[]
   flows: readonly WhackFlow[]
   /** 状态里的 triggers：每个触发条件现在的情况 */
@@ -18,14 +17,10 @@ export function TriggerRows({ triggers, flows, states, connected, saving, firing
   /** 正在执行的动作是哪个触发条件启动的 */
   firing: string | null
   onToggle: (trigger: WhackTrigger) => void
-  onEdit?: (trigger: WhackTrigger) => void
-  onMove?: (index: number, delta: number) => void
-  onRemove?: (trigger: WhackTrigger) => void
 }) {
-  const [confirming, setConfirming] = useState<string | null>(null)
   return (
     <ol className="wk-flow-list">
-      {triggers.map((trigger, index) => {
+      {triggers.map(trigger => {
         const flow = flows.find(entry => entry.id === trigger.flowId)
         const name = flow?.name ?? '（动作不在了）'
         const state = triggerStateText(states.find(entry => entry.id === trigger.id), connected)
@@ -51,46 +46,6 @@ export function TriggerRows({ triggers, flows, states, connected, saving, firing
                 {trigger.enabled ? '' : ' · 已关闭'}
               </p>
             </div>
-            {(onEdit || onMove || onRemove) && (
-              <div className="wk-flow-actions">
-                {confirming === trigger.id && onRemove ? (
-                  <span className="wk-confirm">
-                    删除这个触发条件？
-                    <button type="button" className="mg-text-button" disabled={saving}
-                      onClick={() => { setConfirming(null); onRemove(trigger) }}>删除</button>
-                    <button type="button" className="mg-text-button" onClick={() => setConfirming(null)}>取消</button>
-                  </span>
-                ) : (
-                  <>
-                    {onEdit && (
-                      <button type="button" className="mg-btn mg-small mg-secondary" disabled={saving} onClick={() => onEdit(trigger)}>
-                        <Pencil size={14} />编辑
-                      </button>
-                    )}
-                    {onMove && (
-                      <>
-                        <button type="button" className="wk-icon-button" title="上移：几个触发条件同时到期时，靠前的先执行"
-                          aria-label={`第 ${index + 1} 个触发条件上移`} disabled={saving || index === 0}
-                          onClick={() => onMove(index, -1)}>
-                          <ArrowUp size={14} />
-                        </button>
-                        <button type="button" className="wk-icon-button" title="下移"
-                          aria-label={`第 ${index + 1} 个触发条件下移`} disabled={saving || index === triggers.length - 1}
-                          onClick={() => onMove(index, 1)}>
-                          <ArrowDown size={14} />
-                        </button>
-                      </>
-                    )}
-                    {onRemove && (
-                      <button type="button" className="wk-icon-button wk-icon-danger" title="删除"
-                        aria-label={`删除第 ${index + 1} 个触发条件`} disabled={saving} onClick={() => setConfirming(trigger.id)}>
-                        <Trash2 size={14} />
-                      </button>
-                    )}
-                  </>
-                )}
-              </div>
-            )}
           </li>
         )
       })}

@@ -25,7 +25,7 @@ function at(point: WhackPoint): CSSProperties {
  * 摆在实时画面上的快捷按钮，每个放了按钮的动作一个，摆在动作的 button 那里。run：点一下就执行那个动作，
  * 盯着画面的时候顺手就能点；place：把按钮拖到要放的位置（不执行）。
  */
-export function QuickButtons({ flows, mode, blocked, ordering, running, selected, onRun, onPlace }: {
+export function QuickButtons({ flows, mode, blocked, ordering, running, selected, onRun, onPlace, onPoint }: {
   flows: readonly WhackFlow[]
   mode: 'run' | 'place'
   /** run：这个动作现在为什么不能执行 */
@@ -39,6 +39,8 @@ export function QuickButtons({ flows, mode, blocked, ordering, running, selected
   onRun?: (flow: WhackFlow) => void
   /** place：按钮被拖到的位置；done：松手了 */
   onPlace?: (flow: WhackFlow, point: WhackPoint, done: boolean) => void
+  /** place：指针停在哪个动作的按钮上；null：离开了 */
+  onPoint?: (flow: WhackFlow | null) => void
 }) {
   const layer = useRef<HTMLDivElement>(null)
   const drag = useRef<Drag | null>(null)
@@ -85,7 +87,8 @@ export function QuickButtons({ flows, mode, blocked, ordering, running, selected
               className={`wk-quick wk-quick-movable${selected === flow.id ? ' wk-quick-on' : ''}`}
               title="拖到要放的位置" aria-label={`动作「${flow.name}」的快捷按钮：拖动调整位置`}
               onPointerDown={event => grab(event, flow)} onPointerMove={event => move(event, flow)}
-              onPointerUp={event => drop(event, flow)} onPointerCancel={event => drop(event, flow)}>
+              onPointerUp={event => drop(event, flow)} onPointerCancel={event => drop(event, flow)}
+              onPointerEnter={() => onPoint?.(flow)} onPointerLeave={() => onPoint?.(null)}>
               <Move size={12} aria-hidden="true" /><span>{flow.name}</span>
             </button>
           )

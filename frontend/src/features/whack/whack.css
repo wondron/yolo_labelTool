@@ -357,7 +357,6 @@
 .wk-params-done { justify-content: flex-start; gap: 6px; color: #2f7d4a; font-weight: 600; }
 /* 保存完还留着在请求路上时又改的：存下的照样说一声 */
 .wk-params-saved { display: inline-flex; flex-basis: 100%; align-items: center; gap: 5px; margin: 0; color: #2f7d4a; font-weight: 600; }
-.wk-confirm { display: inline-flex; align-items: center; gap: 10px; color: #8a5f2c; font-size: 13px; }
 
 /* Flows */
 .wk-icon-button {
@@ -385,8 +384,6 @@
 .wk-flow-body { flex: 1; min-width: 0; }
 .wk-flow-body strong { display: block; overflow: hidden; color: #223046; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
 .wk-flow-body p { margin-top: 3px; color: var(--muted); font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
-.wk-flow-body p.wk-flow-warn { display: flex; align-items: center; gap: 5px; color: #9a3412; }
-.wk-flow-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
 .wk-flow-status-done { color: #2f7d4a; font-weight: 600; }
 .wk-flow-status-cancelled { color: #5f6d80; font-weight: 600; }
 .wk-flow-status-failed { color: #c2410c; font-weight: 600; }
@@ -446,8 +443,6 @@
 .wk-fstep-body { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px 12px; border-top: 1px solid #f1f4f8; }
 .wk-add-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
 .wk-add-steps > span { display: inline-flex; align-items: center; gap: 4px; margin-right: 2px; color: #5f6d80; font-size: 13px; }
-.wk-flow-editor .wk-buttons { align-items: center; margin-top: 0; }
-.wk-flow-problem { margin: 0 auto 0 0; }
 
 .wk-flow-canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; user-select: none; }
 .wk-flow-canvas-place, .wk-flow-canvas-record { cursor: crosshair; }
@@ -525,17 +520,7 @@
 .wk-quickbar .wk-muted { font-size: 12.5px; line-height: 1.5; }
 .wk-quickbar-running, .wk-quickbar-running:disabled { border-color: #f5c97a; background: #fffaf0; color: #7c4a03; }
 
-/* 「来财动作」页：左边的实时画面滚动时留在原处，右边是列表，或正在改的那一个 */
-.wk-actions-split { grid-template-columns: minmax(0, 1.15fr) minmax(380px, 1fr); }
-.wk-stage-column { position: sticky; top: 0; min-width: 0; }
-/* 画面连同它下面的工具和提示要在一屏里放得下 */
-.wk-stage-img { max-height: max(240px, calc(100dvh - var(--app-topbar-h) - 310px)); }
-.wk-stage .wk-preview-empty .mg-btn { margin-top: 4px; }
-/* 这一页的列表窄：动作的按钮另起一行 */
-.wk-action-item { flex-wrap: wrap; }
-.wk-action-item .wk-flow-body { flex: 1 1 100%; }
-.wk-action-item .wk-flow-actions { justify-content: flex-start; width: 100%; }
-.wk-action-pin { margin-left: 4px; font-size: 12.5px; white-space: nowrap; }
+/* 「来财动作」页自己的布局和清单在 actions.css */
 
 @keyframes wk-spin { to { transform: rotate(360deg); } }
 .wk-spin { animation: wk-spin .9s linear infinite; }
@@ -579,13 +564,4 @@
 }
 @media (max-width: 640px) {
   .wk-flow-item { flex-wrap: wrap; }
-  .wk-flow-actions { justify-content: flex-start; width: 100%; }
-}
-/* 「来财动作」页放不下两栏，或者屏幕太矮：画面跟着页面滚 */
-@media (max-width: 1100px) {
-  .wk-actions-split { grid-template-columns: 1fr; }
-}
-@media (max-width: 1100px), (max-height: 620px) {
-  .wk-stage-column { position: static; }
-  .wk-stage-img { max-height: 50vh; }
 }

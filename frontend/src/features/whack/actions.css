@@ -1,0 +1,224 @@
+/* 「来财动作」页。左边是设备：实时画面，下面是最近执行；右边是清单：动作和它们的触发条件，或正在改的那一个。
+   两栏和页面露出来的一样高，各自在里面滚动，页面本身不滚：画面、「新建」和「保存」都一直看得见。
+   表单里的东西（步骤、条件、输入框）和「来财」页共用的样式在 whack.css。 */
+.wka-split {
+  display: grid; grid-template-columns: minmax(0, 1fr) clamp(420px, 44%, 680px); grid-template-rows: minmax(0, 1fr);
+  gap: var(--wk-gap); height: calc(100dvh - var(--app-topbar-h) - 2 * var(--wk-gap));
+}
+.wka-device, .wka-book { display: flex; flex-direction: column; gap: var(--wk-gap); min-width: 0; min-height: 0; }
+/* 画面下面的东西偶尔多（画面比例不对的提醒、正在执行的动作）：放不下时这一栏自己滚，不把页面撑高 */
+.wka-device { overflow-y: auto; scrollbar-width: thin; scrollbar-color: #cfd6e0 transparent; }
+
+/* --- 左栏：实时画面 --- */
+.wka-stage { flex-shrink: 0; }
+.wka-stage-head, .wka-head {
+  display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 8px 14px; min-height: 47px;
+  border-bottom: 1px solid var(--border);
+}
+.wka-stage-head { padding: 8px 16px 8px 18px; }
+.wka-stage-head h2, .wka-title h2 { font-size: 16px; font-weight: 700; }
+.wka-stage-head h2 { flex-shrink: 0; }
+/* 连着哪台设备、画面多大：前面的灯和「来财」页状态栏上的是同一套 */
+.wka-conn {
+  display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: #475569; font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.wka-conn .wk-lamp { width: 8px; height: 8px; margin-top: 0; }
+.wka-conn > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wka-stage-body { padding: 14px 16px; }
+/* 画面按自己的比例定高，上限里扣掉了标题、画面下面的提示和最近执行要占的高度：一屏里都放得下 */
+.wka-stage-img, .wka-stage-empty { max-height: max(220px, calc(100dvh - var(--app-topbar-h) - 330px)); }
+/* 还没连接时占着画面的位置：连上以后下面的东西不跟着跳 */
+.wka-stage-empty { width: 100%; min-height: 220px; aspect-ratio: 16 / 10; }
+.wka-stage-empty .mg-btn { margin-top: 4px; }
+/* 选点、录制时画面顶上的一条字：这时点画面做的事和平时不一样 */
+.wka-mode {
+  position: absolute; top: 8px; left: 50%; max-width: calc(100% - 16px); padding: 3px 12px; overflow: hidden;
+  border-radius: 999px; background: rgba(29, 78, 216, .93); box-shadow: 0 2px 8px rgba(0, 0, 0, .35); color: #fff;
+  font-size: 12px; font-weight: 600; line-height: 1.6; text-overflow: ellipsis; white-space: nowrap;
+  transform: translateX(-50%); pointer-events: none;
+}
+.wka-mode-record { background: rgba(190, 30, 45, .94); }
+/* 录制时画面有一圈红边：现在点画面会真的操作设备 */
+.wk-preview-frame:has(.wka-mode-record) { outline: 3px solid #e5484d; outline-offset: -3px; }
+
+/* 画面下面：正在执行的动作、设备出的错、现在能在画面上做什么。画面不动，它们在这里换 */
+.wka-stage-foot { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.wka-stage-foot:empty { display: none; }
+.wka-stage .wka-stage-foot > * { margin-top: 0; margin-bottom: 0; }
+.wka-tip { display: flex; align-items: flex-start; gap: 7px; color: #56657a; font-size: 12.5px; line-height: 1.65; }
+.wka-tip > svg { flex-shrink: 0; margin-top: 4px; color: #94a3b8; }
+/* 「录制」前面的红点，旁边是现在为什么不能录 */
+.wka-rec-dot { fill: #e5484d; stroke: #e5484d; }
+.wka-why { color: #9a3412; font-size: 12.5px; line-height: 1.5; }
+
+/* --- 左栏：最近执行，画面剩下的高度都给它 --- */
+.wka-log { display: flex; flex: 1 1 0; flex-direction: column; min-height: 118px; }
+.wka-log-head {
+  display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 9px 16px 9px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.wka-log-head h2 { font-size: 14px; font-weight: 700; }
+.wka-log-head span { color: var(--muted); font-size: 12px; }
+.wka-log-body {
+  flex: 1 1 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  scrollbar-color: #cfd6e0 transparent;
+}
+/* 栏太窄的时候表格横着滚，不把字挤成一个字一行 */
+.wka-log .mg-table { min-width: 440px; font-size: 13px; }
+.wka-log .mg-table th, .wka-log .mg-table td { padding: 7px 12px; }
+.wka-log .mg-table th:first-child, .wka-log .mg-table td:first-child { padding-left: 18px; }
+.wka-log .mg-table th:last-child, .wka-log .mg-table td:last-child { padding-right: 16px; }
+/* 表头留在原处。表格的边线是合并的，不跟着粘住的格子走：表头下面那条线改用阴影画 */
+.wka-log thead th { position: sticky; top: 0; z-index: 1; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--border); }
+/* 面板里的一段说明 */
+.wka-pad { margin: 0; padding: 10px; }
+.wka-log .wka-pad { padding: 12px 18px; }
+
+/* --- 右栏：清单，或正在改的那一个 --- */
+.wka-panel { display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; }
+.wka-head { flex-wrap: wrap; padding: 8px 12px; }
+.wka-title { min-width: 0; padding-left: 6px; }
+.wka-title h2 { overflow-wrap: anywhere; }
+/* 页签只占它的字那么宽，旁边是「新建」 */
+.wka-tabs { width: auto; }
+.wka-tabs button { flex: none; min-height: 28px; padding: 4px 12px; font-size: 13.5px; }
+.wka-tabs button.selected { font-weight: 600; }
+.wka-tabs small {
+  min-width: 19px; padding: 0 5px; border-radius: 999px; background: #e9edf3; color: #56657a; font-size: 11.5px;
+  font-weight: 600; line-height: 17px; font-variant-numeric: tabular-nums; text-align: center;
+}
+.wka-tabs button.selected small { background: var(--primary-soft); color: var(--primary); }
+.wka-scroll {
+  flex: 1 1 0; min-height: 0; padding: 6px 2px 12px 8px; overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: #cfd6e0 transparent;
+}
+.wka-form { padding: 14px 8px 16px 16px; }
+/* 表单是竖着排的一列，现在有了固定的高度：每一块按自己的内容定高，不被拉长，也不被压扁 */
+.wka-form > *, .wka-form > .wk-ffield-name { flex: none; }
+/* 「保存」和「放弃」：留在面板底下，表单在它上面滚 */
+.wka-foot {
+  display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px;
+  padding: 10px 14px; border-top: 1px solid var(--border); background: #fbfcfd;
+}
+.wka-foot .mg-btn { height: 34px; }
+.wka-foot .wk-flow-problem { margin: 0 auto 0 0; }
+/* 刚说的话在清单下面：冒出来、消失时清单里的行不挪位置 */
+.wka-book > .message-banner { margin-bottom: 0; }
+
+/* 清单：一行一个动作，两个动作之间一条细线；不给每一行都套一个框 */
+.wka-list { margin: 0; padding: 0; list-style: none; }
+.wka-action { padding: 3px 0; }
+.wka-action + .wka-action { border-top: 1px solid #eef1f5; }
+.wka-row { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 6px 6px 8px; border-radius: 9px; }
+.wka-row:hover, .wka-lit > .wka-row { background: #f3f6fb; }
+.wka-body { flex: 1; min-width: 0; }
+.wka-body strong {
+  display: block; overflow: hidden; color: #223046; font-size: 14px; font-weight: 600; line-height: 1.45;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.wka-body p { margin-top: 1px; color: var(--muted); font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.wka-body p.wk-flow-warn { display: flex; align-items: center; gap: 5px; color: #9a3412; }
+/* 行首的圆钮：现在执行一次 */
+.wka-run {
+  display: grid; place-items: center; flex-shrink: 0; width: 32px; height: 32px; border: 1px solid #cfe0ff;
+  border-radius: 50%; background: var(--primary-soft); color: #1d4ed8;
+}
+/* 三角形看上去偏左，往右挪一点才像在正中 */
+.wka-run > svg:not(.wk-spin) { margin-left: 2px; }
+.wka-run:hover:not(:disabled) { border-color: #1d4ed8; background: #1d4ed8; color: #fff; }
+.wka-run:disabled { border-color: #e3e8ef; background: #f4f6f9; color: #a5afbd; opacity: 1; }
+/* 行尾的小图标：平时淡，指针到了这一行才显出来；按下去的（快捷按钮已经放到画面上）一直是蓝的 */
+.wka-tools { display: flex; flex-shrink: 0; align-items: center; gap: 2px; }
+.wka-tool {
+  position: relative; display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 7px;
+  color: #9aa5b5;
+}
+.wka-row:hover .wka-tool, .wka-row:focus-within .wka-tool { color: #56657a; }
+.wka-tools .wka-tool[aria-pressed='true'] { background: var(--primary-soft); color: #1d4ed8; }
+.wka-tools .wka-tool:hover:not(:disabled) { background: #e4ebf7; color: var(--primary); }
+.wka-tools .wka-tool-danger:hover:not(:disabled) { background: #fdeceb; color: #b42318; }
+.wka-tool:disabled { opacity: .45; }
+/* 闪电右上角的小加号：加触发条件 */
+.wka-plus { position: absolute; top: 3px; right: 2px; }
+
+/* 一个动作的触发条件列在它下面：左边那条线从执行钮的正下方往下 */
+.wka-bound { margin: 0 0 4px 23px; padding: 0 0 0 9px; list-style: none; border-left: 2px solid #e3e9f2; }
+.wka-trigger > .wka-row { min-height: 42px; padding-block: 4px; }
+.wka-body .wka-when {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 1px 6px; overflow: visible; font-size: 13px; line-height: 1.5;
+  white-space: normal; overflow-wrap: anywhere;
+}
+.wka-when svg { flex-shrink: 0; color: #94a3b8; }
+/* 按先后看时条件后面的「→ 动作名」：两样不拆开，名字太长就截断 */
+.wka-then { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.wka-then .wk-trigger-flow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wka-off .wka-when { color: #7b8794; font-weight: 500; }
+.wka-off .wk-trigger-flow { background: #f1f5f9; color: #7b8794; }
+/* 按先后看时每一行前面的序号：同时到期时小的先执行 */
+.wka-order {
+  flex-shrink: 0; min-width: 18px; color: #94a3b8; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+/* 开关：还是一个勾选框，画成拨动的样子 */
+.wka-switch { display: inline-flex; flex-shrink: 0; cursor: pointer; }
+.wka-switch input {
+  position: relative; width: 30px; height: 18px; margin: 0; border-radius: 999px; background: #cbd5e1; cursor: pointer;
+  appearance: none; transition: background .15s;
+}
+.wka-switch input::before {
+  content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .3); transition: transform .15s;
+}
+.wka-switch input:checked { background: var(--primary); }
+.wka-switch input:checked::before { transform: translateX(12px); }
+.wka-switch input:disabled { opacity: .55; cursor: not-allowed; }
+
+/* 正在执行的动作，和启动它的那个触发条件 */
+.wka-running > .wka-row, .wka-running > .wka-row:hover { background: #fff8ea; box-shadow: inset 3px 0 0 #f0b44c; }
+.wka-running .wka-run:disabled { border-color: #f5c97a; background: #fff3d6; color: #b45309; }
+/* 刚保存的、在画面上点到的那一行闪一下 */
+@keyframes wka-flash { 0%, 35% { background: #dbe8ff; } 100% { background: transparent; } }
+.wka-flash > .wka-row { animation: wka-flash 1.8s ease-out; }
+
+/* 删除之前在那一行下面再问一句 */
+.wka-confirm {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; margin: 2px 6px 6px 50px;
+  padding: 7px 8px 7px 12px; border: 1px solid #f0d9b5; border-radius: 9px; background: #fffaf0; color: #7c4a03;
+  font-size: 13px; line-height: 1.5;
+}
+.wka-confirm > span { flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; }
+.wka-trigger > .wka-confirm { margin-left: 8px; }
+
+.wka-empty {
+  display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 36px 24px 28px; color: #a5afbd;
+  text-align: center;
+}
+.wka-empty p { max-width: 440px; color: var(--muted); font-size: 13px; line-height: 1.8; }
+/* 清单底下一直看得见的一条：三个图标各是什么，或者触发条件的先后怎么算 */
+.wka-note {
+  flex-shrink: 0; margin: 0; padding: 8px 16px 9px; border-top: 1px solid var(--border); background: #fbfcfd;
+  color: #7a8696; font-size: 12px; line-height: 1.65;
+}
+.wka-legend { display: flex; flex-wrap: wrap; gap: 2px 16px; }
+.wka-legend span { display: inline-flex; align-items: center; gap: 5px; }
+
+/* 系统里关了动画的：刚保存的那一行不闪，底色留到它不再是「刚保存的」；开关直接到位 */
+@media (prefers-reduced-motion: reduce) {
+  .wka-flash > .wka-row { background: #dbe8ff; animation: none; }
+  .wka-switch input, .wka-switch input::before { transition: none; }
+}
+
+/* 放不下两栏，或者屏幕太矮：排成一栏，跟着页面滚 */
+@media (max-width: 1100px), (max-height: 620px) {
+  .wka-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; height: auto; }
+  .wka-device { overflow: visible; }
+  .wka-stage-img, .wka-stage-empty { max-height: 50vh; }
+  .wka-log, .wka-panel { flex: none; }
+  .wka-log-body { flex: none; max-height: 300px; }
+  .wka-scroll { flex: none; overflow: visible; }
+  /* 裁掉圆角外面的，又不拦着底下那一条粘在页面底 */
+  .wka-panel { overflow: clip; }
+  /* 粘到窗口的底边（页面四周留的那一圈空也盖住）：表单从它后面滚过去，不从它下面露出来 */
+  .wka-foot { position: sticky; bottom: calc(-1 * var(--wk-gap)); }
+}

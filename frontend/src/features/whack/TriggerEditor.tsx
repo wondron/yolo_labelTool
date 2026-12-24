@@ -116,7 +116,10 @@ function ConditionItem({ condition, index, count, classes, onChange, onRemove }:
   )
 }
 
-/** 一个触发条件的表单：执行哪个动作、什么时候（几个条件要同时满足，并持续一会儿）、执行之后歇多久。 */
+/**
+ * 一个触发条件的表单：执行哪个动作、什么时候（几个条件要同时满足，并持续一会儿）、执行之后歇多久。
+ * 表单在面板里滚动，「保存」和「放弃」留在面板底下。
+ */
 export function TriggerEditor({ trigger, update, isNew, flows, classes, saving, onSave, onCancel }: {
   trigger: WhackTrigger
   update: TriggerUpdate
@@ -141,14 +144,14 @@ export function TriggerEditor({ trigger, update, isNew, flows, classes, saving, 
   }
 
   return (
-    <section className="mg-panel wk-flows">
-      <div className="mg-panel-heading">
-        <div>
+    <section className="mg-panel wka-panel" aria-label={isNew ? '新建触发条件' : '编辑触发条件'}>
+      <div className="wka-head">
+        <div className="wka-title">
           <h2>{isNew ? '新建触发条件' : '编辑触发条件'}</h2>
           <p className="wk-subtitle">{triggerSummary(trigger)}</p>
         </div>
       </div>
-      <div className="wk-panel-body wk-flow-editor">
+      <div className="wka-scroll wka-form wk-flow-editor">
         <fieldset className="wk-fset">
           <legend>什么时候</legend>
           <ol className="wk-conditions">
@@ -221,16 +224,15 @@ export function TriggerEditor({ trigger, update, isNew, flows, classes, saving, 
               + '做成了就不再执行，没做成冷却过后会再试（这时不用勾「只执行一次」，勾了的没做成也要等条件变过才再试）。'}
           </p>
         </div>
-
-        <div className="wk-buttons">
-          {problem && <p className="mg-field-error wk-flow-problem">{problem}</p>}
-          <button type="button" className="mg-btn mg-secondary" disabled={saving} onClick={onCancel}>
-            <X size={15} />{isNew ? '不建了' : '放弃修改'}
-          </button>
-          <button type="button" className="mg-btn mg-primary" disabled={saving || problem !== null} onClick={onSave}>
-            {saving ? <LoaderCircle size={15} className="wk-spin" /> : <Save size={15} />}保存触发条件
-          </button>
-        </div>
+      </div>
+      <div className="wka-foot">
+        {problem && <p className="mg-field-error wk-flow-problem">{problem}</p>}
+        <button type="button" className="mg-btn mg-secondary" disabled={saving} onClick={onCancel}>
+          <X size={15} />{isNew ? '不建了' : '放弃修改'}
+        </button>
+        <button type="button" className="mg-btn mg-primary" disabled={saving || problem !== null} onClick={onSave}>
+          {saving ? <LoaderCircle size={15} className="wk-spin" /> : <Save size={15} />}保存触发条件
+        </button>
       </div>
     </section>
   )

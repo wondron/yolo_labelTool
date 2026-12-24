@@ -190,7 +190,10 @@ export function useFlowEditing(flow: WhackFlow | null, update: FlowUpdate, whack
   }
 }
 
-/** 画在实时画面上的：动作的点击和滑动（可以拖、可以选点、可以录制），以及它的快捷按钮（可以拖）。 */
+/**
+ * 画在实时画面上的：动作的点击和滑动（可以拖、可以选点、可以录制），以及它的快捷按钮（可以拖）。选点和录制时
+ * 画面顶上有一条字：这时点画面做的事和平时不一样，录制还会真的操作设备。
+ */
 export function FlowStageOverlay({ editing }: { editing: FlowEditing }) {
   const { flow, frame, mode } = editing
   if (!frame) return null
@@ -204,21 +207,25 @@ export function FlowStageOverlay({ editing }: { editing: FlowEditing }) {
       {mode === 'edit' && flow.button && (
         <QuickButtons flows={[flow]} mode="place" onPlace={(_, point) => editing.moveButton(point)} />
       )}
+      {mode === 'record' && <span className="wka-mode wka-mode-record">录制中：在画面上的操作会真的在设备上执行</span>}
+      {mode === 'place' && <span className="wka-mode">选点中：在画面上点一下，不会操作设备</span>}
     </>
   )
 }
 
 /** 画面下面的：录制、选点的按钮，以及现在画面上能做什么。 */
 export function FlowStageTools({ editing }: { editing: FlowEditing }) {
-  const { flow, mode, operating, full, misfit } = editing
+  const { flow, frame, mode, operating, full, misfit } = editing
   const recording = mode === 'record'
+  // 有画面却不能录制（比如正在点击）：原因写在按钮旁边。没有画面的，下面那句提示已经说了
+  const why = recording || !frame ? undefined : editing.blocked ?? (full ? `最多 ${MAX_STEPS} 步` : undefined)
   return (
     <>
       <div className="wk-flow-tools">
         <button type="button" className={`mg-btn mg-small ${recording ? 'mg-danger' : 'mg-secondary'}`}
           disabled={!recording && (editing.blocked !== undefined || full)} title={recording ? undefined : editing.blocked}
           onClick={editing.toggleRecording}>
-          {recording ? <Square size={13} /> : <Circle size={13} />}{recording ? '停止录制' : '录制'}
+          {recording ? <Square size={13} /> : <Circle size={13} className="wka-rec-dot" />}{recording ? '停止录制' : '录制'}
         </button>
         {recording && (
           <button type="button" className="mg-btn mg-small mg-secondary" disabled={operating || full}
@@ -230,8 +237,9 @@ export function FlowStageTools({ editing }: { editing: FlowEditing }) {
         {mode === 'place' && (
           <button type="button" className="mg-text-button" onClick={editing.cancelPlacing}>取消选点</button>
         )}
+        {why && <span className="wka-why">{why}</span>}
       </div>
-      <p className="wk-hint">{editing.hint}</p>
+      <p className="wka-tip">{editing.hint}</p>
       {misfit && (
         <p className="wk-note wk-note-bad">
           {`这个动作的点是在 ${flow.frameWidth}×${flow.frameHeight} 的画面上选的，`
@@ -370,7 +378,10 @@ function StepItem({ step, index, count, open, classes, canPick, onToggle, onChan
   )
 }
 
-/** 一个动作的表单：名字、它的步骤（在画面上显示，可以在画面上选点或录制）、要不要在画面上放快捷按钮。 */
+/**
+ * 一个动作的表单：名字、它的步骤（在画面上显示，可以在画面上选点或录制）、要不要在画面上放快捷按钮。
+ * 表单在面板里滚动，「保存」和「放弃」留在面板底下，步骤再多也不用滚到底去找。
+ */
 export function FlowForm({ editing, update, isNew, classes, taken, saving, onSave, onCancel }: {
   editing: FlowEditing
   update: FlowUpdate
@@ -386,14 +397,14 @@ export function FlowForm({ editing, update, isNew, classes, taken, saving, onSav
   const recording = editing.mode === 'record'
   const problem = flowProblem(flow)
   return (
-    <section className="mg-panel wk-flows">
-      <div className="mg-panel-heading">
-        <div>
+    <section className="mg-panel wka-panel" aria-label={isNew ? '新建动作' : '编辑动作'}>
+      <div className="wka-head">
+        <div className="wka-title">
           <h2>{isNew ? '新建动作' : `编辑动作「${flow.name.trim() || '未命名'}」`}</h2>
-          <p className="wk-subtitle">一串点击、滑动、等待；什么时候自动执行，保存后在触发条件里设置</p>
+          <p className="wk-subtitle">一串点击、滑动、等待；什么时候自动执行，保存后给它加触发条件</p>
         </div>
       </div>
-      <div className="wk-panel-body wk-flow-editor">
+      <div className="wka-scroll wka-form wk-flow-editor">
         <label className="wk-ffield wk-ffield-name">
           <span>名字</span>
           <input type="text" maxLength={MAX_NAME} value={flow.name} placeholder="如：换房间、升一档"
@@ -463,17 +474,16 @@ export function FlowForm({ editing, update, isNew, classes, taken, saving, onSav
               + '要连续看到（或看不到）0.2 秒才算。'}
           </p>
         </div>
-
-        <div className="wk-buttons">
-          {problem && <p className="mg-field-error wk-flow-problem">{problem}</p>}
-          <button type="button" className="mg-btn mg-secondary" disabled={saving} onClick={onCancel}>
-            <X size={15} />{isNew ? '不建了' : '放弃修改'}
-          </button>
-          <button type="button" className="mg-btn mg-primary" disabled={saving || problem !== null || recording}
-            title={recording ? '先停止录制' : undefined} onClick={onSave}>
-            {saving ? <LoaderCircle size={15} className="wk-spin" /> : <Save size={15} />}保存动作
-          </button>
-        </div>
+      </div>
+      <div className="wka-foot">
+        {problem && <p className="mg-field-error wk-flow-problem">{problem}</p>}
+        <button type="button" className="mg-btn mg-secondary" disabled={saving} onClick={onCancel}>
+          <X size={15} />{isNew ? '不建了' : '放弃修改'}
+        </button>
+        <button type="button" className="mg-btn mg-primary" disabled={saving || problem !== null || recording}
+          title={recording ? '先停止录制' : undefined} onClick={onSave}>
+          {saving ? <LoaderCircle size={15} className="wk-spin" /> : <Save size={15} />}保存动作
+        </button>
       </div>
     </section>
   )
