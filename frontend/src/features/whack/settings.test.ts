@@ -365,19 +365,20 @@ describe('不确定的画面', () => {
   })
 })
 
+// 页面上勾的是要看的类型（「只存这些类型拿不准的」）；这里记的、发出去的是反过来的那一张：不看的，也就是没勾的
 describe('低置信度截图不看的类型', () => {
-  it('勾上、去掉一类：整张列表按模型里的顺序，勾回保存的那些就不算改动', () => {
+  it('算进不看的、拿出来一类：整张列表按模型里的顺序，回到保存的那些就不算改动', () => {
     expect(pickedLowconfSkip(NO_EDITS, STATE)).toEqual([])
     const one = withLowconfSkipClass(NO_EDITS, '小怪打掉', true, STATE)
     expect(one.lowconfSkip).toEqual(['小怪打掉'])
-    // 后勾的老鼠在模型里排在前面
+    // 后算进来的老鼠在模型里排在前面
     const two = withLowconfSkipClass(one, '老鼠', true, STATE)
     expect(two.lowconfSkip).toEqual(['老鼠', '小怪打掉'])
     expect(pickedLowconfSkip(two, STATE)).toBe(two.lowconfSkip)
-    // 勾了已经勾着的、去掉没勾的：什么都不变
+    // 已经不看的再算进来、本来就看的再拿出来：什么都不变
     expect(withLowconfSkipClass(two, '老鼠', true, STATE)).toEqual(two)
     expect(withLowconfSkipClass(NO_EDITS, '老鼠', false, STATE)).toEqual(NO_EDITS)
-    // 一步步去掉，回到保存的（都不勾）
+    // 一步步拿出来，回到保存的（每一类都看）
     expect(withLowconfSkipClass(withLowconfSkipClass(two, '小怪打掉', false, STATE), '老鼠', false, STATE))
       .toEqual(NO_EDITS)
   })
@@ -392,24 +393,24 @@ describe('低置信度截图不看的类型', () => {
     expect(withLowconfSkip(NO_EDITS, ['小怪打掉', '龙'], saved)).toEqual(NO_EDITS)
     expect(buildPatch(edits({ lowconfSkip: ['小怪打掉', '龙'] }), saved)).toEqual({})
     expect(markTabs(edits({ lowconfSkip: ['小怪打掉', '龙'] }), saved).picture).toEqual({ changed: 0, invalid: 0 })
-    // 全去掉也要发：空的就是每一类都看
+    // 全拿出来也要发：空的就是每一类都看
     expect(buildPatch(withLowconfSkip(NO_EDITS, [], saved), saved)).toEqual({ lowconfSkipClasses: [] })
   })
 
-  it('现在的模型里没有的留着，排在后面；去掉勾就不留了', () => {
+  it('现在的模型里没有的留着，排在后面；拿出来（页面上勾上）就不留了', () => {
     const saved: WhackConfigState = { ...STATE, config: { ...STATE.config, lowconfSkipClasses: ['换了模型才有的'] } }
     const more = withLowconfSkipClass(NO_EDITS, '小狗', true, saved)
     expect(more.lowconfSkip).toEqual(['小狗', '换了模型才有的'])
     expect(withLowconfSkipClass(more, '换了模型才有的', false, saved).lowconfSkip).toEqual(['小狗'])
   })
 
-  it('在路上时又勾的留着，对着新保存的算', () => {
+  it('在路上时又改的留着，对着新保存的算', () => {
     const sent = withLowconfSkipClass(NO_EDITS, '小怪打掉', true, STATE)
     const after = { ...STATE, config: { ...STATE.config, lowconfSkipClasses: pickedLowconfSkip(sent, STATE) } }
     expect(editsAfterSave(sent, sent, STATE, after)).toEqual(NO_EDITS)
     const now = withLowconfSkipClass(sent, '龙', true, STATE)
     expect(editsAfterSave(now, sent, STATE, after).lowconfSkip).toEqual(['小怪打掉', '龙'])
-    // 勾上又去掉：和新保存的一样
+    // 算进来又拿出去：和新保存的一样
     expect(editsAfterSave(withLowconfSkipClass(now, '龙', false, STATE), sent, STATE, after)).toEqual(NO_EDITS)
   })
 })

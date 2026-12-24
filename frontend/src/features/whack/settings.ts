@@ -229,9 +229,9 @@ export const PARAM_SECTIONS: Readonly<Record<ParamTab, readonly ParamSection[]>>
         + '每次点击存成一个视频「来财低置信度 第几次 + 时间」，在数据页和标注工作台里都能看到。'
         + '模型在这一帧找到的框（低到下限的也算）作为待确认的标注，确认或改正后就能拿去训练。'
         + '同一个位置、同一类的框 10 秒内只存一张；保存位置里没有同名类别的框不写进标注。'
-        + '下面「这些类型拿不准也不存」勾上的类型，框落在区间里也不算拿不准：只有它们拿不准的画面不存，'
-        + '也不占间隔和张数的名额；因为别的类型存下的画面里，它们的框照样写进待确认的标注（一帧要标全，'
-        + '漏标的东西会被模型当成背景学）。'
+        + '下面「只存这些类型拿不准的」里勾上的类型才算数（默认每一类都勾着）：没勾的类型，框落在区间里也不算拿不准，'
+        + '只有它们拿不准的画面不存，也不占间隔和张数的名额；存下的是整张画面，里面没勾的类型的框照样写进'
+        + '待确认的标注（一帧要标全，漏标的东西会被模型当成背景学）。'
         + '只影响存图：点哪只照旧只看「点击」页「检测」里的置信度下限。',
     },
     {
@@ -324,7 +324,10 @@ export interface SettingsEdits {
   keyframes: WhackKeyframeMode | null
   /** 低置信度截图 on or off; null while untouched. */
   lowconf: boolean | null
-  /** 低置信度截图：不看的类型，整张列表（按模型里的顺序，模型里没有的在后面）；没动过时为 null。 */
+  /**
+   * 低置信度截图：不看的类型，整张列表（按模型里的顺序，模型里没有的在后面）；没动过时为 null。页面上勾的是要看的
+   * （「只存这些类型拿不准的」），这里记的是没勾的那些。
+   */
   lowconfSkip: readonly string[] | null
   /** 不确定的画面：点击时放不放；没动过时为 null。 */
   uncertainFrames: boolean | null
@@ -353,7 +356,7 @@ export const NO_EDITS: SettingsEdits = {
 /** 「不确定的画面」里不是数字的两项在页面上的 id：开关，和原因那一组。 */
 export const UNCERTAIN_FIELD_IDS = { on: 'wk-param-uncertain-frames', reasons: 'wk-param-uncertain-reasons' } as const
 
-/** 「低置信度截图」里不看的类型那一组在页面上的 id。 */
+/** 「低置信度截图」里按类型勾选的那一组（「只存这些类型拿不准的」）在页面上的 id；存的是没勾的，名字跟着它叫。 */
 export const LOWCONF_SKIP_FIELD_ID = 'wk-param-lowconf-skip'
 
 /** The ids of the settings of 自动倍率 that are picked, not typed. */
@@ -439,14 +442,14 @@ function sameNames(a: readonly string[], b: readonly string[]): boolean {
   return left.size === right.size && [...left].every(name => right.has(name))
 }
 
-/** 低置信度截图：现在勾着的不看的类型（没动过就是保存的）。 */
+/** 低置信度截图：现在不看的类型，就是页面上没勾的那些（没动过就是保存的）。 */
 export function pickedLowconfSkip(edits: SettingsEdits, state: WhackConfigState): readonly string[] {
   return edits.lowconfSkip ?? state.config.lowconfSkipClasses
 }
 
 /**
- * 低置信度截图：不看这些类型（整张列表）。按模型里的顺序、不重复，现在的模型里没有的（换模型之前勾的）留着、排在后面；
- * 和保存的是同一些就不算改动。
+ * 低置信度截图：不看这些类型（整张列表）。按模型里的顺序、不重复，现在的模型里没有的（换模型之前就不看的）留着、
+ * 排在后面；和保存的是同一些就不算改动。
  */
 export function withLowconfSkip(edits: SettingsEdits, names: readonly string[], state: WhackConfigState): SettingsEdits {
   const picked = lowconfSkipOf(names)
@@ -455,7 +458,7 @@ export function withLowconfSkip(edits: SettingsEdits, names: readonly string[], 
   return { ...edits, lowconfSkip: sameNames(next, state.config.lowconfSkipClasses) ? null : next }
 }
 
-/** 低置信度截图：勾上或去掉一类。 */
+/** 低置信度截图：把一类算进不看的（on，页面上是去掉勾），或者拿出来（页面上是勾上）。 */
 export function withLowconfSkipClass(
   edits: SettingsEdits, name: string, on: boolean, state: WhackConfigState,
 ): SettingsEdits {

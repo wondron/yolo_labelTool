@@ -354,20 +354,27 @@ function UncertainReasons({ state, edits, onToggle, onAll }: {
   )
 }
 
-/** 不看的类型里的一组（小怪、大怪……）：折叠成一行，标题上写着勾了几类；有勾上的就先展开。 */
-function SkipGroup({ group, picked, box }: {
+/**
+ * 要看的类型里的一组（小怪、大怪……）：折叠成一行，标题上写着勾了几类；有没勾的就先展开（默认每一类都勾着，
+ * 没勾的才是改过的）。
+ */
+function WatchGroup({ group, skipped, box }: {
   group: ClassGroup
-  picked: readonly string[]
+  /** 不看的类型：页面上没勾的那些。 */
+  skipped: readonly string[]
   box: (entry: WhackClass) => ReactNode
 }) {
-  const count = group.entries.filter(entry => picked.includes(entry.name)).length
-  const [open, setOpen] = useState(count > 0)
+  const total = group.entries.length
+  const count = group.entries.filter(entry => !skipped.includes(entry.name)).length
+  const [open, setOpen] = useState(count < total)
   return (
     <details className="wk-reasons-more" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
       <summary>
         <ChevronRight size={14} className="wk-reasons-caret" aria-hidden="true" />
-        <span>{group.title}（{group.entries.length} 类）</span>
-        <small className={count > 0 ? 'wk-reasons-some' : undefined}>{count > 0 ? `勾了 ${count} 类` : '都没勾'}</small>
+        <span>{group.title}（{total} 类）</span>
+        <small className={count < total ? 'wk-reasons-some' : undefined}>
+          {count === total ? '都勾了' : count > 0 ? `勾了 ${count} 类` : '都没勾'}
+        </small>
       </summary>
       <ul>{group.entries.map(box)}</ul>
     </details>
@@ -375,31 +382,42 @@ function SkipGroup({ group, picked, box }: {
 }
 
 /**
- * 低置信度截图：这些类型拿不准也不存。模型的类别按作用分组（和「类别」页一样）；现在的模型里没有的（换模型之前勾的）
- * 单独列在最后，去掉勾、保存以后就不再留着。整组算一项改动：发出去的是整张列表。说明一直显示，理由和「只放这些原因的」一样：
- * 它排在勾选框上面，点一下才冒出来的话会把勾选框从鼠标底下推开。
+ * 低置信度截图：只存这些类型拿不准的。页面上勾的是要看的类型，勾上才存（2026-12-24 用户要的：原来是「这些类型拿不准也
+ * 不存」，勾上的不存，用户按「勾上才存」理解，结果存下的全是没勾的那些）。存的还是反过来的那一张：不看的类型
+ * （lowconf_skip_classes），没勾的才记在里面，所以默认每一类都勾着，换了模型多出来的类别也是勾着的。
+ * 模型的类别按作用分组（和「类别」页一样）；现在的模型里没有、之前没勾的单独列在最后，勾上、保存以后就不再留着。
+ * 整组算一项改动：发出去的是整张列表。说明一直显示，理由和「只放这些原因的」一样：它排在勾选框上面，点一下才冒出来的话
+ * 会把勾选框从鼠标底下推开。
  */
-function LowconfSkip({ state, edits, onToggle, onAll }: {
+function LowconfClasses({ state, edits, onToggle, onAll }: {
   state: WhackConfigState
   edits: SettingsEdits
-  onToggle: (name: string, on: boolean) => void
-  /** 整组换成这些：改回默认时用。 */
-  onAll: (names: readonly string[]) => void
+  /** 勾上（看）或去掉勾（不看）一类。 */
+  onToggle: (name: string, watched: boolean) => void
+  /** 不看的类型整组换成这些：改回默认时用。 */
+  onAll: (skipped: readonly string[]) => void
 }) {
   const id = LOWCONF_SKIP_FIELD_ID
-  const picked = pickedLowconfSkip(edits, state)
+  const title = '只存这些类型拿不准的'
+  const skipped = pickedLowconfSkip(edits, state)
   const fallback = state.defaults.lowconfSkipClasses
-  const asDefault = picked.length === fallback.length && fallback.every(name => picked.includes(name))
-  const fallbackText = fallback.length === 0 ? '每一类都看' : `不看${fallback.map(name => `「${name}」`).join('')}`
+  const asDefault = skipped.length === fallback.length && fallback.every(name => skipped.includes(name))
+  const fallbackText = fallback.length === 0 ? '每一类都勾上' : `不勾${fallback.map(name => `「${name}」`).join('')}`
+  const total = state.classes.length
+  const watched = state.classes.filter(entry => !skipped.includes(entry.name)).length
+  const none = total > 0 && watched === 0
   const known = new Set(state.classes.map(entry => entry.name))
-  // 保存的也算上：去掉勾的那一类保存之前还在原处，不会从鼠标底下消失，还能勾回去
-  const missing = [...new Set([...state.config.lowconfSkipClasses, ...picked])].filter(name => !known.has(name))
+  // 保存的也算上：勾上的那一类保存之前还在原处，不会从鼠标底下消失，还能把勾去掉
+  const missing = [...new Set([...state.config.lowconfSkipClasses, ...skipped])].filter(name => !known.has(name))
+  // 读不到模型的类别时数不出勾了几类，只说得出记着几类不看
+  const countText = total === 0 ? (skipped.length === 0 ? '每一类都看' : `记着 ${skipped.length} 类不看`)
+    : watched === total ? '每一类都看' : watched === 0 ? '一类都不看' : `只看 ${watched} / ${total} 类`
   // 鼠标按下时不把键盘从别的参数上拿走：那个参数的说明不会在这一下之后收起，这一组也不会跟着往上一跳
   const keepFocus = (event: MouseEvent) => event.preventDefault()
   const box = (name: string) => (
     <li key={name}>
       <label onMouseDown={keepFocus} title={name}>
-        <input type="checkbox" checked={picked.includes(name)} onChange={event => onToggle(name, event.target.checked)} />
+        <input type="checkbox" checked={!skipped.includes(name)} onChange={event => onToggle(name, event.target.checked)} />
         <span>{name}</span>
       </label>
     </li>
@@ -408,29 +426,32 @@ function LowconfSkip({ state, edits, onToggle, onAll }: {
     <div id={id} role="group" aria-labelledby={`${id}-name`} aria-describedby={`${id}-help`}
       className={`wk-reasons wk-skip${edits.lowconfSkip === null ? '' : ' wk-reasons-edited'}`}>
       <div className="wk-reasons-head">
-        <span id={`${id}-name`}>这些类型拿不准也不存</span>
+        <span id={`${id}-name`}>{title}</span>
         {!asDefault && (
           <button type="button" className="wk-param-reset" title={`改回默认：${fallbackText}`}
-            aria-label={`「这些类型拿不准也不存」改回默认：${fallbackText}`} onMouseDown={keepFocus}
+            aria-label={`「${title}」改回默认：${fallbackText}`} onMouseDown={keepFocus}
             onClick={() => onAll(fallback)}>
             <Undo2 size={13} />
           </button>
         )}
-        <small>{picked.length > 0 ? `不看 ${picked.length} 类` : '每一类都看'}</small>
+        <small>{countText}</small>
       </div>
-      <p className="wk-param-help" id={`${id}-help`}>
-        {'勾上的类型，框落在上面的区间里也不算拿不准：只有它们拿不准的画面不存，也不占间隔和张数。'
-          + `别的类型存下的画面里，它们的框照样是待确认的标注。默认「${fallbackText}」`}
+      {/* 一类都没勾时换成提醒，仍在同一个位置：下面的勾选框不跟着挪 */}
+      <p className={`wk-param-help${none ? ' wk-reasons-none' : ''}`} id={`${id}-help`} aria-live="polite">
+        {none
+          ? '一类都没勾：点击时一张低置信度截图都不会存。'
+          : '勾上的类型，框的置信度落在上面的区间里才算拿不准、才存；没勾的类型拿不准也不存，也不占间隔和张数。'
+            + `存下的是整张画面，里面没勾的类型的框照样是待确认的标注。默认「${fallbackText}」`}
       </p>
-      {state.classes.length === 0 && (
+      {total === 0 && (
         <p className="wk-param-help wk-reasons-none">读不到模型的类别：确认默认模型存在，或先连接设备。</p>
       )}
       {groupClasses(state.classes).map(group => (
-        <SkipGroup key={group.key} group={group} picked={picked} box={entry => box(entry.name)} />
+        <WatchGroup key={group.key} group={group} skipped={skipped} box={entry => box(entry.name)} />
       ))}
       {missing.length > 0 && (
         <div role="group" aria-label="现在的模型里没有的">
-          <span className="wk-reasons-title">现在的模型里没有的（去掉勾保存后就不再留着）</span>
+          <span className="wk-reasons-title">现在的模型里没有的（之前没勾，还记着；勾上保存后就不再留着）</span>
           <ul>{missing.map(name => box(name))}</ul>
         </div>
       )}
@@ -673,9 +694,9 @@ export function SettingsSection({ model }: {
               )}
               {section.lowconf && band !== null && <p className="mg-field-error wk-param-band" role="alert">{band}</p>}
               {section.lowconf && (
-                <LowconfSkip state={current} edits={edits}
-                  onToggle={(name, on) => setEdits(now => withLowconfSkipClass(now, name, on, current))}
-                  onAll={names => setEdits(now => withLowconfSkip(now, names, current))} />
+                <LowconfClasses state={current} edits={edits}
+                  onToggle={(name, watched) => setEdits(now => withLowconfSkipClass(now, name, !watched, current))}
+                  onAll={skipped => setEdits(now => withLowconfSkip(now, skipped, current))} />
               )}
               {section.uncertain && (
                 <UncertainReasons state={current} edits={edits}
@@ -688,7 +709,7 @@ export function SettingsSection({ model }: {
 
         {asking ? (
           <div className="wk-params-foot wk-params-ask">
-            <p>全部数字、关键帧截图、低置信度截图（开关和不看的类型）、不确定的画面（开关和勾选的原因）、自动倍率、类别的作用、出场时长和出来后先等都恢复默认？没保存的修改也会丢掉。</p>
+            <p>全部数字、关键帧截图、低置信度截图（开关和勾选的类型）、不确定的画面（开关和勾选的原因）、自动倍率、类别的作用、出场时长和出来后先等都恢复默认？没保存的修改也会丢掉。</p>
             <span className="wk-params-actions">
               <button type="button" className="mg-btn mg-small mg-secondary" onClick={() => setAsking(false)}>取消</button>
               <button type="button" className="mg-btn mg-small mg-danger" onClick={() => void reset()}>恢复默认</button>
