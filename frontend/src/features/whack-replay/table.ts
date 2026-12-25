@@ -236,6 +236,72 @@ export function edgeTotal(total: { base: Pick<ReplaySum, 'gain'>; rule: Pick<Rep
   return total.base.gain === null || total.rule.gain === null ? null : total.rule.gain - total.base.gain
 }
 
+/** 规则下合计 − 实际合计；有一边没有为 null。 */
+export function actualTotal(total: { actual: Pick<ReplaySum, 'gain'>; rule: Pick<ReplaySum, 'gain'> }): number | null {
+  return total.actual.gain === null || total.rule.gain === null ? null : total.rule.gain - total.actual.gain
+}
+
+/**
+ * 方案里有没有开着的规则。没有时「规则下」和「只用起始档」每一场都是同一个数：起始档、余额倍数、止盈止损、追分
+ * 两边都算，规则带来的都是 0。不知道是哪个方案（null）时当有。
+ */
+export function hasLiveRules(plan: Pick<ReplayPlan, 'rules'> | null): boolean {
+  return plan === null || plan.rules.some(rule => rule.on)
+}
+
+/** 每一场规则下和实际比：多赚的、少赚的、一样的场次数，和有一边没读到余额、比不了的。 */
+export interface ActualCompare {
+  ahead: number
+  behind: number
+  even: number
+  blind: number
+}
+
+export function actualCompare(rows: readonly Pick<ReplayAllRow, 'actual' | 'rule'>[]): ActualCompare {
+  const tally = { ahead: 0, behind: 0, even: 0, blind: 0 }
+  for (const row of rows) {
+    if (row.actual === null || row.rule === null) tally.blind += 1
+    else if (row.rule > row.actual) tally.ahead += 1
+    else if (row.rule < row.actual) tally.behind += 1
+    else tally.even += 1
+  }
+  return tally
+}
+
+/** 规则下每一种停法各有几场；none 是没提前停、打到了最后。 */
+export type StopTally = Readonly<Record<ReplayStopWhy | 'none', number>>
+
+export function stopTally(rows: readonly Pick<ReplayAllRow, 'stopped'>[]): StopTally {
+  const tally = { rule: 0, gain: 0, loss: 0, broke: 0, none: 0 }
+  for (const row of rows) tally[row.stopped ?? 'none'] += 1
+  return tally
+}
+
+/** 停法在提示里的叫法，按这个先后列。 */
+const TALLY_NAMES: readonly (readonly [keyof StopTally, string])[] = [
+  ['gain', '止盈'], ['loss', '止损'], ['broke', '余额不够点一下'], ['rule', '规则说到此为止'], ['none', '打到了最后'],
+]
+
+/** 「止盈 83 场，止损 53 场，余额不够点一下 2 场，打到了最后 8 场」：没有的那几种不说；一场都没有为空串。 */
+export function stopBreakdown(tally: StopTally): string {
+  return TALLY_NAMES.filter(([key]) => tally[key] > 0).map(([key, name]) => `${name} ${count(tally[key])} 场`).join('，')
+}
+
+/** 方案的「赚了就停」：「赚到 4,000 万」「赚到本金的 18%」「赚到 4,000 万或本金的 18%」；没设为 null。 */
+export function gainStopText(plan: Pick<ReplayPlan, 'stopGainWan' | 'stopGainPct'>): string | null {
+  // 数字前后空一格：「赚到 4,000 万」「赚到本金的 18%」
+  const parts = [
+    plan.stopGainWan > 0 ? ` ${count(plan.stopGainWan)} 万` : '',
+    plan.stopGainPct > 0 ? `本金的 ${count(plan.stopGainPct)}%` : '',
+  ].filter(Boolean)
+  return parts.length > 0 ? `赚到${parts.join('或')}` : null
+}
+
+/** 方案的「亏了就停」：「亏到 8,000 万」；没设为 null。 */
+export function lossStopText(plan: Pick<ReplayPlan, 'stopLossWan'>): string | null {
+  return plan.stopLossWan > 0 ? `亏到 ${count(plan.stopLossWan)} 万` : null
+}
+
 /** 一排数字里的一个。 */
 export interface AllFact {
   label: string
@@ -251,29 +317,64 @@ function sumFact(label: string, sum: ReplaySum, title: string): AllFact {
 }
 
 /**
- * 全部场次上面的一排数字：算了几场；实际、只用起始档、规则下各自的合计；规则带来的；规则好的和差的场次。
+ * 全部场次上面的一排数字，三个一行：算了几场；实际、只用起始档、规则下各自的合计；规则带来的；规则好的和差的场次；
+ * 规则下比实际好的和差的场次；止盈、止损的场次占多少。
+ *
+ * `plan`：算这份结果时用的方案（方案改过以后，结果还是改之前的，说的也是那时的止盈止损）；不知道为 null，这时
+ * 只说「设的数」。方案没有开着的规则时，规则带来的、规则好的和差的都是 0，下面那行小字说清楚为什么。
  */
-export function allFacts(all: ReplayAll): AllFact[] {
-  const { total, skipped, better, worse, same } = all
+export function allFacts(all: ReplayAll, plan: ReplayPlan | null): AllFact[] {
+  const { total, skipped, better, worse, same, sessions } = all
+  const { actual: ACTUAL, base: BASE, rule: RULE } = REPLAY_SERIES_LABELS
+  const ruled = hasLiveRules(plan)
+  const versus = actualCompare(sessions)
+  const tally = stopTally(sessions)
+  const share = (part: number) => percent(sessions.length > 0 ? part / sessions.length : null, 1)
+  const breakdown = sessions.length > 0
+    ? `按这个方案重放的 ${count(sessions.length)} 场里：${stopBreakdown(tally)}` : '没有算了的场次'
+  const gain = plan === null ? '赚到设的数' : gainStopText(plan)
+  const loss = plan === null ? '亏到设的数' : lossStopText(plan)
+  const broke = tally.broke > 0 ? `；${count(tally.broke)} 场余额不够停了` : ''
+  // 「18%」和后面的字之间空一格，「万」后面不空
+  const stopped = (times: number, line: string) => `${count(times)} 场${line}${line.endsWith('%') ? ' ' : ''}停了`
   return [
     {
       label: '场次', value: count(total.sessions), unit: '场',
       detail: skipped.length > 0 ? `另有 ${count(skipped.length)} 场没算` : '保存的对局都算了',
       title: '用这个方案重放了的场次',
     },
-    sumFact(REPLAY_SERIES_LABELS.actual, total.actual, '每一场实际的盈亏（最后一笔余额 − 本金）加起来；没读到余额的场次不在里面'),
-    sumFact(REPLAY_SERIES_LABELS.base, total.base,
-      '同一个方案去掉规则（大怪上用起始档，方案开了追分的照加），每一场重放出来的盈亏加起来'),
-    sumFact(REPLAY_SERIES_LABELS.rule, total.rule, '每一场按这个方案重放出来的盈亏加起来'),
+    sumFact(ACTUAL, total.actual, '每一场实际的盈亏（最后一笔余额 − 本金）加起来；没读到余额的场次不在里面'),
+    sumFact(BASE, total.base, '同一个方案去掉规则（大怪上用起始档，方案开了追分的照加），每一场重放出来的盈亏加起来'),
+    sumFact(RULE, total.rule, '每一场按这个方案重放出来的盈亏加起来'),
     {
       label: EDGE_LABEL, value: moneyOrDash(edgeTotal(total)),
-      detail: `${REPLAY_SERIES_LABELS.rule} − ${REPLAY_SERIES_LABELS.base}`,
-      title: '同样的起始档，有规则比没规则多赚（负数：少赚）了多少',
+      detail: ruled ? `${RULE} − ${BASE}` : '方案里没有开着的规则',
+      title: '同样的起始档，有规则比没规则多赚（负数：少赚）了多少。起始档、止盈止损这些两边都算，不在这个差里',
     },
     {
       label: '规则好的 / 差的', value: `${count(better)} / ${count(worse)}`, unit: '场',
-      detail: same > 0 ? `另有 ${count(same)} 场一样或比不了` : '没有一样的',
+      detail: !ruled ? `没有规则可比，${count(same)} 场都一样`
+        : same > 0 ? `另有 ${count(same)} 场一样或比不了` : '没有一样的',
       title: '规则下比只用起始档多赚的场次 / 少赚的场次',
+    },
+    {
+      label: '比实际好的 / 差的', value: `${count(versus.ahead)} / ${count(versus.behind)}`, unit: '场',
+      detail: [
+        `${RULE} − ${ACTUAL}：${moneyOrDash(actualTotal(total))}`,
+        versus.even > 0 ? `另有 ${count(versus.even)} 场一样` : '',
+        versus.blind > 0 ? `${count(versus.blind)} 场没读到余额，比不了` : '',
+      ].filter(Boolean).join('；'),
+      title: `${RULE}比${ACTUAL}多赚的场次 / 少赚的场次。和${ACTUAL}的差里还有档位大小不一样的那一份，不全是规则和止盈止损带来的`,
+    },
+    {
+      label: '止盈', value: gain === null ? '—' : share(tally.gain),
+      detail: gain === null ? '方案没设赚到多少就停' : stopped(tally.gain, gain),
+      title: breakdown,
+    },
+    {
+      label: '止损', value: loss === null ? '—' : share(tally.loss),
+      detail: (loss === null ? '方案没设亏到多少就停' : stopped(tally.loss, loss)) + broke,
+      title: breakdown,
     },
   ]
 }

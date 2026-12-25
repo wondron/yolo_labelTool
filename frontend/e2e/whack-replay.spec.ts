@@ -481,6 +481,70 @@ test('全部场次：点了按钮才重放；没读到余额的一场不算；�
   await expect.poll(() => replay.lastRun).toMatchObject({ session_id: 11, plan: { base: 100_000 } })
 })
 
+/** 「全部场次」上面一排数字里叫 label 的那一个：大的数在 strong 里，下面一行小字在 small 里。 */
+const allFact = (page: Page, label: string) =>
+  page.locator('.wr-all .ws-figure').filter({ has: page.locator('dt').getByText(label, { exact: true }) })
+
+test('全部场次：比实际好的 / 差的、止盈、止损各占几成；方案改过以后说的还是算的时候的止盈', async ({ page }) => {
+  await open(page)
+  await scopeButton(page, '全部场次').click()
+  const all = page.locator('.wr-all')
+  const runAll = all.getByRole('button', { name: '重放全部场次' })
+  await createSelect(page).selectOption({ label: '示例：超时升一档' })
+  await runAll.click()
+
+  // 起始档 5 万：第 11、12 场规则下 220 万、120 万，实际都是 340 万
+  const versus = allFact(page, '比实际好的 / 差的')
+  await expect(versus.locator('strong')).toHaveText('0 / 2')
+  await expect(versus.locator('small')).toHaveText('规则下 − 实际：−340万')
+  // 示例没设止盈止损
+  await expect(allFact(page, '止盈').locator('strong')).toHaveText('—')
+  await expect(allFact(page, '止盈').locator('small')).toHaveText('方案没设赚到多少就停')
+  await expect(allFact(page, '止损').locator('small')).toHaveText('方案没设亏到多少就停')
+
+  await editor(page).getByRole('spinbutton', { name: '赚到多少万就停' }).fill('100')
+  await editor(page).getByRole('spinbutton', { name: '亏到多少万就停' }).fill('200')
+  await expect(all.getByRole('status')).toHaveText('方案改过了，下面是改之前的结果')
+  await runAll.click()
+  await expect(all.getByRole('status')).toHaveCount(0)
+  expect(replay.alls[1].plan).toMatchObject({ stop_gain_wan: 100, stop_loss_wan: 200 })
+  // 假后端：单数的第 11 场止盈，双数的第 12 场止损
+  await expect(allFact(page, '止盈').locator('strong')).toHaveText('50.0%')
+  await expect(allFact(page, '止盈').locator('small')).toHaveText('1 场赚到 100 万停了')
+  await expect(allFact(page, '止损').locator('strong')).toHaveText('50.0%')
+  await expect(allFact(page, '止损').locator('small')).toHaveText('1 场亏到 200 万停了')
+  await expect(allFact(page, '止盈')).toHaveAttribute('title', '按这个方案重放的 2 场里：止盈 1 场，止损 1 场')
+  const rows = all.locator('.wr-all-table tbody tr')
+  await expect(rows.filter({ hasText: '第 11 场' })).toContainText('止盈')
+  await expect(rows.filter({ hasText: '第 12 场' })).toContainText('止损')
+
+  // 改了止盈、还没重放：结果是改之前的，说的也还是那时的 100 万
+  await editor(page).getByRole('spinbutton', { name: '赚到多少万就停' }).fill('300')
+  await expect(all.getByRole('status')).toHaveText('方案改过了，下面是改之前的结果')
+  await expect(allFact(page, '止盈').locator('small')).toHaveText('1 场赚到 100 万停了')
+  expect(replay.alls).toHaveLength(2)
+})
+
+test('全部场次：方案没有开着的规则时说清楚规则带来的为什么都是 0，不画每一场的柱', async ({ page }) => {
+  await open(page)
+  await scopeButton(page, '全部场次').click()
+  const all = page.locator('.wr-all')
+  await createSelect(page).selectOption({ label: '示例：一直用 20 万' })
+  await all.getByRole('button', { name: '重放全部场次' }).click()
+
+  await expect(allFact(page, '规则带来的').locator('strong')).toHaveText('0')
+  await expect(allFact(page, '规则带来的').locator('small')).toHaveText('方案里没有开着的规则')
+  await expect(allFact(page, '规则好的 / 差的').locator('strong')).toHaveText('0 / 0')
+  await expect(allFact(page, '规则好的 / 差的').locator('small')).toHaveText('没有规则可比，2 场都一样')
+  // 20 万档：每一场规则下 680 万，比实际的 340 万多赚
+  await expect(allFact(page, '比实际好的 / 差的').locator('strong')).toHaveText('2 / 0')
+  await expect(allFact(page, '比实际好的 / 差的').locator('small')).toHaveText('规则下 − 实际：+680万')
+  await expect(all.locator('.wr-edge-plot')).toContainText('方案里没有开着的规则：每一场规则下都和只用起始档一样，没有柱可画。')
+  await expect(all.getByRole('group', { name: /^每一场规则比只用起始档多赚的/ })).toHaveCount(0)
+  // 表格照样在，点一行照样去看那一场
+  await expect(all.locator('.wr-all-table tbody tr')).toHaveCount(2)
+})
+
 test('打乱对照：点了才算，说真实顺序排在第几位；再打乱一次换一个种子；方案改过以后标成改之前的', async ({ page }) => {
   await open(page)
   const card = shuffle(page)

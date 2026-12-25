@@ -56,7 +56,7 @@
 }
 .wr-all-body { display: flex; flex-direction: column; gap: 14px; padding: 14px 18px 4px; transition: opacity .15s; }
 .wr-all-empty { padding: 28px 18px; text-align: center; }
-/* 一排数字在半栏宽的地方：三个一行，排两行 */
+/* 一排数字在半栏宽的地方：三个一行，排三行 */
 .wr-facts.ws-figures { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 14px; }
 .wr-facts .ws-figure:nth-child(n) { border-left-color: #edf0f5; }
 .wr-facts .ws-figure:nth-child(3n + 1) { border-left-color: transparent; }

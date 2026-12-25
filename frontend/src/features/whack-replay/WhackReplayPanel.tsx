@@ -42,6 +42,8 @@ interface HeldRun {
 interface HeldAll {
   result: ReplayAll
   key: string
+  /** 算它时用的方案：方案改过以后，结果上说的止盈止损还是那时的。 */
+  plan: ReplayPlan
 }
 
 interface HeldShuffle {
@@ -249,13 +251,14 @@ export function WhackReplayPanel({ onLive }: {
 
   function runAll() {
     if (draft === null || problem !== null) return
+    const ran = draft
     allCall.current?.abort()
     const controller = new AbortController()
     allCall.current = controller
     setAllLoading(true)
-    runReplayAll(draft, controller.signal)
+    runReplayAll(ran, controller.signal)
       .then(result => {
-        setAll({ result, key })
+        setAll({ result, key, plan: ran })
         setAllLoading(false)
       })
       .catch(error => {
@@ -471,7 +474,8 @@ export function WhackReplayPanel({ onLive }: {
       <div className="wr-split">
         <div className={`wr-main${scope === 'one' && otherSession ? ' ws-refreshing' : ''}`}>
           {scope === 'all' ? (
-            <AllSessions plan={draft} problem={problem} all={all?.result ?? null} stale={all !== null && all.key !== key}
+            <AllSessions plan={draft} problem={problem} all={all?.result ?? null} ran={all?.plan ?? null}
+              stale={all !== null && all.key !== key}
               loading={allLoading} running={running} onRun={runAll} onPick={chooseSession} />
           ) : run === null ? (
             <section className="mg-panel wr-waiting">

@@ -10,8 +10,8 @@ import {
 } from '../whack-stats'
 import {
   EDGE_LABEL, STOP_NOTES, STOP_SHORT, allFacts, allReading, allSummary, edgeBarPath, edgeBarX, edgeFrame, edgeMark,
-  edgeScale, edgeTicks, edgeY, moneyOrDash, newestFirst, oldestFirst, revealRow, runBlocked, scrollInto, skippedText,
-  skippedTitle, slotAt, startedShort, stepIndex, tookText, type EdgeFrame,
+  edgeScale, edgeTicks, edgeY, hasLiveRules, moneyOrDash, newestFirst, oldestFirst, revealRow, runBlocked, scrollInto,
+  skippedText, skippedTitle, slotAt, startedShort, stepIndex, tookText, type EdgeFrame,
 } from './table'
 import '../../components/management.css'
 import './table.css'
@@ -288,16 +288,19 @@ function SessionTable({ rows, running, onPick }: {
 
 /**
  * 「全部场次」时的左栏：同一个方案把保存的每一场都重放一遍。只在点「重放全部场次」时算（要几秒）；方案改过以后
- * 旧结果留着，标成改之前的。上面是合计的一排数字，中间是每一场一根柱的图（规则比只用起始档多赚的），下面是同样
- * 内容的表格；点图上的一根柱或者表里的一行，去看那一场。
+ * 旧结果留着，标成改之前的。上面是合计的一排数字（和实际比、止盈止损各停了几场也在里面），中间是每一场一根柱的图
+ * （规则比只用起始档多赚的；方案没有开着的规则时每一场都一样，不画，写一句为什么），下面是同样内容的表格；点图上的
+ * 一根柱或者表里的一行，去看那一场。
  */
-export function AllSessions({ plan, problem, all, stale, loading, running, onRun, onPick }: {
+export function AllSessions({ plan, problem, all, ran, stale, loading, running, onRun, onPick }: {
   /** 现在选着的方案；null：不套规则，这时没有可重放的。 */
   plan: ReplayPlan | null
   /** 方案不合格的那句话；合格（或没有方案）为 null。 */
   problem: string | null
   /** 上一次算出来的；还没算过为 null。 */
   all: ReplayAll | null
+  /** 算 all 时用的方案：方案改过以后和 plan 不一样，一排数字里的止盈止损、有没有规则按它说。不知道为 null。 */
+  ran: ReplayPlan | null
   /** 结果是方案改之前的。 */
   stale: boolean
   /** 正在算：旧结果留着、变淡。 */
@@ -319,7 +322,7 @@ export function AllSessions({ plan, problem, all, stale, loading, running, onRun
       <div className="mg-panel-heading">
         <div>
           <h2 id="wr-all-title">全部场次</h2>
-          <p className="ws-subtitle">用同一个方案把保存的每一场都重放一遍，看规则比只用起始档多赚还是少赚。</p>
+          <p className="ws-subtitle">用同一个方案把保存的每一场都重放一遍，和实际、和只用起始档比多赚还是少赚。</p>
         </div>
         <div className="wr-all-run">
           <span id="wr-all-note" className="wr-all-note">{note}</span>
@@ -341,7 +344,7 @@ export function AllSessions({ plan, problem, all, stale, loading, running, onRun
       ) : (
         <div className={loading ? 'wr-all-body ws-refreshing' : 'wr-all-body'}>
           <dl className="ws-figures wr-facts" aria-label="全部场次的合计">
-            {allFacts(all).map(fact => <Fact key={fact.label} {...fact} />)}
+            {allFacts(all, ran).map(fact => <Fact key={fact.label} {...fact} />)}
           </dl>
           {charted.length === 0 ? (
             <p className="ws-muted">没有能重放的场次。</p>
@@ -349,7 +352,11 @@ export function AllSessions({ plan, problem, all, stale, loading, running, onRun
             <>
               <div className="wr-edge-plot">
                 <h3>每一场：规则比只用起始档多赚的</h3>
-                {charted.some(row => row.edge !== null) ? (
+                {!hasLiveRules(ran) ? (
+                  <p className="ws-muted">
+                    方案里没有开着的规则：每一场规则下都和只用起始档一样，没有柱可画。和实际比，看上面的「比实际好的 / 差的」。
+                  </p>
+                ) : charted.some(row => row.edge !== null) ? (
                   <>
                     <ul className="ws-legend" aria-label="图例">
                       <li><i className="ws-swatch" style={{ background: GAIN_COLORS.up }} />多赚</li>

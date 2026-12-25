@@ -5,10 +5,11 @@ import {
 } from '../../entities/whack-replay'
 import type { GainScale } from '../whack-stats'
 import {
-  EDGE_LABEL, MIXED_TITLE, PAYOUT_NOTES, STOP_NOTES, STOP_SHORT, allFacts, allReading, allSummary, bossPayout, edgeBarPath,
-  edgeBarX, edgeFrame, edgeMark, edgeScale, edgeTicks, edgeTotal, edgeY, firedTags, hasRuleSide, ledgerText, moneyOrDash,
-  newestFirst, oldestFirst, paidOfSent, resultParts, revealRow, ruleSide, runBlocked, scrollInto, skippedText, skippedTitle,
-  slotAt, stakeMoves, startedShort, stepIndex, tookText, type Scroller, type ScrollRow,
+  EDGE_LABEL, MIXED_TITLE, PAYOUT_NOTES, STOP_NOTES, STOP_SHORT, actualCompare, actualTotal, allFacts, allReading,
+  allSummary, bossPayout, edgeBarPath, edgeBarX, edgeFrame, edgeMark, edgeScale, edgeTicks, edgeTotal, edgeY, firedTags,
+  gainStopText, hasLiveRules, hasRuleSide, ledgerText, lossStopText, moneyOrDash, newestFirst, oldestFirst, paidOfSent,
+  resultParts, revealRow, ruleSide, runBlocked, scrollInto, skippedText, skippedTitle, slotAt, stakeMoves, startedShort,
+  stepIndex, stopBreakdown, stopTally, tookText, type Scroller, type ScrollRow,
 } from './table'
 
 /** 一只超时的白熊：发了 149 下、扣了 141 下，实际 10 万档，规则下 5 万档。 */
@@ -384,15 +385,22 @@ describe('全部场次：字', () => {
     expect(edgeTotal({ base: sum(-152_000_000), rule: sum(null) })).toBeNull()
   })
 
-  it('一排数字：场次、三份合计、规则带来的、规则好的和差的', () => {
-    const facts = allFacts(allOf())
-    expect(facts.map(fact => fact.label)).toEqual(['场次', '实际合计', '只用起始档合计', '规则下合计', '规则带来的', '规则好的 / 差的'])
-    expect(facts.map(fact => fact.value)).toEqual(['138', '+6.61亿', '−1.52亿', '−1.21亿', '+3100万', '60 / 70'])
-    expect(facts.map(fact => fact.unit)).toEqual(['场', undefined, undefined, undefined, undefined, '场'])
+  it('一排数字：场次、三份合计、规则带来的、规则好的和差的、比实际好的和差的、止盈、止损', () => {
+    const facts = allFacts(allOf(), PLAN)
+    expect(facts.map(fact => fact.label)).toEqual([
+      '场次', '实际合计', '只用起始档合计', '规则下合计', '规则带来的', '规则好的 / 差的', '比实际好的 / 差的', '止盈', '止损',
+    ])
+    // 每一场规则下 −1.21 亿都比实际 −2.0449 亿多赚；合计（138 场）是规则下比实际少 7.82 亿
+    expect(facts.map(fact => fact.value)).toEqual(['138', '+6.61亿', '−1.52亿', '−1.21亿', '+3100万', '60 / 70', '3 / 0', '—', '—'])
+    expect(facts.map(fact => fact.unit)).toEqual(['场', undefined, undefined, undefined, undefined, '场', '场', undefined, undefined])
     expect(facts[0].detail).toBe('另有 6 场没算')
     expect(facts[1].detail).toBe('大怪回本 96.9%')
     expect(facts[4].detail).toBe('规则下 − 只用起始档')
     expect(facts[5].detail).toBe('另有 8 场一样或比不了')
+    expect(facts[6].detail).toBe('规则下 − 实际：−7.82亿')
+    // 方案没设止盈止损
+    expect(facts[7].detail).toBe('方案没设赚到多少就停')
+    expect(facts[8].detail).toBe('方案没设亏到多少就停')
     expect(facts.every(fact => fact.title !== '')).toBe(true)
   })
 
@@ -400,12 +408,86 @@ describe('全部场次：字', () => {
     const facts = allFacts(allOf({
       total: { sessions: 3, actual: sum(null, { bossCost: 0, bossReward: 0 }), base: sum(null), rule: sum(null) },
       skipped: [], same: 0,
-    }))
-    expect(facts.map(fact => fact.value)).toEqual(['3', '—', '—', '—', '—', '60 / 70'])
+    }), PLAN)
+    expect(facts.map(fact => fact.value)).toEqual(['3', '—', '—', '—', '—', '60 / 70', '3 / 0', '—', '—'])
     expect(facts[0].detail).toBe('保存的对局都算了')
     // 一分钱没扣：回本算不出
     expect(facts[1].detail).toBe('大怪回本 —')
     expect(facts[5].detail).toBe('没有一样的')
+    expect(facts[6].detail).toBe('规则下 − 实际：—')
+  })
+
+  it('止盈、止损：占算了的场次的百分之几，下面是几场、停在多少；余额不够停的跟在止损后面；提示里是全部的停法', () => {
+    const stops = ['gain', 'gain', 'gain', 'loss', 'loss', 'broke', null, null] as const
+    const all = allOf({ sessions: stops.map((stopped, index) => session(200 + index, { stopped })) })
+    const facts = allFacts(all, { ...PLAN, stopGainWan: 4000, stopLossWan: 8000 })
+    expect(facts[7]).toMatchObject({ label: '止盈', value: '37.5%', detail: '3 场赚到 4,000 万停了' })
+    expect(facts[8]).toMatchObject({ label: '止损', value: '25.0%', detail: '2 场亏到 8,000 万停了；1 场余额不够停了' })
+    const breakdown = '按这个方案重放的 8 场里：止盈 3 场，止损 2 场，余额不够点一下 1 场，打到了最后 2 场'
+    expect(facts[7].title).toBe(breakdown)
+    expect(facts[8].title).toBe(breakdown)
+    // 只设了本金的百分之几；没设止损，余额不够停的照样说
+    const byShare = allFacts(all, { ...PLAN, stopGainPct: 18 })
+    expect(byShare[7]).toMatchObject({ value: '37.5%', detail: '3 场赚到本金的 18% 停了' })
+    expect(byShare[8]).toMatchObject({ value: '—', detail: '方案没设亏到多少就停；1 场余额不够停了' })
+  })
+
+  it('止盈、止损：不知道是哪个方案时只说设的数；一场都没算时百分比写「—」', () => {
+    const facts = allFacts(allOf({ sessions: [session(1, { stopped: 'gain' }), session(2)] }), null)
+    expect(facts[7]).toMatchObject({ value: '50.0%', detail: '1 场赚到设的数停了' })
+    expect(facts[8]).toMatchObject({ value: '0.0%', detail: '0 场亏到设的数停了' })
+    const none = allFacts(allOf({ sessions: [] }), { ...PLAN, stopGainWan: 100 })
+    expect(none[7]).toMatchObject({ value: '—', detail: '0 场赚到 100 万停了', title: '没有算了的场次' })
+  })
+
+  it('方案没有开着的规则：规则带来的、规则好的和差的说清楚为什么都是 0', () => {
+    for (const rules of [[], RULES.map(rule => ({ ...rule, on: false }))]) {
+      const facts = allFacts(allOf({ better: 0, worse: 0, same: 138 }), { ...PLAN, rules })
+      expect(facts[4].detail).toBe('方案里没有开着的规则')
+      expect(facts[5]).toMatchObject({ value: '0 / 0', detail: '没有规则可比，138 场都一样' })
+    }
+    // 不知道是哪个方案：当有规则
+    expect(allFacts(allOf(), null)[4].detail).toBe('规则下 − 只用起始档')
+  })
+
+  it('有没有开着的规则', () => {
+    expect(hasLiveRules(PLAN)).toBe(true)
+    expect(hasLiveRules({ rules: [] })).toBe(false)
+    expect(hasLiveRules({ rules: [{ ...RULES[0], on: false }, RULES[1]] })).toBe(true)
+    expect(hasLiveRules({ rules: RULES.map(rule => ({ ...rule, on: false })) })).toBe(false)
+    expect(hasLiveRules(null)).toBe(true)
+  })
+
+  it('和实际比：多赚、少赚、一样各几场，有一边没读到余额的算比不了；合计的差有一边没有就没有', () => {
+    expect(actualCompare([
+      { actual: 1, rule: 2 }, { actual: 2, rule: 1 }, { actual: 5, rule: 1 }, { actual: 1, rule: 1 },
+      { actual: null, rule: 1 }, { actual: 1, rule: null },
+    ])).toEqual({ ahead: 1, behind: 2, even: 1, blind: 2 })
+    expect(actualCompare([])).toEqual({ ahead: 0, behind: 0, even: 0, blind: 0 })
+    // 一样的、比不了的分开说，没有的不说
+    const facts = allFacts(allOf({
+      sessions: [session(1), session(2, { rule: -204_489_600 }), session(3, { actual: null, rule: null, edge: null })],
+    }), PLAN)
+    expect(facts[6]).toMatchObject({ value: '1 / 0', detail: '规则下 − 实际：−7.82亿；另有 1 场一样；1 场没读到余额，比不了' })
+    expect(actualTotal({ actual: sum(661_000_000), rule: sum(-121_000_000) })).toBe(-782_000_000)
+    expect(actualTotal({ actual: sum(null), rule: sum(1) })).toBeNull()
+    expect(actualTotal({ actual: sum(1), rule: sum(null) })).toBeNull()
+  })
+
+  it('停法各几场：没停的算打到了最后；分项只说有的那几种', () => {
+    const tally = stopTally([{ stopped: 'gain' }, { stopped: 'rule' }, { stopped: null }, { stopped: 'gain' }])
+    expect(tally).toEqual({ rule: 1, gain: 2, loss: 0, broke: 0, none: 1 })
+    expect(stopBreakdown(tally)).toBe('止盈 2 场，规则说到此为止 1 场，打到了最后 1 场')
+    expect(stopBreakdown(stopTally([]))).toBe('')
+  })
+
+  it('止盈止损的说法：万和本金的百分之几都设了时两个都说；没设为 null', () => {
+    expect(gainStopText({ stopGainWan: 4000, stopGainPct: 0 })).toBe('赚到 4,000 万')
+    expect(gainStopText({ stopGainWan: 0, stopGainPct: 18 })).toBe('赚到本金的 18%')
+    expect(gainStopText({ stopGainWan: 4000, stopGainPct: 18 })).toBe('赚到 4,000 万或本金的 18%')
+    expect(gainStopText({ stopGainWan: 0, stopGainPct: 0 })).toBeNull()
+    expect(lossStopText({ stopLossWan: 7200 })).toBe('亏到 7,200 万')
+    expect(lossStopText({ stopLossWan: 0 })).toBeNull()
   })
 
   it('柱图的一句话：多少场，多赚少赚各几场，合计差多少', () => {

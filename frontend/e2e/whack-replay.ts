@@ -2,7 +2,7 @@ import type { Page, Route } from '@playwright/test'
 import type {
   ReplayAllResponseWire, ReplayAllRowWire, ReplayBossWire, ReplayPlanWire, ReplayPlansBodyWire, ReplayRunAllRequestWire,
   ReplayRunRequestWire, ReplayRunResponseWire, ReplaySessionRowWire, ReplayShuffleRequestWire,
-  ReplayShuffleResponseWire, ReplayTotalsWire,
+  ReplayShuffleResponseWire, ReplayStopWhyWire, ReplayTotalsWire,
 } from '../src/entities/whack-replay/wire'
 
 /** 样本里每一场实际打大怪用的档。 */
@@ -218,14 +218,18 @@ export class WhackReplayBackend {
   private replayAll(plan: ReplayPlanWire): ReplayAllResponseWire {
     const extra = PER_RULE * live(plan)
     const counted = this.sessions.filter(session => this.replayable(session) && session.id !== this.running)
+    const gains = plan.stop_gain_wan > 0 || plan.stop_gain_pct > 0
     const rows: ReplayAllRowWire[] = counted
       .map(session => {
         // 单数的场次规则多赚，双数的少赚
         const edge = session.id % 2 ? extra : -extra
         const base = totals(plan.base).gain!
+        // 设了「赚了就停」：单数的场次止盈；设了「亏了就停」：双数的场次止损
+        const stopped: ReplayStopWhyWire | null = session.id % 2 ? (gains ? 'gain' : null)
+          : plan.stop_loss_wan > 0 ? 'loss' : null
         return {
           id: session.id, started_at: session.started_at, lasted_s: session.lasted_s, bosses: session.bosses,
-          actual: totals(PLAYED).gain, base, rule: base + edge, edge, taps: TAPS, fired: 2 * live(plan), stopped: null,
+          actual: totals(PLAYED).gain, base, rule: base + edge, edge, taps: TAPS, fired: 2 * live(plan), stopped,
         }
       })
       .sort((one, other) => one.id - other.id)
