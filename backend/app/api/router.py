@@ -13,6 +13,7 @@ from app.api.v1.train_export import router as train_export_router
 from app.api.v1.video_detect import router as video_detect_router
 from app.api.v1.videos import router as videos_router
 from app.api.v1.whack import router as whack_router
+from app.api.v1.whack_replay import router as whack_replay_router
 from app.api.v1.workspace import router as workspace_router
 from app.schemas.common import ERROR_RESPONSES
 
@@ -30,6 +31,7 @@ for sub_router in (
     train_export_router,
     video_detect_router,
     whack_router,
+    whack_replay_router,
 ):
     router.include_router(sub_router, responses=ERROR_RESPONSES)
 

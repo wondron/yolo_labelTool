@@ -566,18 +566,28 @@ class ConfigFiles:
     （绝不会写一半）。hud.json，如果有人放了一个在那里，说明在另一种形状的屏幕上游戏的控件在哪里
     （见 app.services.whack.hud）；它只被读取。notify.json 是通知的设置（发到飞书的哪个会话、哪几种要发，见
     app.services.whack.notify）：和 config.json 分开，恢复默认参数不动它。remote.json 是飞书机器人的设置
-    （凭据、允许的人，app.services.whack.remote），也一样分开存。"""
+    （凭据、允许的人，app.services.whack.remote），也一样分开存。replay_plans.json 是「来财复盘」里存的倍率方案
+    （app.services.whack.stake_rules）：只用于重放，引擎不读它。"""
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
 
     def _read(self, name: str) -> Any:
+        """文件里的 JSON；没有这个文件、读不了、内容坏了（后两样记入日志）：None。"""
+        try:
+            return self._load(name)
+        except OSError as exc:
+            logger.warning("读不了 %s：%s", self.directory / name, exc)
+            return None
+
+    def _load(self, name: str) -> Any:
+        """同 _read，只是文件在、但读不了的时候（被别的程序占着、没有权限）抛出 OSError。"""
         path = self.directory / name
         try:
             return json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
-        except (OSError, ValueError) as exc:
+        except ValueError as exc:
             logger.warning("读不了 %s：%s", path, exc)
             return None
 
@@ -625,6 +635,15 @@ class ConfigFiles:
 
     def save_remote(self, data: dict[str, Any]) -> None:
         self._write("remote.json", data)
+
+    def load_replay_plans(self) -> Any:
+        """「来财复盘」里存的倍率方案，照文件里写的原样给出（没有这个文件为 None）；怎么解释见
+        app.services.whack.stake_rules.plans_from_json。文件在但这一刻读不了：抛出 OSError，不当成一个方案都没有。
+        页面存方案是读出来、改一个、整份存回去，当成没有就把原来的都冲掉了。"""
+        return self._load("replay_plans.json")
+
+    def save_replay_plans(self, data: dict[str, Any]) -> None:
+        self._write("replay_plans.json", data)
 
     def load_flows(self) -> tuple[list[Flow], list[Trigger]]:
         """动作和绑定它们的触发条件。"""

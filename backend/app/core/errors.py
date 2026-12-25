@@ -94,6 +94,7 @@ ERROR_CODES: dict[str, ErrorSpec] = {
     "WHACK_FLOW_MISFIT": ErrorSpec(409),
     "WHACK_STAKE_UNREADABLE": ErrorSpec(409),
     "WHACK_NOTIFY_FAILED": ErrorSpec(502),
+    "WHACK_REPLAY_FAILED": ErrorSpec(500),
     "KEYFRAME_NOT_FOUND": ErrorSpec(404),
     # -- 它的记录被移出和移回（数据管理）
     "WHACK_TRASH_NOT_FOUND": ErrorSpec(404),
@@ -396,6 +397,11 @@ def whack_stake_unreadable(detail: str) -> AppError:
 def whack_notify_failed(detail: str) -> AppError:
     """消息没发出去：连不上飞书，或者飞书不收（应用没有发消息的权限、机器人不在那个会话里了）。"""
     return AppError("WHACK_NOTIFY_FAILED", detail)
+
+
+def whack_replay_failed(detail: str) -> AppError:
+    """来财复盘没算出来：读不了对局的记录，或者替它算的那个进程出了错、算了太久。detail 是给用户看的那句话。"""
+    return AppError("WHACK_REPLAY_FAILED", detail)
 
 
 def whack_trash_not_found(detail: str) -> AppError:

@@ -206,6 +206,15 @@ yolo export model=best.pt format=onnx
     - 「低置信度截图」：上面是现在的规则（「改参数」到「来财」页参数的「画面」），正在点击时这一次已经存了几张，以及截图、待确认、已标注各多少张；下面是当前保存位置里每一次点击存下的截图，最新的在上面。展开一行看每一张，点一张在标注工作台里打开这一帧；「确认 N 张」打开标注工作台、只看待确认的；「删除…」把这一次的截图和标注从保存位置删掉（不进回收站，不能恢复）。这些视频也在视频列表里，和导入的视频一样标注、生成数据集。
     - 「不确定的画面」：上面是现在的规则（点击时放不放、每次点击最多几张、勾了哪些原因；「改参数」到「来财」页参数的「画面」）和「把记录里的放进来」：把以前的记录里记成不确定、原因勾了的动物「确认出现时」的那一张关键帧放进当前保存位置（另外两张画着框，不放；没存关键帧的记录放不了；第一帧没看到它的那一张只有点击时自动放的才有），不看开关和每次点击的上限；开始点击之前的画面、已经放过的、在标注里删掉的不会再放，可以重复点。下面是画面、未标注、已标注各多少张，和当前保存位置里每一次点击的画面，用法和「低置信度截图」一样；放进来的画面没有标注，先用自动标注标一遍再确认。
 12. 「来财飞书」页是来财和飞书之间的事，一件事一张卡片：「机器人」（飞书 ⇄ 电脑：在飞书里给机器人发指令，带进度的四步设置、和飞书的连接、允许的人）、「通知」（电脑 → 飞书：大怪盈亏达标、自动停止、出错或断开时，机器人往会话里发一条消息；发到哪里、哪几种要发都是在飞书里对机器人说的，页面上只看，另有一个「发一条测试通知」）、「能发的指令」（指令表和「试一句」）、「最近的指令」。凭据填完要点「保存」，开关、允许和移除点了就生效。指令和通知用的是同一个飞书机器人（企业自建应用的机器人），机器人关着两样都不做；细节见下面的「机器人（飞书）」「通知（飞书）」。
+13. 「来财复盘」页：回看保存的对局，再试试自己定的倍率规则——同一场的每一下点击要是按另一套倍率来，会是多少。它只读记录、只算账，不碰设备，也**不改实时的打法**（点击时的倍率仍然照「参数」里的自动倍率），点击进行中也可以用。
+    - 最上面选「对局」（最新的在前，「上一场」「下一场」挨着换）和「范围」：「这一场」或「全部场次」。
+    - 「这一场」左边是时间线和大怪表。时间线的横轴是这一场开始后的时间，上下三块：本场盈亏（蓝色是实际，橙色是规则下）、每只大怪（一只一个小块，向上是赚、向下是亏，颜色是结果；打完时触发了规则的带一个小圆点，太密画不开时不画、图例里会说；钥匙奖励是菱形）、大怪上用的倍率（一档一行，选了方案时每行上半是实际、下半是规则下）。鼠标停在图上看那一刻的读数，工具条上的「时间线放大」放大到 2、4、8 倍。大怪表一只一行：开始后多久、类型、结果、实扣 / 发出的下数、倍数、这只的盈亏（次）、实际用的档和输赢，选了方案时还有规则下用的档和输赢、它打完时触发了第几条规则。在图上点一只和在表里点一行是一回事，两边一起选中；左右方向键换一只，回车（或行尾的按钮）打开这一只的每一下点击。
+    - 右边从上到下是「倍率方案」「重放结果」「是规则，还是运气」。**倍率方案**是起始档、最低档、最高档，加一串「条件 → 动作」的规则；另有余额倍数（余额至少是倍率的这么多倍才用这一档，不够就往下退；0 不管余额）和「赚到 / 亏到多少万就停」。可以新建、从示例新建、复制、改名、删除，最多 20 个，每个最多 20 条规则；改了就自动重放，点「保存方案」才存下来（存在 `replay_plans.json`）。没保存的改动换到别的方案、去别的页都还在（下拉里标着「没保存」），重新打开网页才没有；不要了就「放弃修改」。
+    - 规则的条件有两类。看刚打完的这一只：这只超时了、这只打掉了、打掉的倍数至少（至多）几倍、这只亏了、这只赚了、这只实扣的下数至少（至多）几下，都可以要求「连续」或「累计」满几只才算。看累计：大怪盈亏（次）或本场盈亏（万）亏到、赚到多少（可以勾「每多这么多再触发一次」），或者亏损回到、盈利回落到多少以内；比本场最高点回落多少万；回到本场最高点。动作是升或降几档、设成某一档、回到起始档、这一场到此为止。**每只大怪打完时把规则从上到下看一遍，成立的都执行，后面的盖过前面的**；规则可以单独关掉，用上下箭头调先后。
+    - **重放是怎么算的**：每一下点击还是原来的结果（扣没扣钱、打没打掉、倍数都不变），只把归规则管的点击换成规则要的档。归规则管的是独自打大怪时的点击（点在六类大怪上、倍率比那一场平时的高的）；小怪、龙头、桌上有别人时的点击照实际。「重放结果」并排列三份数：「实际」、「只用起始档」（同一个方案去掉规则）、「规则下」；**「规则带来的」是规则下 − 只用起始档**，和实际的差里还有档位大小不一样的那一份。下面写着每条规则触发了几次、规则有没有提前停，「这是怎么算的」里是这一场的口径（发出几下、扣了钱几下、有几只的奖励是估的、余额的变化里有多少不在大怪的账上）。
+    - 「是规则，还是运气」：把大怪的先后顺序随机打乱 200 次，每次用同一套规则算，画出这些结果的分布，标出真实顺序排在第几位。真实顺序没有比打乱的更好，规则就没从先后顺序里看出什么；打乱以后也都多赚（或都少赚），说明差别主要来自规则改了平均用的档，换一批对局方向可能反过来。「再打乱一次」换一组随机数。这里用的是一只一只算的简化账（每只从头到尾用同一档，只算大怪），和「重放结果」里的数会差一点。
+    - 「全部场次」：用这个方案把保存的对局各重放一遍（要几秒）。上面是合计（算了几场、实际 / 只用起始档 / 规则下各自的盈亏和大怪回本、规则带来的、规则好的和差的各几场），中间一张图是每一场规则比只用起始档多赚的，下面每场一行；点一场回到「这一场」看它。正在打的那一场不算；没有独自打大怪的点击、或者一笔余额都没读到的场次重放不了，也不算，页面上列出是哪几场。
+    - 重放假定换了倍率以后每一下的结果不变。单场差多少大多是运气，别只凭一场下结论，多看「全部场次」和打乱对照。这一页的规则只用于重放，没有接到点击上。
 
 统计里的大怪、小怪按记录时在哪：在洞里的算小怪，在大怪位置上的算大怪。
 
@@ -298,7 +307,7 @@ yolo export model=best.pt format=onnx
   `stake` 是倍率数字所在的框（左、上、右、下；数字在框里左右居中，点框的中心打开面板），`down`、`up` 是左右两个箭头，`panel` 是面板上六个按钮里的数字（从低到高；没有面板就给 `[]`，这时面板直选也走箭头），`balance` 是余额，`seats` 是每个别的玩家位上写倍率的那一条（最多 8 个）。文件不对时用默认值，后端日志里有一行说明。连上设备后，预览画面上画着这些框和读到的数（绿色是可信的，灰色是现在不作数的），量得对不对一看就知道。
 - 游戏换了字体、或者别的画面上数字的样子不同而读不出来时：把那些画面存下来（「保留数据」），在 `scripts/whack_hud_samples.json` 里写上每张图哪个框里是什么数（图可以是保存位置里的图片 `image`，也可以是点击记录的关键帧 `keyframe`，如 `27/24446_appear.jpg`：用作样本的关键帧先从 `backend/output/whack/keyframes/` 复制到 `backend/output/whack-hud-samples/` 下的同名位置，脚本从那里读，记录页只删关键帧或彻底删除记录都不会动它；过 1 亿的余额照游戏的样子写成 `1.0345亿`，从里面只切「亿」字），运行 `python scripts/whack_hud_digits.py` 重新生成模板；它会把每个样本再读一遍，有读错的就不写文件。
 
-**记录**在 `backend/output/whack/`（`WHACK_CONFIG.data_dir`）：`whack.db`（SQLite，由单独的线程写入：`sessions` 每次开始到停止、`mole_events` 每只地鼠、`clicks` 每一下，连同当时读到的倍率 `stake` 和余额 `balance`（读不出、或者是这两列加上之前的记录时为空；旧库打开时自动加上这两列）；我们打掉的大怪在 `mole_events` 里还有 `reward`（牌子上读到的金币：结算页上的，或白熊、龙龟头像旁的「白熊龙龟结算」；`reward` 为空而 `payout` 有值的，是按默认倍数记的）、`reward_stake`（打倒它时的倍率）、`payout`（倍数），同样是旧库打开时自动加上、之前的记录为空（小怪的倍数是固定的，不存在库里）；`bonus_events` 每次钥匙奖励一行（出现的时间、当时的倍率 `stake`、宝库开出的金币 `reward` 和倍数 `payout`，读不到的为空；旧库打开时自动建这张表）；`balance_samples` 是余额曲线：点击中读到的余额，变了才存、最多每秒一笔（`t` 是读到它的时间，旧库打开时自动建这张表）；时间是 `time.perf_counter` 的秒数；`purges` 是从留下的场次里清理掉的时间段，`meta` 是用过的最大编号）、`keyframes/<第几次>/` 关键帧截图、页面上改过的 `config.json`、`holes.json`、动作和触发条件 `flows.json`（旧格式的那份在第一次保存时原样另存为 `flows.v1.json`）、通知的设置 `notify.json`（开没开、发到哪个会话、哪几种要发；从填 Webhook 地址的那一版升级上来时，旧的那份在第一次改写前原样另存为 `notify.v1.json`，里面有群机器人的地址和密钥，别把它发给别人）、飞书机器人的设置 `remote.json`（飞书应用的 App Secret 和允许的人在里面，同样别发给别人），以及可选的 `hud.json`（倍率控件的位置，手写，见上面）。低置信度截图不在这里，在当前保存位置里（见上面「保存位置里有什么」），清理记录不会动它们。
+**记录**在 `backend/output/whack/`（`WHACK_CONFIG.data_dir`）：`whack.db`（SQLite，由单独的线程写入：`sessions` 每次开始到停止、`mole_events` 每只地鼠、`clicks` 每一下，连同当时读到的倍率 `stake` 和余额 `balance`（读不出、或者是这两列加上之前的记录时为空；旧库打开时自动加上这两列）；我们打掉的大怪在 `mole_events` 里还有 `reward`（牌子上读到的金币：结算页上的，或白熊、龙龟头像旁的「白熊龙龟结算」；`reward` 为空而 `payout` 有值的，是按默认倍数记的）、`reward_stake`（打倒它时的倍率）、`payout`（倍数），同样是旧库打开时自动加上、之前的记录为空（小怪的倍数是固定的，不存在库里）；`bonus_events` 每次钥匙奖励一行（出现的时间、当时的倍率 `stake`、宝库开出的金币 `reward` 和倍数 `payout`，读不到的为空；旧库打开时自动建这张表）；`balance_samples` 是余额曲线：点击中读到的余额，变了才存、最多每秒一笔（`t` 是读到它的时间，旧库打开时自动建这张表）；时间是 `time.perf_counter` 的秒数；`purges` 是从留下的场次里清理掉的时间段，`meta` 是用过的最大编号）、`keyframes/<第几次>/` 关键帧截图、页面上改过的 `config.json`、`holes.json`、动作和触发条件 `flows.json`（旧格式的那份在第一次保存时原样另存为 `flows.v1.json`）、通知的设置 `notify.json`（开没开、发到哪个会话、哪几种要发；从填 Webhook 地址的那一版升级上来时，旧的那份在第一次改写前原样另存为 `notify.v1.json`，里面有群机器人的地址和密钥，别把它发给别人）、飞书机器人的设置 `remote.json`（飞书应用的 App Secret 和允许的人在里面，同样别发给别人）、「来财复盘」页存下的倍率方案 `replay_plans.json`（只用于重放，点击时不读它），以及可选的 `hud.json`（倍率控件的位置，手写，见上面）。低置信度截图不在这里，在当前保存位置里（见上面「保存位置里有什么」），清理记录不会动它们。
 
 **回收站**在 `backend/output/whack/trash/<清理时间>/`，「来财数据」页每清理一次多一条：`whack.db`（被清理的行，表和上面的一样，另有 `taken` 记下哪几次是整场）、`keyframes/`（它们的关键帧，路径不变）、`info.json`（页面上显示的摘要，丢了会按库里的内容重建）。清理时先把行拷进回收站并提交，再从库里删，最后挪关键帧，中途断电也不丢记录；恢复就是把它们放回去，彻底删除就是删掉这个目录。把一份旧的 `whack.db` 和它的 `keyframes/` 放进这样一个目录，也能在页面上恢复。
 
@@ -325,6 +334,13 @@ yolo export model=best.pt format=onnx
 - 状态里的 `session`、`last_session` 有大怪的六个数（龙头不算）：`boss_taps`（击打数：点在大怪上实际扣了钱的下数，按余额对出来；对不出来的、刚点出去还在等余额的按扣了钱算）、`boss_sent`（发出去的下数，减去 `boss_taps` 是没扣钱的）、`boss_unread`（`boss_taps` 里对不出来、按发出去算的）、`boss_kills`（我们打掉的大怪，记成不确定的也算）、`boss_paid`（其中读到了倍数的）、`boss_payout`（读到的倍数之和，保留一位小数）；`boss_payout − boss_taps` 就是「大怪盈亏」。场次结束时日志里写一行大怪的下数：发出去几下，扣了钱、没扣钱、对不出来的各几下。状态里的 `stop_profit` 是参数里的自动停止（0：不自动停），达到时停止点击，`notice` 写着为什么停了。
 - 状态里的 `session`、`last_session` 还有 `balance_start`（本金：开始点击后第一次读到的余额）和 `balance`（点击期间最近读到的余额，停止后是停止时的），还没读到时为 null，`balance − balance_start` 就是「盈亏」。状态里的 `stop_minutes`、`stop_gain_wan`、`stop_gain_pct`、`stop_loss_wan`、`stop_loss_pct` 是参数里另外几种自动停止（0：不用那一种）。
 - 状态里的 `stake` 是倍率：能不能读 `ready`、参数里开没开 `auto`、游戏的档位 `stakes`、布局里有没有面板 `panel`、布局是在多大的画面上量的 `layout_width`×`layout_height`、现在的画面对不对得上 `fits`（没连接为 `null`）；读到的倍率 `current`、它现在能不能作数 `sure`、最新一帧读没读到 `seen`、余额 `balance`、桌上别的玩家有几个 `others`（不确定为 `null`）和每个玩家位上的倍率 `seats`；自动倍率想用的倍率 `wanted` 和原因 `why`（`off` 没开、`idle` 没在点击、`misfit` 画面对不上、`others` 有别人、`unsure` 还不确定、`quiet` 只有自己没有大怪、`boss` 只有自己有大怪、`poor` 同上但余额不够或读不出）、现在点什么 `taps`（`all` 都点、`bosses` 只点大怪、`nothing` 不点；自动倍率没在管时为 `null`）；正在进行的切换 `changing`（调到多少、谁发起的 `auto` / `manual` / `restore`、怎么切、点了几下、用了多久）、最近一次没切成的原因 `error`、这次连接切成了几次 `changes` 和最近 20 次切换 `log`（开始和结束时的倍率 `before`、`after`，面板没切成改用箭头时 `fell_back` 为真）。`why` 还可以是 `dragon`（龙头在场，用 `stake_dragon`；自动倍率关着时也是）和 `back`（自动倍率关着，龙头走了，调回它出来之前游戏里的倍率；这时 `taps` 为 `null`，点什么不受它管）。参数是 `stake_auto`、`stake_low`、`stake_boss`、`stake_dragon`、`stake_bankroll`、`stake_chase`、`stake_method`；`stake_boss` 低于 `stake_low` 时 `PUT /api/whack/config` 返回 `VALIDATION_ERROR`（422）。每只地鼠的详情（`GET /api/whack/events/{id}`）里每一下多了 `stake` 和 `balance`。
+- 「来财复盘」在 `/api/whack/replay/*`，只读库、只算账，点击进行中也能调。金额都是金币，时刻都是那一场开始后的秒。
+  - `GET /api/whack/replay/plans`、`PUT /api/whack/replay/plans`：读、整份保存倍率方案。`plans` 是存下的，`examples` 是几个示例（不能改，页面上拿来另存一份）。一个方案是 `{"id", "name", "base", "floor", "cap", "bankroll", "stop_gain_wan", "stop_loss_wan", "rules"}`：`base`、`floor`、`cap` 是起始档、最低档、最高档（游戏的六档之一，`floor` ≤ `base` ≤ `cap`），`bankroll` 是余额至少是倍率的多少倍才用这一档（0 不管，省略是 100）。规则是 `{"id", "on", "when", "then"}`：`when.kind` 为 `timeout`、`kill`、`payout`、`loss`、`gain`、`taps`（看刚打完的这一只，带 `count` 满几只、`streak` 连续还是累计；`payout`、`taps` 另带 `op`：`gte` 或 `lte`，和 `value`）或 `net`、`pnl`、`drawdown`、`high`（看累计；`net`、`pnl` 带 `side`：`loss` 或 `gain`，`mode`：`reach` 到了或 `back` 回到以内，`value`，`repeat` 每多这么多再触发一次）；`then.kind` 为 `step`（`by` 正数升、负数降）、`set`（`stake`）、`base` 或 `stop`。最多 20 个方案、每个最多 20 条规则；有一个不合格就都不存，返回 `VALIDATION_ERROR`（422），`detail` 是哪里不对的那一句。存方案的文件在、但这一刻读不了（被别的程序占着）时 `GET` 返回 `STORAGE_ERROR`（500），不当成一个都没有：`PUT` 是整份替换，要加一个、改一个得先读到现在存着的。
+  - `GET /api/whack/replay/sessions`：能复盘的对局，最新的在前：`id`、`started_at`、`ended_at`、`lasted_s`、点过的六类大怪有几只 `bosses`、其中打掉 `kills` 和超时 `timeouts`、本金 `start` 和最后一笔余额 `end`、那一场开始时的 `stake_low`、`stake_boss`；`running` 是正在打的那一场（没有为 `null`）。
+  - `POST /api/whack/replay/run`：`{"session_id": 231, "plan": {…}}` 重放一场，`plan` 为 `null` 只出实际的那一半。返回 `session`、三份合计 `actual` / `base`（只用起始档）/ `rule`（规则下；后两份没有方案时为 `null`）、`diff`（规则下 − 实际）、每条规则触发几次 `fires`、规则提前停在哪 `stopped`（`why`：`rule`、`gain`、`loss`、`broke`）、每只大怪 `bosses`（结果、倍数、发出和实扣的下数、受规则管的下数 `controlled`、实际和规则下的账、打完时触发的规则 `fired`、之后要用的档 `stake_after`）、钥匙 `bonuses`、盈亏曲线 `curve`（`[秒, 实际, 规则下]`，最多 1200 个点）、档位段 `lanes` 和这一场算得有多准的 `notes`。没有这一场返回 `NOT_FOUND`（404）。一笔余额都没读到的场次重放不了，带了方案也只出实际的那一半；正在打的那一场也可以放，算到眼下为止。
+  - `POST /api/whack/replay/run-all`：`{"plan": {…}}` 把全部场次各重放一遍，只要合计：每场一行 `sessions`（`actual`、`base`、`rule`、`edge` 是规则下 − 只用起始档、`fired`、`stopped`）、各场相加 `total`、规则好的 / 差的 / 一样的场次数 `better`、`worse`、`same`，没算的场次在 `skipped`（`why`：`running` 正在打；`empty` 没有受规则管的点击，或者一笔余额都没读到）。
+  - `POST /api/whack/replay/shuffle`：`{"plan": {…}, "session_id": 231, "times": 200, "seed": 1}` 打乱顺序对照，`session_id` 为 `null` 是全部场次（各场在场内打乱）。返回真实顺序的 `real`、打乱结果的 `mean`、`sd`、`p5`、`p50`、`p95`、`low`、`high`、分布 `bins`，和真实顺序排在里面的百分位 `rank`（0–100）；同一个 `seed` 结果相同。
+  - 全部场次的重放和打乱要算几秒，后端交给另一个进程算（一次只算一件，最多算三分钟），不和正在进行的点击抢；读不了记录、算不出来或算了太久返回 `WHACK_REPLAY_FAILED`（500），`detail` 是原因。
 - `GET /api/videos/{key}/frames` 加 `classes=true` 时，每一帧多给 `class_ids`：框用到的类别 id，升序、不重复（已标注和跳过的帧看它的标注，待确认的看模型的建议，未标注的为空）；不加时为 `null`。这要逐个读标注文件（几千个文件第一次读要几秒），标注工作台只在按类型筛选时才要。读不懂的行略过，不影响整个列表。
 - `POST /api/videos/{key}/frames/delete`：删除帧，请求体 `{"indexes": [帧号, …]}`。图片、标注和缩略图一起删；已经不在的帧忽略，所以失败后可以原样重试。返回删了几帧（`deleted`）和删除后的视频（`video`）。视频正在抽帧时返回 `VIDEO_BUSY`（409）。
 
@@ -365,7 +381,7 @@ backend/
   main.py                      入口
   config/param/config.yaml     配置
   app/
-    api/v1/                    接口：workspace videos frames classes auto_label label_check dataset train_export video_detect whack
+    api/v1/                    接口：workspace videos frames classes auto_label label_check dataset train_export video_detect whack whack_replay
     bootstrap/                 组装应用、启动和退出
     clients/video_reader.py    解码和抽帧（OpenCV）
     clients/detector.py        运行 YOLO26 模型（ONNX Runtime）
@@ -385,12 +401,14 @@ backend/
                                lowconf（低置信度截图：挑出模型拿不准的帧，单独的线程写盘）
                                hud（自动倍率：读画面上的倍率、余额和玩家位，什么时候用哪一档）digits.json（数字模板）
                                notify（通知：什么时候发、发什么、发到哪个会话，由机器人发）remote（飞书机器人：认指令、照着做、回话，通知的设置也是对它说的）
+                               stake_rules（来财复盘的倍率方案：格式、检查、规则怎么一只一只地执行；纯计算，不碰设备和库）
+                               replay（来财复盘：从库里读一场、按方案重放、全部场次、打乱对照）replay_worker（替后端算重活的另一个进程）
     workers/                   后台线程：extraction（抽帧） auto_label（自动标注） label_check（标注质检）
   tests/
 scripts/                       训练、导出 ONNX；whack_hud_digits.py（从录下来的画面切数字模板）
 frontend/src/
   App.tsx                      外壳：侧栏、顶栏、页面切换
-  entities/                    每种数据的模型和接口：workspace video frame label-class auto-label label-check dataset train-export video-detect whack
-  features/                    页面功能：annotate video-import video-library class-config auto-label label-check（标注质检） dataset-build video-detect whack（来财，以及「来财动作」页：动作、触发条件、画面上的快捷按钮） whack-stats（来财统计，含余额曲线和盈亏） whack-data（来财数据：清理和回收站、自动截图、低置信度截图、不确定的画面） whack-feishu（来财飞书：机器人、通知、能发的指令） background-jobs（顶栏里的训练、导出、自动标注、标注质检、来财进度） save-location
+  entities/                    每种数据的模型和接口：workspace video frame label-class auto-label label-check dataset train-export video-detect whack whack-replay（来财复盘：倍率方案和重放结果）
+  features/                    页面功能：annotate video-import video-library class-config auto-label label-check（标注质检） dataset-build video-detect whack（来财，以及「来财动作」页：动作、触发条件、画面上的快捷按钮） whack-stats（来财统计，含余额曲线和盈亏） whack-replay（来财复盘：时间线、大怪表、倍率方案、重放结果、打乱对照、全部场次） whack-data（来财数据：清理和回收站、自动截图、低置信度截图、不确定的画面） whack-feishu（来财飞书：机器人、通知、能发的指令） background-jobs（顶栏里的训练、导出、自动标注、标注质检、来财进度） save-location
   shared/                      接口客户端、解析、通用组件
 ```

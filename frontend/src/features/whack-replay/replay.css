@@ -1,0 +1,44 @@
+/* 「来财复盘」整页的骨架（WhackReplayPanel.tsx）。上面一条工具条，下面两栏：左边是这一场的时间线和每一只大怪
+   （或者「全部场次」），右边是倍率方案、重放结果、打乱对照。两栏和页面露出来的一样高，各自在里面滚，页面本身
+   不滚：换方案的时候图一直看得见。每一块自己的样子在 timeline.css、table.css、editor.css、result.css。 */
+.wr-page {
+  --wr-gap: 14px; display: flex; flex-direction: column; gap: var(--wr-gap); padding-bottom: 0;
+  height: calc(100dvh - var(--app-topbar-h) - 2 * var(--wr-gap));
+}
+.wr-page > .message-banner { margin-bottom: 0; }
+.wr-toolbar { flex-shrink: 0; }
+/* 对局的那一项很长（第几场、什么时候、多久、几只）：下拉不把工具条撑破 */
+.wr-toolbar .ws-select { min-width: 0; }
+.wr-toolbar .ws-select select { min-width: 0; max-width: min(100%, 430px); text-overflow: ellipsis; }
+.wr-step { display: inline-flex; gap: 6px; }
+
+.wr-split {
+  display: grid; grid-template-columns: minmax(0, 1fr) clamp(400px, 36%, 540px); grid-template-rows: minmax(0, 1fr);
+  gap: var(--wr-gap); flex: 1 1 0; min-height: 0;
+}
+.wr-main, .wr-side {
+  display: flex; flex-direction: column; gap: var(--wr-gap); min-width: 0; min-height: 0; overflow-y: auto;
+  overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #cfd6e0 transparent;
+}
+.wr-main { transition: opacity .15s; }
+/* 一栏里上下排着的面板按自己的内容定高，不被压扁：放不下时这一栏滚 */
+.wr-main > .mg-panel, .wr-side > .mg-panel { flex-shrink: 0; }
+
+/* --- 左栏 --- */
+.wr-chart-body { padding: 12px 16px 6px; }
+/* 时间线下面剩下的高度都给表格，表格在自己的面板里滚（表头留在原处）；屏幕矮的时候它至少这么高，这一栏跟着滚 */
+.wr-main > .wr-boss { flex: 1 1 0; min-height: 216px; --wr-table-max: none; }
+/* 「全部场次」占满这一栏；里面的表格照自己的上限滚 */
+.wr-main > .wr-all { flex: 1 0 auto; }
+.wr-waiting { flex: 1 0 auto; }
+
+/* 放不下两栏，或者屏幕太矮：排成一栏，跟着页面滚 */
+@media (max-width: 1100px), (max-height: 620px) {
+  .wr-page { height: auto; padding-bottom: 24px; }
+  .wr-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; flex: none; }
+  .wr-main, .wr-side { overflow: visible; }
+  /* 「保存方案」那一条这时粘在页面的底边上：页面四周留着一圈空，往下挪这一圈，贴到窗口的底边 */
+  .wr-side { --wr-plan-stick: calc(-1 * var(--wr-gap)); }
+  .wr-main > .wr-boss { flex: none; min-height: 0; --wr-table-max: 420px; }
+  .wr-main > .wr-all, .wr-waiting { flex: none; }
+}

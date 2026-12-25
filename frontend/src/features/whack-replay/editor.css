@@ -1,0 +1,137 @@
+/* 「来财复盘」右栏的「倍率方案」（PlanEditor.tsx、RuleRow.tsx）。这一栏最窄 400px：一行放不下的都折行，不横着滚。
+   字段的框、数字框、开关用来财动作页现成的（wk-fset、wk-frow、wk-fnum、wka-switch）；这里只有中性色，
+   没有深色模式。 */
+
+/* 面板照样裁掉圆角外面的，但不能用 overflow: hidden：那会把底下那一条粘的范围关在面板里面，它就粘不到这一栏的底边。
+   这一栏是上下排的 flex、自己滚的时候，面板不跟着缩：多出来的靠这一栏滚 */
+.mg-panel.wr-plan { flex-shrink: 0; overflow: clip; }
+.wr-plan-body { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px 14px; }
+/* 窄屏排成一栏时面板很宽：表单别拉得太开 */
+.wr-plan-body > * { max-width: 640px; }
+
+/* 下拉和名字的输入框：和数字框（wk-fnum）一个样子。闭着的下拉放不下选中的那一项时截断，不把一行撑破 */
+.wr-plan select, .wr-plan input[type='text'] {
+  height: 32px; min-width: 0; max-width: 100%; padding: 0 8px; border: 1px solid #d7e0ee; border-radius: 8px;
+  background: #fff; color: #223046; font-size: 13px; font-weight: 600; text-overflow: ellipsis;
+}
+.wr-plan select:disabled { opacity: .6; cursor: not-allowed; }
+/* 数字框里不要上下的小箭头：框只有几个字宽，箭头一出来数就被挡住了 */
+.wr-plan input[type='number'] { appearance: textfield; }
+.wr-plan input[type='number']::-webkit-inner-spin-button,
+.wr-plan input[type='number']::-webkit-outer-spin-button { appearance: none; margin: 0; }
+/* 数字框按里面最长的数定宽：两位（满几只、几档）、四五位（倍数、下数）、七八位（次数、金额、余额倍数）。
+   两边的空比别处的数字框少 2px：八位数（止盈止损最大的那个）才放得下，「赚到」「亏到」两截也还排得进一行 */
+.wr-plan .wr-plan-num-s, .wr-plan .wr-plan-num-m, .wr-plan .wr-plan-num-l { padding-inline: 6px; }
+.wr-plan .wr-plan-num-s { width: 44px; }
+.wr-plan .wr-plan-num-m { width: 60px; }
+.wr-plan .wr-plan-num-l { width: 82px; }
+/* 不合格的那一格：打的不是数、数出了范围、档位落在最低档和最高档外面。是哪里不合格，底下那一条用字说 */
+.wr-plan input[aria-invalid='true'], .wr-plan select[aria-invalid='true'],
+.wr-plan input[type='number']:out-of-range { border-color: #e2b4b4; background: #fff8f7; }
+
+/* --- 选方案的那一行：方案、新建、复制、删除 --- */
+.wr-plan-pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+/* 「方案」下拉占满剩下的宽度；这一栏比 400px 还窄时它独占一行，新建、复制、删除一起折到下一行靠右 */
+.wr-plan-pick-plan {
+  display: flex; flex: 1 1 200px; align-items: center; gap: 6px; min-width: 0; color: #5f6d80; font-size: 13px;
+}
+.wr-plan-pick-plan > span { flex: none; }
+.wr-plan-pick-plan > select { flex: 1; }
+.wr-plan-pick-tools { display: inline-flex; flex: none; align-items: center; gap: 6px; }
+/* 平时只写着「新建…」：不让里面最长的那个示例名把它撑宽 */
+.wr-plan-new { flex: none; width: 80px; }
+.wr-plan-icon {
+  display: inline-grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: 7px; color: #56657a;
+}
+.wr-plan-icon:hover:not(:disabled) { background: #e4ebf7; color: var(--primary); }
+/* 删除：指针在上面，或者正在下面问那一句 */
+.wr-plan-icon-danger:hover:not(:disabled), .wr-plan-icon-danger[aria-expanded='true'] {
+  background: #fdeceb; color: #b42318;
+}
+.wr-plan-icon:disabled { opacity: .45; }
+/* 删除之前在这一行下面再问一句（和动作页一样，不弹对话框） */
+.wr-plan-confirm {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; padding: 7px 8px 7px 12px;
+  border: 1px solid #f0d9b5; border-radius: 9px; background: #fffaf0; color: #7c4a03; font-size: 13px; line-height: 1.5;
+}
+.wr-plan-confirm > span { flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; }
+/* 已保存的方案没读出来 */
+.wr-plan-unread { color: #8a5f2c; font-size: 13px; line-height: 1.7; }
+/* 没有选方案：只有一句话 */
+.wr-plan-none { padding: 2px 4px 4px; color: #5f6d80; font-size: 13px; line-height: 1.7; }
+
+/* --- 正在用的这个方案 --- */
+.wr-plan-form { display: flex; flex-direction: column; gap: 12px; }
+/* fieldset 自己不肯比里面的东西窄：让它跟着这一栏的宽度走，里面的东西折行 */
+.wr-plan .wk-fset { min-width: 0; padding: 8px 12px 12px; }
+/* 名字在前、控件占满后面 */
+.wr-plan-field { display: flex; align-items: center; gap: 8px; min-width: 0; color: #5f6d80; font-size: 13px; }
+.wr-plan-field > span { flex: none; }
+.wr-plan-field > input, .wr-plan-field > select { flex: 1; width: 100%; }
+/* 起始档、最低档、最高档：三个并排，名字在各自的下拉上面 */
+.wr-plan-stakes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.wr-plan-stakes > .wr-plan-field { flex-direction: column; align-items: stretch; gap: 4px; }
+.wr-plan-stakes > .wr-plan-field > span { font-size: 12.5px; }
+.wr-plan-stakes > .wr-plan-field > select { flex: none; }
+/* 一个数和它前后的字：不拆开折行 */
+.wr-plan-chunk { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+
+/* --- 规则 --- */
+.wr-plan-empty { color: var(--muted); font-size: 13px; line-height: 1.6; }
+/* 一条规则一块，两条之间一条细线；不给每一条都套一个框 */
+.wr-plan-rules { margin: 0; padding: 0; list-style: none; }
+/* 挪了、加了规则以后把它滚进来时，别停在粘着的那一条后面 */
+.wr-plan-rule { display: flex; flex-direction: column; gap: 6px; padding: 8px 0 10px; scroll-margin-block: 8px 96px; }
+.wr-plan-rule:first-child { padding-top: 0; }
+.wr-plan-rule:last-child { padding-bottom: 2px; }
+.wr-plan-rule + .wr-plan-rule { border-top: 1px solid #eef1f5; }
+/* 第一行：开关、第几条，右边是这一场触发了几次和上移、下移、删除 */
+.wr-plan-rule-head { display: flex; align-items: center; gap: 8px; min-height: 28px; }
+.wr-plan-rule-no {
+  margin-right: auto; color: #223046; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.wr-plan-rule-fires { color: var(--muted); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.wr-plan-rule-tools { display: inline-flex; flex: none; align-items: center; gap: 2px; }
+.wr-plan-tool { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; color: #56657a; }
+.wr-plan-tool:hover:not(:disabled) { background: #e4ebf7; color: var(--primary); }
+.wr-plan-tool-danger:hover:not(:disabled) { background: #fdeceb; color: #b42318; }
+.wr-plan-tool:disabled { opacity: .35; }
+/* 下面读下来是一句话：「当 …」一行，「就 …」一行；放不下时折行，从「当」「就」的后面对齐 */
+.wr-plan-rule-body { display: flex; flex-direction: column; gap: 6px; }
+.wr-plan-clause { display: flex; align-items: flex-start; gap: 8px; }
+/* 行高和控件一样高：折了行它也对着第一行的正中 */
+.wr-plan-word { flex: none; color: #223046; font-size: 13px; font-weight: 700; line-height: 32px; }
+.wr-plan-parts { flex: 1; min-width: 0; }
+/* 条件和动作的下拉一样宽：上下两行后面的东西从同一处起 */
+.wr-plan-parts > select:first-child { min-width: 146px; }
+.wr-plan-check {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 24px; color: #334155; font-size: 13px; cursor: pointer;
+}
+.wr-plan-check input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
+/* 关着的规则变淡；开关和右边的三个按钮照常，它们还能用 */
+.wr-plan-rule-off .wr-plan-rule-no, .wr-plan-rule-off .wr-plan-rule-fires, .wr-plan-rule-off .wr-plan-rule-body {
+  opacity: .6;
+}
+.wr-plan-add { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.wr-plan-add small { color: var(--muted); font-size: 12px; }
+.wr-plan-more > summary {
+  width: fit-content; cursor: pointer; color: var(--primary); font-size: 12.5px; font-weight: 600; user-select: none;
+}
+.wr-plan-more ul { margin: 6px 0 0; padding: 0 0 0 1.2em; color: #5f6d80; font-size: 12.5px; line-height: 1.7; }
+.wr-plan-more li + li { margin-top: 3px; }
+
+/* --- 底下那一条：哪里不合格、有没有没保存的修改，放弃和保存 --- */
+/* 规则多了面板比这一栏还高：它粘在这一栏的底边上，表单从它后面滚过去（底色不能透）。这一栏的底边不在滚动的
+   那一块的最底下时（窄屏跟着页面滚，页面四周留着一圈空），外面用 --wr-plan-stick 给一个负数把它挪下去 */
+.wr-plan-foot {
+  position: sticky; bottom: var(--wr-plan-stick, 0px); z-index: 1; display: flex; flex-wrap: wrap; align-items: center;
+  justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); background: #fbfcfd;
+}
+.wr-plan-foot .mg-btn { height: 34px; }
+.wr-plan-state { min-width: 0; margin-right: auto; }
+/* 不合格的那句话可能很长：单占一行，两个按钮在它下面 */
+.wr-plan-state-wide { flex-basis: 100%; }
+.wr-plan-state p { margin: 0; font-size: 13px; line-height: 1.6; }
+.wr-plan-dirty { color: #8a5f2c; }
+@keyframes wr-plan-spin { to { transform: rotate(360deg); } }
+.wr-plan-spin { animation: wr-plan-spin .9s linear infinite; }

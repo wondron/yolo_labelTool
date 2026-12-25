@@ -1,0 +1,89 @@
+/* 「来财复盘」的两张表：这一场的每一只大怪（BossTable.tsx），和同一个方案重放全部场次（AllSessions.tsx）。
+   数据色（结果、多赚少赚）写在元素上，这里只有中性色。 */
+
+/* --- 两张表共用：在面板里滚，表头留在原处，行可以点 --- */
+/* 多高由 --wr-table-max 定：外面想让表格占满一栏剩下的高度，就把它设成 none，再给面板一个高度 */
+.wr-table-scroll {
+  max-height: var(--wr-table-max, 420px); overflow: auto; scrollbar-width: thin; scrollbar-color: #cfd6e0 transparent;
+}
+.wr-table-scroll .mg-table { font-size: 12.5px; }
+/* 一格里的数不折行：栏太窄时表格横着滚，不把数挤成两截 */
+.wr-table-scroll .mg-table th, .wr-table-scroll .mg-table td { padding: 6px 8px; white-space: nowrap; overflow-wrap: normal; }
+.wr-table-scroll .mg-table th:first-child, .wr-table-scroll .mg-table td:first-child { padding-left: 16px; }
+.wr-table-scroll .mg-table th:last-child, .wr-table-scroll .mg-table td:last-child { padding-right: 16px; }
+/* 表格的边线是合并的，不跟着粘住的格子走：表头下面那条线改用阴影画 */
+.wr-table-scroll thead th { position: sticky; top: 0; z-index: 1; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--border); }
+/* 一格里的第二行：比上面那一行小一号、淡一些 */
+.wr-table-scroll td small {
+  display: block; color: var(--muted); font-size: 11.5px; line-height: 1.45; font-variant-numeric: tabular-nums;
+}
+/* 可点的行；滚进来时不让吸顶的表头挡着 */
+.wr-row { cursor: pointer; scroll-margin-top: 34px; }
+.wr-row:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.mg-table td.wr-dim { color: var(--muted); }
+
+/* --- 每一只大怪 --- */
+/* 面板有了高度时表格占满剩下的，没有时表格按 --wr-table-max 自己限高 */
+.wr-boss { display: flex; flex-direction: column; min-height: 0; }
+.wr-boss > .mg-panel-heading { flex-shrink: 0; }
+.wr-boss-heading { justify-content: flex-start; align-items: baseline; padding-block: 9px; }
+.wr-boss-heading .ws-subtitle { margin-top: 0; }
+.wr-boss > .wr-table-scroll { flex: 1 1 auto; min-height: 0; }
+/* 选中的那只：底色，加行首一条竖线（不只靠底色） */
+.wr-row[aria-selected='true'], .mg-table tbody tr.wr-row[aria-selected='true']:hover { background: #eef4ff; }
+.wr-row[aria-selected='true'] > td:first-child { box-shadow: inset 3px 0 0 var(--primary); }
+/* 「不确定」下面的「（算我们打掉）」：和上面的字对齐，让开色块 */
+.wr-table-scroll td small.wr-result-note { padding-left: 16px; }
+/* 触发的规则：一条一个小标签，写着它是方案里的第几条；颜色留给图 */
+.wr-tags { display: inline-flex; flex-wrap: wrap; gap: 3px; vertical-align: middle; }
+.wr-tag {
+  display: inline-block; min-width: 19px; padding: 0 5px; border: 1px solid #e2e8f0; border-radius: 4px; background: #f8fafc;
+  color: #475569; font-size: 11px; font-weight: 600; line-height: 17px; text-align: center;
+  font-variant-numeric: tabular-nums; cursor: help;
+}
+.wr-open { text-align: right; }
+.wr-open .mg-text-button { font-size: 12.5px; }
+
+/* --- 全部场次 --- */
+.wr-all-run {
+  display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 12px; min-width: 0;
+  margin-left: auto;
+}
+.wr-all-note { min-width: 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+/* 结果是方案改之前的 */
+.wr-all-stale {
+  padding: 8px 18px; border-bottom: 1px solid #f0e3cd; background: #fffcf7; color: #8a5f2c; font-size: 13px; line-height: 1.7;
+}
+.wr-all-body { display: flex; flex-direction: column; gap: 14px; padding: 14px 18px 4px; transition: opacity .15s; }
+.wr-all-empty { padding: 28px 18px; text-align: center; }
+/* 一排数字在半栏宽的地方：三个一行，排两行 */
+.wr-facts.ws-figures { grid-template-columns: repeat(3, minmax(0, 1fr)); row-gap: 14px; }
+.wr-facts .ws-figure:nth-child(n) { border-left-color: #edf0f5; }
+.wr-facts .ws-figure:nth-child(3n + 1) { border-left-color: transparent; }
+
+/* 每一场一根柱的图 */
+.wr-edge-plot { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.wr-edge-plot h3 { color: #223046; font-size: 14px; font-weight: 700; }
+.wr-edge-plot .ws-legend { margin: 0; }
+.wr-edge-legend-note { color: var(--muted); }
+/* 纵轴的字留在原处，柱在它右边那一块里；场次多得排不下时那一块横向滚 */
+.wr-edge { display: flex; align-items: flex-start; }
+.wr-edge-axis { flex: none; }
+.wr-edge-scroll { flex: none; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; scrollbar-color: #cfd6e0 transparent; }
+.wr-edge-hit { cursor: pointer; }
+.wr-edge-tip-note { margin-top: 3px; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+
+/* 每一场一行的表：带框，放在图下面 */
+.wr-all-table { border: 1px solid var(--border); border-radius: 9px; }
+.wr-table-scroll .mg-table th[scope='row'] {
+  background: transparent; border-bottom: 1px solid #edf0f5; color: #334155; font-weight: 600;
+}
+.wr-table-scroll .mg-table tbody tr:last-child th { border-bottom: 0; }
+.wr-all-skipped { font-size: 12.5px; }
+.wr-all-info.mg-info { margin: 0; padding: 10px 18px 14px; }
+
+@media (max-width: 560px) {
+  .wr-facts.ws-figures { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wr-facts .ws-figure:nth-child(n) { border-left-color: #edf0f5; }
+  .wr-facts .ws-figure:nth-child(odd) { border-left-color: transparent; }
+}

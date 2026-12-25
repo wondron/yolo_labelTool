@@ -1,0 +1,47 @@
+/* 「来财复盘」的时间线图：盈亏、每只大怪、倍率三块叠在一起，共用一根横轴。几何在 timelineModel.ts，画在 Timeline.tsx。
+   图上通用的线、刻度、读数框用的是 whack-stats.css 里 ws-chart 的那一套；这里只有这张图自己的。
+   数据色画在元素上（实际蓝、规则下橙、四种结果、钥匙紫）；这里只有中性色，没有深色模式。 */
+
+.wr-timeline { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.wr-tl-legend.ws-legend { margin: 0; }
+/* 菱形、圆点：图例和读数框里的小记号 */
+.wr-tl-glyph { flex-shrink: 0; }
+
+/* 左边是留在原处的轴，右边是画图的那一块；放大以后只有右边横向滚 */
+.wr-tl { display: flex; align-items: flex-start; }
+/* 每一块的标题、横轴的说明比这一条宽，画到右边那一块上面去：所以它要在上面，又不能挡住指针 */
+.wr-tl-axis { position: relative; z-index: 1; flex: none; pointer-events: none; }
+.wr-tl-scroll {
+  flex: 1 1 0; min-width: 0; overflow-x: auto; overflow-y: hidden; outline: none; scrollbar-width: thin;
+  scrollbar-color: #cfd6e0 transparent;
+}
+/* 在图上点一下，焦点落在里面能滚的这一块上；这时候按键，那一圈画在整张图外面，和直接聚焦在图上一样 */
+.wr-tl:has(.wr-tl-scroll:focus-visible) { box-shadow: 0 0 0 2px #9db8ec; }
+.wr-tl-title { fill: #475569; font-size: 12px; font-weight: 600; }
+/* 没读到余额时，盈亏那一块里的那一句 */
+.wr-tl-note { fill: #6b7280; font-size: 12px; }
+
+/* 大怪的矩形最窄 3 像素、之间的缝 1 像素，倍率的段最窄 1 像素：边不要糊 */
+.wr-tl-bosses rect, .wr-tl-lanes path { shape-rendering: crispEdges; }
+/* 选中的那只：那一块里一条浅色的底，矩形外面一圈深色的描边 */
+.wr-tl-picked-band { fill: #e4edfc; }
+.wr-tl-picked { fill: none; stroke: #161a1d; stroke-width: 2; }
+/* 指针指着的那只：细一些的一圈 */
+.wr-tl-pointed { fill: none; stroke: #475569; stroke-width: 1; }
+/* 钥匙的菱形、触发了规则的圆点：外面一圈白边，压在矩形和基线上也分得开 */
+.wr-tl-mark { stroke: #fff; stroke-width: 1.5; stroke-linejoin: round; paint-order: stroke; }
+
+/* 读数框：比别的图的宽一些，大怪那一行、触发的规则可以折行。它的左沿（翻到左边时是右沿）是直接定的，不像别的图
+   那样定了左沿再整个往回挪：那样翻过去以后会被挤成最窄的一条 */
+.wr-tl-tip.ws-chart-tip { max-width: 340px; transform: none; }
+.wr-tl-tip-part { margin-top: 6px; padding-top: 6px; border-top: 1px solid #edf0f5; }
+/* 大怪、钥匙那一行：放不下时只折在「 · 」后面（每一小段里是不折行的空格，汉字之间也不折） */
+.wr-tl-tip-line {
+  display: flex; align-items: baseline; gap: 6px; color: #161a1d; font-size: 13px; font-weight: 600; line-height: 1.5;
+  font-variant-numeric: tabular-nums; word-break: keep-all; overflow-wrap: break-word;
+}
+/* 折成两行时小记号对着第一行 */
+.wr-tl-tip-line .ws-swatch { align-self: flex-start; margin-top: 5px; }
+.wr-tl-tip-line .wr-tl-glyph { align-self: flex-start; margin-top: 4px; }
+.wr-tl-tip-note { color: var(--muted); font-size: 11.5px; line-height: 1.6; font-variant-numeric: tabular-nums; }
+.wr-tl-tip-fired { color: #475569; font-size: 12px; line-height: 1.5; }
