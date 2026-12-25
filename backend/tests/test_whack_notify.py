@@ -317,10 +317,12 @@ class FeishuPostCase(unittest.TestCase):
 class NotifyConfigCase(unittest.TestCase):
     def test_off_until_there_is_a_webhook(self) -> None:
         config = NotifyConfig()
-        self.assertEqual((config.on_stop, config.on_error), (True, True))
-        self.assertFalse(config.wants("stop") or config.wants("error") or config.wants("test"))
+        self.assertEqual((config.on_stop, config.on_error, config.on_reply), (True, True, True))
+        self.assertFalse(config.wants("stop") or config.wants("error") or config.wants("reply") or config.wants("test"))
         config = NotifyConfig(feishu_webhook=WEBHOOK, on_error=False)
-        self.assertEqual((config.wants("stop"), config.wants("error"), config.wants("test")), (True, False, True))
+        self.assertEqual((config.wants("stop"), config.wants("error"), config.wants("reply"), config.wants("test")),
+                         (True, False, True, True))
+        self.assertFalse(NotifyConfig(feishu_webhook=WEBHOOK, on_reply=False).wants("reply"))
         self.assertFalse(config.wants("boss_net"))
         self.assertFalse(NotifyConfig(boss_net_threshold=100).wants("boss_net"))
         self.assertTrue(NotifyConfig(feishu_webhook=WEBHOOK, boss_net_threshold=100).wants("boss_net"))
@@ -338,6 +340,10 @@ class NotifyConfigCase(unittest.TestCase):
         read = notify_from_json({"feishu_webhook": f"  {WEBHOOK}\n", "on_stop": False, "on_error": "yes", "more": 1})
         self.assertEqual(read, NotifyConfig(feishu_webhook=WEBHOOK, on_stop=False, on_error=True))
         self.assertEqual(notify_from_json({"boss_net_threshold": True}, read), read)
+        # 以前存的没有「遥控的回话」：开着
+        self.assertTrue(read.on_reply)
+        self.assertFalse(notify_from_json({"feishu_webhook": WEBHOOK, "on_reply": False}).on_reply)
+        self.assertTrue(notify_from_json({"feishu_webhook": WEBHOOK, "on_reply": "no"}).on_reply)
         # 地址不是飞书的：整份不要，不往别处发
         self.assertEqual(notify_from_json({"feishu_webhook": "https://example.com/x", "on_stop": False}),
                          NotifyConfig())
@@ -455,6 +461,53 @@ class NotifierCase(unittest.TestCase):
         self.notifier.close()
         self.assertEqual(self.outbox.sent[-1][2], PREFIX + "本场总结")
 
+    def test_the_one_who_handed_a_message_in_hears_how_it_went(self) -> None:
+        """遥控交来的回话：发完以后在发消息的线程里告诉它发出去没有；没排上的不告诉（post 已经返回 False）。"""
+        heard: list[tuple[str | None, str]] = []
+        told = threading.Event()
+
+        def done(error: str | None) -> None:
+            heard.append((error, threading.current_thread().name))
+            told.set()
+
+        self.assertFalse(self.notifier.post("reply", "没有地址", done))
+        self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
+        self.assertTrue(self.notifier.post("reply", "回话", done))
+        self.assertTrue(told.wait(2.0))
+        self.assertEqual(heard, [(None, "whack-notify")])
+        self.assertEqual(self.outbox.sent[-1][2], PREFIX + "回话")
+        self.assertEqual((self.notifier.last.kind, self.notifier.last.ok), ("reply", True))
+        told.clear()
+        self.outbox.fail = "关键词不对"
+        self.assertTrue(self.notifier.post("reply", "又一句", done))
+        self.assertTrue(told.wait(2.0))
+        self.assertEqual(heard[-1], ("关键词不对", "whack-notify"))
+        # 「遥控的回话」关着：不收，也不告诉
+        self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK, on_reply=False))
+        self.assertFalse(self.notifier.post("reply", "关着", done))
+        self.notifier.close(2.0)
+        self.assertEqual(len(heard), 2)
+
+    def test_telling_how_it_went_that_fails_does_not_stop_the_sending(self) -> None:
+        self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
+        with logs_on(), self.assertLogs("whack.notify", level="ERROR"):
+            self.assertTrue(self.notifier.post("reply", "回话", mock.Mock(side_effect=RuntimeError("boom"))))
+            self.assertTrue(self.notifier.post("stop", "本场总结"))
+            self.assertEqual(len(self.outbox.wait(2)), 2)
+            self.notifier.close(2.0)
+
+    def test_many_answers_leave_room_for_a_stop_report(self) -> None:
+        self.notifier.set_config(NotifyConfig(feishu_webhook=WEBHOOK))
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.notifier.send = lambda *args: (gate.wait(5), self.outbox(*args))
+        accepted = [self.notifier.post("reply", "回话") for _ in range(40)]
+        self.assertFalse(accepted[-1])
+        self.assertTrue(self.notifier.post("stop", "本场总结"))
+        gate.set()
+        self.notifier.close()
+        self.assertEqual(self.outbox.sent[-1][2], PREFIX + "本场总结")
+
     def test_a_test_message_goes_now_with_what_is_given(self) -> None:
         """「发一条测试」用页面上填的，不看存着的（这里存着的是空的），也不改它。"""
         self.notifier.test(WEBHOOK, "k3yabc")
@@ -469,9 +522,11 @@ class NotifierCase(unittest.TestCase):
         self.assertEqual((self.notifier.last.ok, self.notifier.last.error), (False, "关键词不对"))
 
     def test_the_settings_are_kept_in_their_own_file(self) -> None:
-        config = NotifyConfig(feishu_webhook=WEBHOOK, feishu_secret="k3yabc", on_error=False, boss_net_threshold=100)
+        config = NotifyConfig(feishu_webhook=WEBHOOK, feishu_secret="k3yabc", on_error=False, boss_net_threshold=100,
+                              on_reply=False)
         with logs_on(), self.assertLogs("whack.notify", level="INFO") as logs:
             self.notifier.set_config(config)
+        self.assertIn("遥控的回话不发到群里", "\n".join(logs.output))
         # 地址和密钥不进日志
         self.assertNotIn("0123abcd", "\n".join(logs.output))
         self.assertNotIn("k3yabc", "\n".join(logs.output))
@@ -568,7 +623,7 @@ class NotifyApiCase(WhackCase):
     def test_off_at_first(self) -> None:
         body = self.client.get("/api/whack/notify").json()
         self.assertEqual(body["notify"], {"feishu_webhook": "", "feishu_secret": "", "on_stop": True,
-                                          "on_error": True, "boss_net_threshold": 0})
+                                          "on_error": True, "boss_net_threshold": 0, "on_reply": True})
         self.assertIsNone(body["last"])
 
     def test_saved_and_kept_apart_from_the_tunables(self) -> None:
@@ -576,10 +631,13 @@ class NotifyApiCase(WhackCase):
                                                               "boss_net_threshold": 100})
         self.assertEqual(response.status_code, 200, response.text)
         saved = {"feishu_webhook": WEBHOOK, "feishu_secret": "", "on_stop": True, "on_error": False,
-                 "boss_net_threshold": 100}
+                 "boss_net_threshold": 100, "on_reply": True}
         self.assertEqual(response.json()["notify"], saved)
         # 只传要改的
         self.assertEqual(self.client.put("/api/whack/notify", json={"feishu_secret": "k3yabc"}).json()["notify"],
+                         {**saved, "feishu_secret": "k3yabc"})
+        saved = {**saved, "on_reply": False}
+        self.assertEqual(self.client.put("/api/whack/notify", json={"on_reply": False}).json()["notify"],
                          {**saved, "feishu_secret": "k3yabc"})
         # 恢复默认参数不动它；参数里也没有它
         reset = self.client.delete("/api/whack/config")
@@ -592,7 +650,7 @@ class NotifyApiCase(WhackCase):
 
     def test_what_cannot_be_saved(self) -> None:
         for body in ({"feishu_webhook": "https://example.com/hook"}, {"feishu_webhook": "x" * 301},
-                     {"feishu_secret": "k3y abc"}, {"on_stop": "maybe"}, {"webhook": WEBHOOK}):
+                     {"feishu_secret": "k3y abc"}, {"on_stop": "maybe"}, {"on_reply": "maybe"}, {"webhook": WEBHOOK}):
             with self.subTest(body=body):
                 self.assertFails(self.client.put("/api/whack/notify", json=body), 422, "VALIDATION_ERROR")
         self.assertEqual(self.client.get("/api/whack/notify").json()["notify"]["feishu_webhook"], "")

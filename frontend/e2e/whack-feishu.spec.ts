@@ -20,12 +20,19 @@ test('飞书的事在单独的「来财飞书」页，不在「参数」面板�
   }
 })
 
-test('通知：旧后端可以照常改开关，不提交它不认识的阈值', async ({ page }) => {
+test('通知：旧后端可以照常改开关，不提交它不认识的阈值，也不显示它没有的开关', async ({ page }) => {
   delete backend.whackNotify.boss_net_threshold
+  delete backend.whackNotify.on_reply
+  backend.whackRemote = { enabled: true, app_id: 'cli_a1b2c3', app_secret: 's3cret', users: [] }
   await page.goto('/?view=whack-feishu')
   const card = page.getByRole('region', { name: '通知', exact: true })
   await expect(card.getByText(/当前后端还不支持大怪盈亏提醒/)).toBeVisible()
   await expect(card.getByLabel('大怪盈亏提醒阈值')).toHaveCount(0)
+  await expect(card.getByRole('switch')).toHaveCount(2)
+  await expect(card.getByRole('switch', { name: '遥控收到指令时' })).toHaveCount(0)
+  // 回话去哪说不准：遥控那里不写
+  await expect(page.getByRole('region', { name: '遥控', exact: true }).getByRole('switch', { name: '打开遥控' })).toBeChecked()
+  await expect(page.locator('.fs-replies')).toHaveCount(0)
   await card.getByRole('switch', { name: '自动停止点击时' }).click()
   await expect(card.getByText('「自动停止点击时」不发了')).toBeVisible()
   expect(backend.whackNotifyPuts).toEqual([{ on_stop: false }])
@@ -34,7 +41,7 @@ test('通知：旧后端可以照常改开关，不提交它不认识的阈值',
 test('通知：单独设置大怪盈亏阈值，保存后生效，填 0 关闭', async ({ page }) => {
   backend.whackNotify = {
     ...backend.whackNotify, feishu_webhook: 'https://open.feishu.cn/open-apis/bot/v2/hook/01234567',
-    on_stop: false, on_error: false,
+    on_stop: false, on_error: false, on_reply: false,
   }
   await page.goto('/?view=whack-feishu')
   const card = page.getByRole('region', { name: '通知', exact: true })
@@ -103,13 +110,13 @@ test('通知：填飞书群机器人的地址，先发一条测试再保存；�
   expect(backend.whackNotifyPuts).toEqual([{ feishu_webhook: webhook }])
   await expect(save).toBeDisabled()
   await expect(card.getByText('改了，还没保存')).toBeHidden()
-  await expect(state).toHaveText('开着：自动停止、出错或断开时发到群里')
+  await expect(state).toHaveText('开着：自动停止、出错或断开、遥控收到指令时发到群里')
 
   // 开关点了就生效：只发改了的那一项
   await card.getByRole('switch', { name: '点击中出错、设备断开时' }).uncheck()
   await expect(card.getByRole('status').filter({ hasText: '「点击中出错、设备断开时」不发了' })).toBeVisible()
   expect(backend.whackNotifyPuts[1]).toEqual({ on_error: false })
-  await expect(state).toHaveText('开着：自动停止时发到群里')
+  await expect(state).toHaveText('开着：自动停止、遥控收到指令时发到群里')
 
   // 飞书不收：原因写在页面上，「最近一次」和卡片上的状态跟着变
   backend.whackNotifyRefusal = '机器人的安全设置是「自定义关键词」，消息里没有带着它：把关键词设成「来财」'
@@ -208,6 +215,46 @@ test('遥控：照着四步来——填应用的凭据、打开、连上、去�
   expect(backend.whackRemotePuts[3]).toEqual({ enabled: false })
   await expect(link).toBeHidden()
   await expect(state).toHaveText('关着')
+})
+
+test('遥控的回话：通知填了地址就由群机器人发到群里，遥控那里写着；「遥控收到指令时」关掉就回在对话里', async ({ page }) => {
+  backend.whackNotify = {
+    ...backend.whackNotify, feishu_webhook: 'https://open.feishu.cn/open-apis/bot/v2/hook/0123abcd-4567-89ab-cdef-0123456789ab',
+  }
+  backend.whackRemote = {
+    enabled: true, app_id: 'cli_a1b2c3', app_secret: 's3cret', users: [{ id: 'ou_boss', name: '老板' }],
+  }
+  backend.whackRemoteLink = { state: 'connected', error: null, since: '2026-12-18T22:30:00' }
+  await page.goto('/?view=whack-feishu')
+  const notify = page.getByRole('region', { name: '通知', exact: true })
+  const remote = page.getByRole('region', { name: '遥控', exact: true })
+  const state = notify.locator('.mg-panel-heading .fs-pill')
+  const toggle = notify.getByRole('switch', { name: '遥控收到指令时' })
+  const where = remote.locator('.fs-replies')
+  await expect(toggle).toBeChecked()
+  await expect(notify.getByText(/第一行写着回的是哪一句；开始、停止、改设置这类指令，后面接着现在的情况/)).toBeVisible()
+  await expect(state).toHaveText('开着：自动停止、出错或断开、遥控收到指令时发到群里')
+  await expect(where).toHaveText('回话由「通知」的群机器人发到群里，第一行写着回的是哪一句；不在和机器人的对话里回。')
+  await expect(page.locator('.mg-toolbar-summary')).toContainText('遥控的回话也由发通知的群机器人发到群里')
+  await remote.getByRole('button', { name: /设置步骤/ }).click()
+  await expect(remote.locator('.fs-step').nth(3)).toContainText('第一次它会回「还没有允许你」（回在「通知」的群里）')
+
+  // 群机器人发出了一句回话：遥控开着，页面自己读到通知的「最近一次」
+  backend.whackNotifyLast = { at: '2026-12-25T10:05:00', kind: 'reply', ok: true }
+  await expect(notify.getByText('最近一次：12-25 10:05 遥控的回话已发出')).toBeVisible({ timeout: 10_000 })
+
+  // 关掉：回在和机器人的对话里
+  await toggle.uncheck()
+  await expect(notify.getByRole('status').filter({ hasText: '遥控的回话不发到群里了，回在和机器人的对话里' })).toBeVisible()
+  expect(backend.whackNotifyPuts).toEqual([{ on_reply: false }])
+  await expect(where).toHaveText('回话回在和机器人的对话里。想发到群里：在「通知」里填群机器人的地址，打开「遥控收到指令时」。')
+  await expect(state).toHaveText('开着：自动停止、出错或断开时发到群里')
+  await expect(page.locator('.mg-toolbar-summary')).toContainText('两边各用一个飞书机器人，各管各的。')
+  await toggle.check()
+  await expect(notify.getByRole('status').filter({ hasText: '遥控的回话会发到这个群里了' })).toBeVisible()
+  expect(backend.whackNotifyPuts[1]).toEqual({ on_reply: true })
+  await expect(where).toHaveText(/^回话由「通知」的群机器人发到群里/)
+  expect(backend.whackRemotePuts).toEqual([])
 })
 
 test('指令：指令表照后端给的画；「试一句」只看会被认成什么，不保存也不执行；最近收到的指令自己刷出来', async ({ page }) => {

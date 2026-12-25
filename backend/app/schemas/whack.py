@@ -230,6 +230,8 @@ class WhackNotifyItem(BaseModel):
     on_stop: bool = Field(description="自动停止点击时发一条")
     on_error: bool = Field(description="点击中出错、设备断开时发一条")
     boss_net_threshold: int = Field(description="本次大怪盈亏每多赚或多亏这么多就提醒一次，0 关闭")
+    on_reply: bool = Field(description="遥控收到指令后，回话由这个群机器人发到群里（第一行写着回的是哪一句），"
+                                       "这时不在飞书的对话里回；关掉或地址空着时回在那条消息下面")
 
 
 class WhackNotifyPatch(BaseModel):
@@ -242,6 +244,7 @@ class WhackNotifyPatch(BaseModel):
     on_stop: bool | None = None
     on_error: bool | None = None
     boss_net_threshold: Annotated[int, Field(strict=True, ge=0, le=MAX_BOSS_NET_THRESHOLD)] | None = None
+    on_reply: bool | None = None
 
 
 class WhackNotifyTestRequest(BaseModel):
@@ -255,7 +258,8 @@ class WhackNotifyTestRequest(BaseModel):
 
 class WhackNotifySentItem(BaseModel):
     at: str = Field(description="发的时刻（本地时间）")
-    kind: Kind = Field(description="boss_net：大怪盈亏提醒；stop：自动停止；error：点击中出错；test：测试消息")
+    kind: Kind = Field(description="boss_net：大怪盈亏提醒；stop：自动停止；error：点击中出错；reply：遥控的回话；"
+                                   "test：测试消息")
     ok: bool
     error: str | None = Field(None, description="没发出去的原因")
 

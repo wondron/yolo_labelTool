@@ -24,7 +24,9 @@ from app.clients import feishu, feishu_ws
 from app.clients.feishu import FeishuError
 from app.clients.feishu_ws import CONTROL, DATA, BotMessage, Endpoint, Frame, WsClient, WsError
 from app.services.whack.config import ConfigFiles
+from app.services.whack.notify import PREFIX, NotifyConfig
 from app.services.whack.remote import (
+    _STATUS_HEAD,
     COMMANDS,
     HELP,
     Command,
@@ -38,7 +40,7 @@ from app.services.whack.remote import (
     remote_problem,
 )
 from tests.test_whack_api import DOOR, ROOM_SWITCH, WhackCase
-from tests.test_whack_notify import logs_on
+from tests.test_whack_notify import WEBHOOK, Outbox, logs_on
 from tests.test_whack_stake import LONG, StakeCase
 from tests.whack_support import DOG, MOUSE, FakeGame, GameDetector, Spawn
 
@@ -832,6 +834,11 @@ def said(text: str, *, sender: str = "ou_boss", kind: str = "text", msg_id: str 
                       created_ms=round((time.time() - age) * 1000), reply_to=MESSAGE_ID)
 
 
+def first(reply: str) -> str:
+    """回话的第一行：结果。会改变状态的指令后面还接着「现在的情况：」那几行。"""
+    return reply.split("\n")[0]
+
+
 class Idle:
     """什么都不做的引擎：只看设置、连接那一部分时用。"""
 
@@ -1015,30 +1022,34 @@ class RemoteCase(WhackCase):
         self.assertEqual(self.tell("今天天气怎么样"), "没看懂「今天天气怎么样」。发「帮助」看有哪些指令。")
 
     def test_connecting_tapping_and_stopping(self) -> None:
-        self.assertEqual(self.tell("状态"), "没有连接设备")
-        self.assertEqual(self.tell("开始"), "没做成：请先连接设备")
+        self.assertEqual(self.tell("状态").split("\n"),
+                         ["没有连接设备", "自动倍率关着：龙头 100（小怪 100、大怪 1,000 要开着才用）"])
+        # 会改变状态的指令：做没做成，后面都接着现在的情况
+        self.assertEqual(self.tell("开始").split("\n")[:3], ["没做成：请先连接设备", "现在的情况：", "没有连接设备"])
         game = FakeGame(script=[Spawn(0.3, 0, MOUSE, 2), Spawn(0.5, 9, DOG, 999, lifetime=LONG)])
         self.plug(game)
         self.fast()
-        self.assertEqual(self.tell("连接").split("\n")[:2], ["设备连上了。", "设备连着，没在点击"])
+        self.assertEqual(self.tell("连接").split("\n")[:3], ["设备连上了。", "现在的情况：", "设备连着，没在点击"])
         self.wait_for(lambda status: status["frame"] is not None)
-        self.assertEqual(self.tell("停止"), "本来就没在点击。")
-        self.assertEqual(self.tell("开始"), "开始点击了。")
-        self.assertEqual(self.tell("开始"), "没做成：已经在点击了")
+        self.assertEqual(first(self.tell("停止")), "本来就没在点击。")
+        self.assertEqual(self.tell("开始").split("\n")[:3], ["开始点击了。", "现在的情况：", "正在点击"])
+        self.assertEqual(first(self.tell("开始")), "没做成：已经在点击了")
         self.wait_for(lambda status: status["session"]["killed"] == 1)
         lines = self.tell("状态").split("\n")
         self.assertEqual(lines[0], "正在点击")
         self.assertRegex(lines[1], r"^已经点了 \d+ 秒，[\d,]+ 下$")
         self.assertEqual(lines[-1], "设备 fake phone")
-        self.assertEqual(self.tell("停止"), "已停止点击。")
+        self.assertNotIn(_STATUS_HEAD, lines)  # 「状态」回的就是现在的情况，不再接一遍
+        self.assertEqual(self.tell("停止").split("\n")[:3], ["已停止点击。", "现在的情况：", "设备连着，没在点击"])
         status = self.status()
         self.assertEqual((status["state"], status["session"]), ("connected", None))
         lines = self.tell("状态").split("\n")
         self.assertEqual(lines[0], "设备连着，没在点击")
         self.assertRegex(lines[1], r"^上一次点了 \d+ 秒，[\d,]+ 下$")
-        self.assertEqual(self.tell("急停"), "已急停：点击停了，设备断开了。要再用先发「连接」。")
+        self.assertEqual(self.tell("急停").split("\n")[:3],
+                         ["已急停：点击停了，设备断开了。要再用先发「连接」。", "现在的情况：", "没有连接设备"])
         self.assertEqual(self.status()["state"], "idle")
-        self.assertEqual(self.tell("断开"), "设备已断开。")
+        self.assertEqual(first(self.tell("断开")), "设备已断开。")
         recent = self.remote.status()["recent"]
         self.assertEqual((recent[0]["name"], recent[0]["text"], recent[0]["reply"]), ("老板", "断开", "设备已断开。"))
         self.assertEqual(self.names.asked, [])
@@ -1054,13 +1065,13 @@ class RemoteCase(WhackCase):
         self.put_flows([ROOM_SWITCH])
         self.connect(game)
         self.assertEqual(self.tell("动作"), "有这些动作（发名字就执行）：\n换房间")
-        self.assertEqual(self.tell("动作 回大厅"), "没有叫「回大厅」的动作，有这些：换房间。")
+        self.assertEqual(first(self.tell("动作 回大厅")), "没有叫「回大厅」的动作，有这些：换房间。")
         # 走一遍真的路：收消息的线程交进来，另一个线程做，做完再回一句
         self.remote.receive(said("换房间", msg_id="msg-1"))
         self.remote.receive(said("换房间", msg_id="msg-1"))  # 飞书把同一条又发了一遍
         replies = self.replies.wait(2)
-        self.assertEqual(replies[0], "开始执行动作「换房间」，做完告诉你。")
-        self.assertRegex(replies[1], r"^动作「换房间」做完了（[\d.]+ 秒）。$")
+        self.assertEqual(replies[0], "开始执行动作「换房间」，做完告诉你。")  # 还没做完：现在的情况接在做完的那一句后面
+        self.assertRegex(replies[1], r"^动作「换房间」做完了（[\d.]+ 秒）。\n现在的情况：\n设备连着，没在点击\n")
         self.assertEqual(self.replies.sent[0][0], MESSAGE_ID)
         self.assertEqual(game.rooms, 1)
         time.sleep(0.3)
@@ -1072,16 +1083,16 @@ class RemoteCase(WhackCase):
                 "steps": [{"kind": "wait", "ms": 5000}]}
         self.put_flows([slow])
         self.connect(FakeGame(script=[]))
-        self.assertEqual(self.tell("停止动作"), "没有正在执行的动作。")
+        self.assertEqual(first(self.tell("停止动作")), "没有正在执行的动作。")
         self.remote.receive(said("慢慢等", msg_id="a"))
         self.assertEqual(self.replies.wait(1), ["开始执行动作「慢慢等」，做完告诉你。"])
         self.wait_for(lambda status: status["flow"] is not None and status["flow"]["status"] == "running")
         self.remote.receive(said("慢慢等", msg_id="b"))  # 它还在做
         self.remote.receive(said("停止动作", msg_id="c"))
         replies = self.replies.wait(4)
-        self.assertEqual(replies[1], "没做成：动作「慢慢等」正在执行，请等它结束或先停止它")
-        self.assertEqual(replies[2], "已让动作「慢慢等」停下。")
-        self.assertEqual(replies[3], "动作「慢慢等」没做完：手动停止")
+        self.assertEqual(first(replies[1]), "没做成：动作「慢慢等」正在执行，请等它结束或先停止它")
+        self.assertEqual(first(replies[2]), "已让动作「慢慢等」停下。")
+        self.assertEqual(replies[3].split("\n")[:2], ["动作「慢慢等」没做完：手动停止", "现在的情况："])
 
     def test_an_answer_that_cannot_go_does_not_get_in_the_way(self) -> None:
         self.assertIsNone(self.remote.status()["unsent"])
@@ -1103,6 +1114,103 @@ class RemoteCase(WhackCase):
         self.assertEqual(len(self.replies.wait(3)), 3)
         self.assertTrue(wait_until(lambda: self.remote.status()["unsent"] is None))
 
+    # -- 回话发到群里 ------------------------------------------------------------------------
+
+    def group(self, **config) -> Outbox:
+        """通知那边填了群机器人的地址：回话交给它发到群里。"""
+        self.engine.notify.send = outbox = Outbox()
+        self.engine.notify.set_config(NotifyConfig(feishu_webhook=WEBHOOK, **config))
+        return outbox
+
+    def test_answers_go_to_the_group_when_its_robot_is_set(self) -> None:
+        outbox = self.group()
+        self.remote.receive(said("状态", msg_id="a"))
+        [(webhook, _, text)] = outbox.wait(1)
+        self.assertEqual(webhook, WEBHOOK)
+        # 群里看不出回的是哪一条：第一行写着
+        self.assertEqual(text.split("\n"), [f"{PREFIX}遥控：老板 发来「状态」", "没有连接设备",
+                                            "自动倍率关着：龙头 100（小怪 100、大怪 1,000 要开着才用）"])
+        self.assertTrue(wait_until(lambda: self.engine.notify.last is not None))
+        last = self.client.get("/api/whack/notify").json()["last"]
+        self.assertEqual((last["kind"], last["ok"]), ("reply", True))
+        self.assertEqual(self.replies.sent, [])  # 不在飞书的对话里再回一遍
+        self.assertIsNone(self.remote.status()["unsent"])
+        # 改了设置的：已设置成功，后面接着改好以后的情况
+        self.remote.receive(said("自动倍率 开", msg_id="b"))
+        lines = outbox.wait(2)[1][2].split("\n")
+        self.assertEqual(lines[:3], [f"{PREFIX}遥控：老板 发来「自动倍率 开」", "已设置成功：自动倍率打开了。", "现在的情况："])
+        self.assertIn("自动倍率开着：小怪 100，大怪 1,000，龙头 100", lines)
+        # 名单上没记名字、也问不到的：不写那一串 ID；太长的只留开头
+        self.remote.set_config(RemoteConfig(enabled=True, app_id="cli_app", app_secret="s3cret",
+                                            users=(RemoteUser("ou_li"),)))
+        self.remote.receive(said("哈" * 150, sender="ou_li", msg_id="c"))
+        self.assertEqual(outbox.wait(3)[2][2].split("\n")[0], f"{PREFIX}遥控：收到「{'哈' * 100}…」")
+        self.assertEqual(self.replies.sent, [])
+
+    def test_someone_not_allowed_shows_up_in_the_group(self) -> None:
+        outbox = self.group()
+        self.plug(FakeGame(script=[]))
+        self.remote.receive(said("连接", sender="ou_wang", msg_id="a"))
+        [(_, _, text)] = outbox.wait(1)
+        lines = text.split("\n")
+        self.assertEqual(lines[0], f"{PREFIX}遥控：小王 发来「连接」，不在允许的人里")
+        self.assertIn("在「允许的人」里点「允许」", lines[1])
+        self.assertEqual(self.status()["state"], "idle")  # 什么都没做
+
+    def test_the_word_when_an_action_is_done_goes_to_the_group_too(self) -> None:
+        self.put_flows([ROOM_SWITCH])
+        self.connect(FakeGame(script=[Spawn(0.2, 0, MOUSE, 999, lifetime=30)], door=DOOR, next_room=[]))
+        outbox = self.group()
+        self.remote.receive(said("换房间", msg_id="a"))
+        sent = outbox.wait(2, timeout=10.0)
+        self.assertEqual(sent[0][2], f"{PREFIX}遥控：老板 发来「换房间」\n开始执行动作「换房间」，做完告诉你。")
+        lines = sent[1][2].split("\n")
+        self.assertEqual(lines[0], f"{PREFIX}遥控：「换房间」的结果")
+        self.assertRegex(lines[1], r"^动作「换房间」做完了（[\d.]+ 秒）。$")
+        self.assertEqual(lines[2:4], ["现在的情况：", "设备连着，没在点击"])
+        self.assertEqual(self.replies.sent, [])
+
+    def test_with_answers_in_the_group_turned_off_they_go_under_the_message(self) -> None:
+        outbox = self.group(on_reply=False)
+        self.remote.receive(said("状态", msg_id="a"))
+        self.assertEqual(first(self.replies.wait(1)[0]), "没有连接设备")
+        self.assertEqual(self.replies.sent[0][0], MESSAGE_ID)
+        time.sleep(0.2)
+        self.assertEqual(outbox.sent, [])
+
+    def test_an_answer_the_group_robot_cannot_send_is_told_on_the_page(self) -> None:
+        outbox = self.group()
+        outbox.fail = "机器人的安全设置是「自定义关键词」"
+        self.remote.receive(said("帮助", msg_id="a"))
+        self.assertTrue(wait_until(lambda: self.remote.status()["unsent"] is not None))
+        self.assertEqual(self.remote.status()["unsent"]["error"], "机器人的安全设置是「自定义关键词」")
+        self.assertEqual(self.replies.sent, [])
+        # 之后发出去了一句：那条提醒就没了
+        outbox.fail = None
+        self.remote.receive(said("帮助", msg_id="b"))
+        self.assertTrue(wait_until(lambda: self.remote.status()["unsent"] is None))
+
+    def test_a_late_word_from_the_group_robot_for_a_link_that_is_gone_is_not_kept(self) -> None:
+        """群机器人还在发的时候关掉了遥控（或换了凭据）：那时的提醒清掉了，之后才说发不出去的那一句不再记。"""
+        outbox = self.group()
+        outbox.fail = "连不上飞书"
+        sending, gate = threading.Event(), threading.Event()
+        self.addCleanup(gate.set)
+
+        def slow(*message: str) -> None:
+            sending.set()
+            gate.wait(5.0)
+            outbox(*message)
+
+        self.engine.notify.send = slow
+        self.remote.receive(said("帮助", msg_id="a"))
+        self.assertTrue(sending.wait(5.0))
+        self.remote.set_config(RemoteConfig(app_id="cli_app", app_secret="s3cret", users=(BOSS,)))  # 关掉
+        gate.set()
+        self.engine.notify.close(2.0)  # 发完了，也告诉过遥控了
+        self.assertEqual(len(outbox.sent), 1)
+        self.assertIsNone(self.remote.status()["unsent"])
+
 
 class RemoteStakeCase(StakeCase):
     """倍率的几种指令：游戏里的那一档，和自动倍率用的那几档（参数）。"""
@@ -1119,18 +1227,22 @@ class RemoteStakeCase(StakeCase):
         return self.remote.handle(said(text))
 
     def test_the_stake_of_the_game(self) -> None:
-        self.assertEqual(self.tell("倍率 1万"), "没做成：请先连接设备")
+        self.assertEqual(first(self.tell("倍率 1万")), "没做成：请先连接设备")
         game = self.game([Spawn(0.5, 9, DOG, 999, lifetime=LONG)])
         self.connect(game)
         self.wait_for(lambda status: status["stake"]["sure"])
-        self.assertEqual(self.tell("倍率 123"), "倍率只能是 100、1,000、10,000、50,000、100,000、200,000。")
+        self.assertEqual(first(self.tell("倍率 123")), "倍率只能是 100、1,000、10,000、50,000、100,000、200,000。")
         self.assertIn("没看懂倍率是多少", self.tell("倍率 很大"))
         self.remote.receive(said("倍率 1万", msg_id="a"))
         replies = self.replies.wait(2)
-        self.assertEqual(replies, ["正在把游戏里的倍率调到 10,000，调好告诉你。", "游戏里的倍率调到 10,000 了。"])
+        self.assertEqual(replies[0], "正在把游戏里的倍率调到 10,000，调好告诉你。")
+        lines = replies[1].split("\n")
+        self.assertEqual(lines[:2], ["已设置成功：游戏里的倍率调到 10,000 了。", "现在的情况："])
+        self.assertIn("游戏里的倍率 10,000", lines)  # 调好以后的
         self.assertEqual(game.table.stake, 10_000)
         lines = self.tell("状态").split("\n")
-        self.assertIn("游戏里的倍率 10,000，自动倍率关着", lines)
+        self.assertIn("游戏里的倍率 10,000", lines)
+        self.assertIn("自动倍率关着：龙头 100（小怪 100、大怪 1,000 要开着才用）", lines)
         self.assertTrue(any(line.startswith("余额 ") for line in lines), lines)
         # 点击中：不能直接调，说了该怎么办
         self.fast()
@@ -1140,12 +1252,18 @@ class RemoteStakeCase(StakeCase):
         self.assertEqual(game.table.stake, 10_000)
 
     def test_the_stakes_that_the_automatic_stake_uses(self) -> None:
-        self.assertEqual(self.tell("大怪倍率 1万"),
-                         "大怪倍率改成了 10,000。（自动倍率现在关着，这一档暂时用不上；发「自动倍率 开」打开）")
+        lines = self.tell("大怪倍率 1万").split("\n")
+        self.assertEqual(lines[:2], ["已设置成功：大怪倍率改成了 10,000。（自动倍率现在关着，这一档暂时用不上；"
+                                     "发「自动倍率 开」打开）", "现在的情况："])
+        self.assertIn("自动倍率关着：龙头 100（小怪 100、大怪 10,000 要开着才用）", lines)  # 改好以后的
         self.assertEqual(self.engine.config.stake_boss, 10_000)
-        self.assertEqual(self.tell("自动倍率 开"), "自动倍率打开了。")
-        self.assertEqual(self.tell("小怪倍率 1000"), "小怪倍率改成了 1,000。")
-        self.assertEqual(self.tell("龙头倍率 1千"), "龙头倍率改成了 1,000。")
+        lines = self.tell("自动倍率 开").split("\n")
+        self.assertEqual(lines[:2], ["已设置成功：自动倍率打开了。", "现在的情况："])
+        self.assertIn("自动倍率开着：小怪 100，大怪 10,000，龙头 100", lines)
+        self.assertEqual(first(self.tell("小怪倍率 1000")), "已设置成功：小怪倍率改成了 1,000。")
+        lines = self.tell("龙头倍率 1千").split("\n")
+        self.assertEqual(lines[0], "已设置成功：龙头倍率改成了 1,000。")
+        self.assertIn("自动倍率开着：小怪 1,000，大怪 10,000，龙头 1,000", lines)
         config = self.client.get("/api/whack/config").json()["config"]
         self.assertEqual((config["stake_auto"], config["stake_low"], config["stake_boss"], config["stake_dragon"]),
                          (True, 1_000, 10_000, 1_000))
@@ -1153,7 +1271,7 @@ class RemoteStakeCase(StakeCase):
         self.assertTrue(self.tell("大怪倍率 100").startswith("没做成："))
         self.assertTrue(self.tell("小怪倍率 123").startswith("没做成："))
         self.assertEqual(self.engine.config.stake_boss, 10_000)
-        self.assertEqual(self.tell("自动倍率 关"), "自动倍率关掉了。")
+        self.assertEqual(first(self.tell("自动倍率 关")), "已设置成功：自动倍率关掉了。")
         self.assertFalse(self.engine.config.stake_auto)
 
 

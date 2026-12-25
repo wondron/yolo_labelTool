@@ -17,7 +17,7 @@ export {
 export { toWhackGainRow, toWhackGains, gainOf, gainSeconds, type WhackGainRow } from './gains'
 export {
   FEISHU_WEBHOOK_PREFIX, MAX_BOSS_NET_THRESHOLD, NOTIFY_KIND_LABELS, toWhackNotifyState, toNotifyPatch, webhookProblem, secretProblem,
-  sentText, clockText, type WhackNotify, type WhackNotifyKind, type WhackNotifySent, type WhackNotifyState,
+  sentText, clockText, repliesInGroup, type WhackNotify, type WhackNotifyKind, type WhackNotifySent, type WhackNotifyState,
 } from './notify'
 export {
   toWhackRemoteState, toWhackRemoteTry, toRemotePatch, appProblem, remoteUserText, linkText, unsentText, groupCommands,

@@ -434,6 +434,8 @@ class WhackEngine:
         self.notify = Notifier(self._files)
         # 用飞书发指令（遥控）：设置里开着就连着飞书收消息。这里只是建出来，等下面都备好了才开始收
         self.remote = Remote(self._files, self)
+        # 遥控的回话：通知那边要（填了群机器人的地址、「遥控的回话」开着）就由群机器人发到群里，不然回在消息下面
+        self.remote.relay = lambda text, done: self.notify.post("reply", text, done)
         # 动作，以及绑定它们的触发条件（列表的顺序是同时到期时的先后）
         self.flows: list[Flow]
         self.triggers: list[Trigger]
@@ -1193,7 +1195,7 @@ class WhackEngine:
 
     def brief(self) -> str:
         """现在的情况，几行字（飞书遥控的「状态」，app.services.whack.remote）：连没连设备、点没点，这一次（没在点时
-        是上一次）点击的数，游戏里的倍率，正在做的动作，页面上的那句提示。"""
+        是上一次）点击的数，游戏里的倍率，自动倍率开没开、用哪几档，正在做的动作，页面上的那句提示。"""
         with self._lock:
             run, session, latest, config = self._run, self._session, self._latest, self.config
             if run is None:
@@ -1211,11 +1213,19 @@ class WhackEngine:
                 lines.extend(self._tally(self._ended, "上一次点了"))
             if run is not None:
                 if run.hud_fits and run.hud.stake is not None:
-                    lines.append(f"游戏里的倍率 {run.hud.stake:,}，自动倍率{'开' if config.stake_auto else '关'}着")
+                    lines.append(f"游戏里的倍率 {run.hud.stake:,}")
                 if session is None and run.hud_fits and latest is not None:
                     balance = run.hud.balance_at(latest.frame.t)
                     if balance is not None:
                         lines.append(f"余额 {_money(balance)}")
+            # 改了自动倍率的几档（遥控能改）也看得到；关着时平时不动倍率，只有龙头照它那一档打
+            if config.stake_auto:
+                lines.append(f"自动倍率开着：小怪 {config.stake_low:,}，大怪 {config.stake_boss:,}，"
+                             f"龙头 {config.stake_dragon:,}")
+            else:
+                lines.append(f"自动倍率关着：龙头 {config.stake_dragon:,}（小怪 {config.stake_low:,}、"
+                             f"大怪 {config.stake_boss:,} 要开着才用）")
+            if run is not None:
                 if run.flow is not None:
                     lines.append(f"正在执行动作「{run.flow.flow.name}」")
                 if run.stake_job is not None:

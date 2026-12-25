@@ -1,8 +1,9 @@
 """用飞书给打地鼠发指令（遥控）：在飞书里给机器人发一句话，这边照着做，再回一句结果。
 
 机器人是飞书「企业自建应用」的机器人，用长连接收消息（app.clients.feishu_ws）：连接是这台电脑连出去的，
-不用公网地址；回话走开放接口（app.clients.feishu.App）。它和发通知用的群机器人（app.services.whack.notify）
-是两回事：那个只能发，这个能收。
+不用公网地址。它和发通知用的群机器人（app.services.whack.notify）是两回事：那个只能发，这个能收。回话：通知那边填了
+群机器人的地址、「遥控的回话」也开着（默认开）时交给群机器人发到群里，第一行写着回的是哪一句；不然走开放接口
+（app.clients.feishu.App）回在那条消息下面。会改变状态的指令，回话最后接上现在的情况（和「状态」回的一样）。
 
 谁的话才算数：设置里「允许的人」名单上的，按飞书给的 open_id 认人。名单外的人发来的一概不做，只记下
 最近一个，页面上可以点「允许」把他加进名单。默认关着。隔了两分钟以上才送到的指令不做（后端没开时发的「开始」，
@@ -54,6 +55,12 @@ _NAMES = 200  # 最多记这么多人的名字
 _RECENT = 20  # 留最近这么多条指令给页面看
 
 _STAKES_TEXT = "、".join(f"{stake:,}" for stake in STAKES)
+
+# 会改变状态的指令：回话最后接上现在的情况（「状态」回的那几行），做没做成都看得出来。执行动作、调游戏里的倍率
+# 要等结果：开始做了的，现在的情况接在做完的那一句后面
+_CHANGES = frozenset({"connect", "disconnect", "start", "stop", "estop", "cancel", "flow", "stake", "config_stake",
+                      "stake_auto"})
+_STATUS_HEAD = "现在的情况："
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,6 +357,9 @@ class _Wait:
 OpenLink = Callable[[str, str, Callable[[BotMessage], None], Callable[[str, str | None], None]], Any]
 Reply = Callable[[str, str], None]  # (回在哪一条消息下面, 文字)，发不出去抛 FeishuError
 NameOf = Callable[[str], str]  # 发的人的 open_id → 名字（飞书没给为空）；问不了抛 FeishuError
+Done = Callable[[str | None], None]  # 交给群机器人的一句发完了：发出去了为 None，没发出去是原因
+# (要发到群里的话, 发完了告诉谁) → 群机器人接了没有：没填地址、「遥控的回话」关着、排不下时为 False，照旧回在消息下面
+Relay = Callable[[str, Done], bool]
 
 
 def _open_link(app_id: str, app_secret: str, on_message: Callable[[BotMessage], None],
@@ -392,6 +402,8 @@ class Remote:
         self.reply: Reply = lambda reply_to, text: self._api().reply_text(reply_to, text)
         self.name_of: NameOf = lambda sender_id: self._api().user_name(sender_id)
         self.clock: Callable[[], float] = time.time
+        # 回话交给发通知的群机器人（引擎接到 Notifier 上）；没接的时候都回在消息下面
+        self.relay: Relay = lambda text, done: False
 
     # -- 设置和状态 --------------------------------------------------------------------------
 
@@ -515,12 +527,19 @@ class Remote:
                     return
             try:
                 if message is not None:
-                    self._say(message, self.handle(message))
+                    reply, head = self._handle(message)
+                    self._say(message, reply, head)
                 self._follow_up()
             except Exception:
                 logger.exception("遥控：处理一条消息时出错")
 
-    def _say(self, message: BotMessage, text: str) -> None:
+    def _say(self, message: BotMessage, text: str, head: str) -> None:
+        """把一句回话发出去。群机器人接（通知那边填了地址、「遥控的回话」开着）就发到群里：群里看不出回的是哪一条，
+        所以第一行是 head，说回的是哪一句；不接就回在那条消息下面。发不出去只记下来给页面提醒，不影响别的。"""
+        with self._lock:
+            token = self._token
+        if self.relay(f"遥控：{head}\n{text}", lambda error: self._relayed(token, error)):
+            return
         try:
             self.reply(message.reply_to, text)
         except FeishuError as exc:
@@ -530,6 +549,14 @@ class Remote:
             return
         with self._lock:
             self._unsent = None
+
+    def _relayed(self, token: int, error: str | None) -> None:
+        """群机器人发完了交过去的一句（在发通知的线程里调）：没发出去和回不出去一样给页面提醒，发出去了就不提了。
+        没发出去的原因通知那边已经记进日志了。"""
+        with self._lock:
+            if token != self._token:
+                return  # 这期间关掉过遥控或换了凭据：那时的提醒已经清掉，不再记旧连接的
+            self._unsent = None if error is None else Unsent(_now(), error)
 
     def _api(self) -> feishu.App:
         """现在这组凭据的应用；凭据换了就换一个新的（调接口用的 token 跟着凭据走）。"""
@@ -564,27 +591,36 @@ class Remote:
 
     def handle(self, message: BotMessage) -> str:
         """照这条消息做，返回要回的话。名单外的人、隔得太久的、不是文字的不做。"""
+        return self._handle(message)[0]
+
+    def _handle(self, message: BotMessage) -> tuple[str, str]:
+        """照这条消息做：(要回的话, 发到群里时第一行写的「回的是哪一句」)。"""
         config = self.config
         allowed = next((user for user in config.users if user.id == message.sender_id), None)
         # 名单上记着名字的不用再问
         name = allowed.name if allowed is not None and allowed.name else self._name(message.sender_id)
         who = name or message.sender_id
+        said = _quoted(message)
         if allowed is None:
             with self._lock:
                 self._pending = Pending(message.sender_id, name, _now())
             logger.info("遥控：%s 不在允许的人里，发来的消息没有执行", who)
-            return "还没有允许你给来财发指令。请在电脑上打开「来财飞书」页，在「允许的人」里点「允许」。"
+            return ("还没有允许你给来财发指令。请在电脑上打开「来财飞书」页，在「允许的人」里点「允许」。",
+                    f"{who} 发来{said}，不在允许的人里")
+        # 允许的人问不到名字时不写那一串 ID：名单上多半只有自己
+        head = f"{name} 发来{said}" if name else f"收到{said}"
         if message.kind != "text" or not message.text:
-            return "只认文字指令。发「帮助」看有哪些。"
+            return "只认文字指令。发「帮助」看有哪些。", head
         if message.created_ms is not None:
             age = self.clock() - message.created_ms / 1000
             if age > STALE_S:
                 logger.info("遥控：%s 发来的 %r 晚到了 %d 秒，没有执行", who, message.text, age)
                 return self._heard(who, message.text,
-                                   f"这条指令是 {_ago(age)}前发的，隔得太久，没有执行；还要做的话再发一次。")
+                                   f"这条指令是 {_ago(age)}前发的，隔得太久，没有执行；还要做的话再发一次。"), head
         engine = self._engine
         command = parse(message.text, [flow.name for flow in engine.flows])
         logger.info("遥控：%s 发来 %r（%s）", who, message.text, _KIND_TEXT.get(command.kind, command.kind))
+        waits = len(self._waits)
         try:
             reply = self._do(command, message)
         except errors.AppError as exc:
@@ -592,7 +628,19 @@ class Remote:
         except Exception:
             logger.exception("遥控：执行 %r 时出错", message.text)
             reply = "出错了，没做成；详情在后端日志里。"
-        return self._heard(who, message.text, reply)
+        # 开始做了、要等结果的（动作、调游戏里的倍率），现在的情况接在做完的那一句后面
+        if command.kind in _CHANGES and len(self._waits) == waits:
+            reply = self._with_status(reply)
+        return self._heard(who, message.text, reply), head
+
+    def _with_status(self, text: str) -> str:
+        """一句结果，后面接上现在的情况（「状态」回的那几行）。"""
+        try:
+            status = self._engine.brief()
+        except Exception:
+            logger.exception("遥控：写现在的情况时出错")
+            return text
+        return f"{text}\n{_STATUS_HEAD}\n{status}"
 
     def _heard(self, who: str, text: str, reply: str) -> str:
         with self._lock:
@@ -608,7 +656,7 @@ class Remote:
             return engine.brief()
         if kind == "connect":
             engine.connect()
-            return "设备连上了。\n" + engine.brief()
+            return "设备连上了。"
         if kind == "disconnect":
             engine.disconnect()
             return "设备已断开。"
@@ -638,9 +686,10 @@ class Remote:
             return self._set_stake(int(arg), message)
         if kind == "config_stake":
             name, value = arg
-            return self._set_config(f"{_said_field(name)}改成了 {value:,}。", **{name: value})
+            return self._set_config(f"已设置成功：{_said_field(name)}改成了 {value:,}。", **{name: value})
         if kind == "stake_auto":
-            return self._set_config("自动倍率打开了。" if arg else "自动倍率关掉了。", stake_auto=bool(arg))
+            return self._set_config("已设置成功：自动倍率打开了。" if arg else "已设置成功：自动倍率关掉了。",
+                                    stake_auto=bool(arg))
         if kind == "bad_amount":
             return f"没看懂倍率是多少。写成「倍率 5万」或「倍率 50000」这样；能用的档位：{_STAKES_TEXT}。"
         return f"没看懂「{str(arg)[:30]}」。发「帮助」看有哪些指令。"
@@ -690,7 +739,7 @@ class Remote:
         for wait in self._waits:
             outcome = _flow_outcome(wait, snapshot) if wait.kind == "flow" else _stake_outcome(wait, snapshot)
             if outcome is not None:
-                self._say(wait.message, outcome)
+                self._say(wait.message, self._with_status(outcome), f"{_quoted(wait.message)}的结果")
             elif time.monotonic() < wait.deadline:
                 waiting.append(wait)
         self._waits = waiting
@@ -698,6 +747,14 @@ class Remote:
 
 def _said_field(name: str) -> str:
     return next(said for said, field in STAKE_FIELDS.items() if field == name)
+
+
+def _quoted(message: BotMessage) -> str:
+    """发到群里的那一行里怎么写收到的这一句：「原话」（太长的只留开头），不是文字的说一声。"""
+    text = " ".join(message.text.split())
+    if message.kind != "text" or not text:
+        return "一条不是文字的消息"
+    return f"「{text[:_HEARD_TEXT]}{'…' if len(text) > _HEARD_TEXT else ''}」"
 
 
 def _flow_outcome(wait: _Wait, snapshot: dict[str, Any]) -> str | None:
@@ -711,7 +768,7 @@ def _flow_outcome(wait: _Wait, snapshot: dict[str, Any]) -> str | None:
             if entry.get("status") == "done":
                 return f"动作「{wait.label}」做完了（{entry.get('elapsed_s', 0):g} 秒）。"
             return f"动作「{wait.label}」没做完：{entry.get('error') or '被停下了'}"
-    return f"动作「{wait.label}」没有做完（发「状态」看看现在的情况）。"
+    return f"动作「{wait.label}」没有做完。"
 
 
 def _stake_outcome(wait: _Wait, snapshot: dict[str, Any]) -> str | None:
@@ -723,6 +780,6 @@ def _stake_outcome(wait: _Wait, snapshot: dict[str, Any]) -> str | None:
         ours = entry.get("origin") == "manual" and entry.get("target") == wait.key
         if ours and entry.get("started_at", "") >= wait.since:
             if entry.get("status") == "done":
-                return f"游戏里的倍率调到 {wait.key:,} 了。"
+                return f"已设置成功：游戏里的倍率调到 {wait.key:,} 了。"
             return f"倍率没调成：{entry.get('error') or '被停下了'}"
-    return f"倍率没有调成 {wait.key:,}（发「状态」看看现在的情况）。"
+    return f"倍率没有调成 {wait.key:,}。"

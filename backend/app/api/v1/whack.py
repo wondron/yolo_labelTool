@@ -259,7 +259,8 @@ def _notify_response(state: ApplicationState) -> WhackNotifyResponse:
 
 
 @router.get("/api/whack/notify", response_model=WhackNotifyResponse, summary="Read where messages are sent",
-            description="通知的设置：大怪盈亏达标、自动停止点击、点击中出错或设备断开时，往飞书群的自定义机器人发一条消息。"
+            description="通知的设置：大怪盈亏达标、自动停止点击、点击中出错或设备断开时，往飞书群的自定义机器人发一条消息；"
+                        "on_reply 开着时，遥控（/api/whack/remote）收到指令后的回话也由它发到群里。"
                         "存在数据目录的 notify.json 里，和可调参数分开（恢复默认参数不动它）。")
 def get_notify(state: StateDep) -> WhackNotifyResponse:
     return _notify_response(state)
@@ -319,7 +320,9 @@ def _remote_response(state: ApplicationState) -> WhackRemoteResponse:
 @router.get("/api/whack/remote", response_model=WhackRemoteResponse, summary="Read the remote control by Feishu",
             description="飞书遥控的设置和现在的情况：在飞书里给机器人发一句话（「开始」「停止」「换房间」「倍率 5万」…），"
                         "后端照着做再回一句。机器人是飞书「企业自建应用」的机器人（用长连接收消息），和发通知的群机器人"
-                        "不是一个。只有 users 里的人发的才做。存在数据目录的 remote.json 里，和可调参数分开。")
+                        "不是一个。回话：通知（/api/whack/notify）填了群机器人的地址、on_reply 开着时由群机器人发到群里，"
+                        "第一行写着回的是哪一句，不然回在那条消息下面；会改变状态的指令，回话最后接上现在的情况。"
+                        "只有 users 里的人发的才做。存在数据目录的 remote.json 里，和可调参数分开。")
 def get_remote(state: StateDep) -> WhackRemoteResponse:
     return _remote_response(state)
 

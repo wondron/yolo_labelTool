@@ -1,6 +1,7 @@
 """把打地鼠的事发到手机上：现在只有飞书群的自定义机器人（app.clients.feishu）。
 
-发什么由引擎定（大怪盈亏达标、自动停止、点击中出错），这里管设置和发送。设置在数据目录的 notify.json 里，和可调参数
+发什么由引擎定（大怪盈亏达标、自动停止、点击中出错），遥控收到指令后的回话由 app.services.whack.remote
+交过来（「遥控的回话」开着时），这里管设置和发送。设置在数据目录的 notify.json 里，和可调参数
 （config.json）分开存：恢复默认参数不会把地址清掉，改参数的日志里也不会出现地址和密钥。发送：消息进队列，
 一个线程挨个发，循环的线程从不等网络，也不等磁盘（存设置时不占它要拿的那把锁）；发不出去只记日志和「最近一次」
 的结果，不影响点击。那个线程从填了地址起就开着，连飞书要用的东西它先备好，不留到点击中第一条消息时才做。
@@ -29,13 +30,17 @@ MAX_SECRET = 200
 MAX_BOSS_NET_THRESHOLD = 1_000_000
 _QUEUED = 20  # 最多排这么多条没发的：再多的不要
 
-# boss_net：大怪盈亏达标；stop：自动停止；error：点击中出错、设备断开；test：页面上点的「发一条测试」
-Kind = Literal["boss_net", "stop", "error", "test"]
+# boss_net：大怪盈亏达标；stop：自动停止；error：点击中出错、设备断开；reply：遥控收到指令后回的话；
+# test：页面上点的「发一条测试」
+Kind = Literal["boss_net", "stop", "error", "reply", "test"]
 # 写日志用的说法
 _KIND_TEXT: dict[str, str] = {
-    "boss_net": "大怪盈亏提醒", "stop": "自动停止总结", "error": "出错通知", "test": "测试消息",
+    "boss_net": "大怪盈亏提醒", "stop": "自动停止总结", "error": "出错通知", "reply": "遥控的回话", "test": "测试消息",
 }
+# 这两种可能一下子来很多条：排的时候给本场总结、出错通知留一个位置
+_SPARING: tuple[Kind, ...] = ("boss_net", "reply")
 Send = Callable[[str, str, str], None]  # (Webhook 地址, 签名密钥, 消息)，发不出去抛 FeishuError
+Done = Callable[[str | None], None]  # 一条消息发完以后：发出去了为 None，没发出去是原因
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,13 +50,14 @@ class NotifyConfig:
     on_stop: bool = True  # 自动停止后发本场总结
     on_error: bool = True  # 点击中出了错、设备断开了发一条
     boss_net_threshold: int = 0  # 本次大怪盈亏每多赚或多亏这么多就提醒一次，0 关闭
+    on_reply: bool = True  # 遥控收到指令后，回话发到这个群里（这时不在飞书的对话里回）
 
     def wants(self, kind: Kind) -> bool:
         if not self.feishu_webhook:
             return False
         if kind == "boss_net":
             return self.boss_net_threshold > 0
-        return {"stop": self.on_stop, "error": self.on_error}.get(kind, True)
+        return {"stop": self.on_stop, "error": self.on_error, "reply": self.on_reply}.get(kind, True)
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
@@ -144,7 +150,7 @@ class Notifier:
         self._saving = threading.Lock()  # 存设置一次只做一个
         self._config = notify_from_json(files.load_notify())
         self._last: Sent | None = None
-        self._queue: queue.Queue[tuple[Kind, str, str, str] | None] = queue.Queue(maxsize=_QUEUED)
+        self._queue: queue.Queue[tuple[Kind, str, str, str, Done | None] | None] = queue.Queue(maxsize=_QUEUED)
         self._thread: threading.Thread | None = None
         # 可替换（测试）：怎么把一条消息发出去；发消息的线程一开起来先备好什么
         self.send: Send = feishu.send_text
@@ -173,24 +179,26 @@ class Notifier:
                 if config.feishu_webhook:
                     self._start()  # 现在就开：等点击中来了第一条消息再开，循环的线程要等它起来
         # 地址和密钥不进日志
-        logger.info("通知设置已更改：飞书地址%s%s，自动停止时%s，出错时%s",
+        logger.info("通知设置已更改：飞书地址%s%s，自动停止时%s，出错时%s，遥控的回话%s",
                     "已填" if config.feishu_webhook else "没填", "（带签名）" if config.feishu_secret else "",
-                    "通知" if config.on_stop else "不通知", "通知" if config.on_error else "不通知")
+                    "通知" if config.on_stop else "不通知", "通知" if config.on_error else "不通知",
+                    "发到群里" if config.on_reply else "不发到群里")
         if before.feishu_webhook and not config.feishu_webhook:
             logger.info("通知：飞书地址清空了，之后不再发")
 
-    def post(self, kind: Kind, text: str) -> bool:
+    def post(self, kind: Kind, text: str, done: Done | None = None) -> bool:
         """排一条消息去发，马上返回（从不等网络，也不等磁盘）：设置里要这一种、也排得上为 True。text 不用带消息前缀。
+        done：发完以后在发消息的线程里告诉它结果（发出去了为 None，没发出去是原因）；没排上、返回 False 时不调它。
         循环的线程是在引擎的锁里调它的。"""
         with self._lock:
             config = self._config
             if not config.wants(kind):
                 return False
-            # 盈亏提醒可能密集到达，留一个位置给本场总结或异常通知。
-            queued = not (kind == "boss_net" and self._queue.qsize() >= _QUEUED - 1)
+            # 盈亏提醒、遥控的回话可能密集到达，留一个位置给本场总结或异常通知。
+            queued = not (kind in _SPARING and self._queue.qsize() >= _QUEUED - 1)
             if queued:
                 try:
-                    self._queue.put_nowait((kind, config.feishu_webhook, config.feishu_secret, PREFIX + text))
+                    self._queue.put_nowait((kind, config.feishu_webhook, config.feishu_secret, PREFIX + text, done))
                 except queue.Full:
                     queued = False
             if queued:
@@ -235,13 +243,20 @@ class Notifier:
             item = self._queue.get()
             if item is None:
                 return
-            kind, webhook, secret, text = item
+            kind, webhook, secret, text, done = item
+            error: str | None = None
             try:
                 self._send(kind, webhook, secret, text)
-            except FeishuError:
-                pass  # 记过了（_send）：发不出去不影响别的
+            except FeishuError as exc:
+                error = exc.detail  # 记过了（_send）：发不出去不影响别的
             except Exception:
                 logger.exception("通知：发消息时出错")
+                error = "发消息时出错，详情在后端日志里"
+            if done is not None:
+                try:
+                    done(error)
+                except Exception:
+                    logger.exception("通知：发完以后告诉交来这条消息的一方时出错")
 
     def _send(self, kind: Kind, webhook: str, secret: str, text: str) -> None:
         try:

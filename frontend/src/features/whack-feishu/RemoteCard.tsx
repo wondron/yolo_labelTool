@@ -12,8 +12,8 @@ const LINK_TONES: Readonly<Record<WhackRemoteState['link']['state'], Tone>> = {
   off: 'off', connecting: 'busy', connected: 'on', failed: 'bad',
 }
 
-/** 每一步怎么做；第三步看连接现在怎么样。 */
-function stepDetail(index: number, state: WhackRemoteState): ReactNode {
+/** 每一步怎么做；第三步看连接现在怎么样。inGroup：回话由「通知」的群机器人发到群里。 */
+function stepDetail(index: number, state: WhackRemoteState, inGroup: boolean | undefined): ReactNode {
   switch (index) {
     case 0:
       return (
@@ -52,8 +52,8 @@ function stepDetail(index: number, state: WhackRemoteState): ReactNode {
             <li>「版本管理与发布」里创建版本并发布。</li>
           </ol>
           <p>
-            {'然后在飞书里搜到这个机器人，给它发一句「状态」。第一次它会回「还没有允许你」，这时下面「允许的人」里会出现你，'
-              + '点「允许」；以后你发的才算数。'}
+            {`然后在飞书里搜到这个机器人，给它发一句「状态」。第一次它会回「还没有允许你」${inGroup ? '（回在「通知」的群里）' : ''}，`
+              + '这时下面「允许的人」里会出现你，点「允许」；以后你发的才算数。'}
           </p>
         </>
       )
@@ -62,12 +62,15 @@ function stepDetail(index: number, state: WhackRemoteState): ReactNode {
 
 /**
  * 「遥控」：在飞书里给机器人发一句话（「开始」「停止」「换房间」「倍率 5万」…），这台电脑照着做再回一句。机器人是飞书
- * 「企业自建应用」的机器人（用长连接收消息），和发通知的群机器人不是一个。凭据要点「保存」；开关、允许和移除点了就生效。
+ * 「企业自建应用」的机器人（用长连接收消息），和发通知的群机器人不是一个；回话默认交给群机器人发到群里（「通知」那里设）。
+ * 凭据要点「保存」；开关、允许和移除点了就生效。
  * 只有「允许的人」发的才做：第一次发会被拒绝，这里出现他（应用能问到名字时是名字，不然是一串 ID），点「允许」。
  */
-export function RemoteCard({ state, onState }: {
+export function RemoteCard({ state, onState, repliesInGroup }: {
   state: WhackRemoteState
   onState: (next: WhackRemoteState) => void
+  /** 回话由「通知」的群机器人发到群里（true），还是回在和机器人的对话里（false）；不知道（通知还没读到、旧后端）为 undefined。 */
+  repliesInGroup?: boolean
 }) {
   // 改了、还没保存的：没动过为 null
   const [idEdit, setIdEdit] = useState<string | null>(null)
@@ -180,7 +183,7 @@ export function RemoteCard({ state, onState }: {
                       {step.title}
                       {step.state === 'done' && <span className="fs-sr">（做完了）</span>}
                     </strong>
-                    {(step.state === 'now' || settled) && stepDetail(index, state)}
+                    {(step.state === 'now' || settled) && stepDetail(index, state, repliesInGroup)}
                   </div>
                 </li>
               ))}
@@ -227,6 +230,13 @@ export function RemoteCard({ state, onState }: {
               </button>
             )}
           </div>
+        )}
+        {saved.enabled && repliesInGroup !== undefined && (
+          <p className="fs-note fs-replies">
+            {repliesInGroup
+              ? '回话由「通知」的群机器人发到群里，第一行写着回的是哪一句；不在和机器人的对话里回。'
+              : '回话回在和机器人的对话里。想发到群里：在「通知」里填群机器人的地址，打开「遥控收到指令时」。'}
+          </p>
         )}
         {saved.enabled && state.unsent && (
           <p className="fs-unsent" role="status">{unsentText(state.unsent)}</p>

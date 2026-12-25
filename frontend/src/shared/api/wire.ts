@@ -1666,10 +1666,12 @@ export interface WhackNotifyWire {
   on_error: boolean
   /** 大怪盈亏每多赚或多亏一个阈值就通知，0 关闭。旧后端没有。 */
   boss_net_threshold?: number
+  /** 遥控收到指令后，回话由这个群机器人发到群里（第一行写着回的是哪一句），这时不在飞书的对话里回。旧后端没有。 */
+  on_reply?: boolean
 }
 
-/** boss_net：大怪盈亏提醒；stop：自动停止；error：点击中出错；test：测试消息。 */
-export type WhackNotifyKindWire = 'boss_net' | 'stop' | 'error' | 'test'
+/** boss_net：大怪盈亏提醒；stop：自动停止；error：点击中出错；reply：遥控的回话；test：测试消息。 */
+export type WhackNotifyKindWire = 'boss_net' | 'stop' | 'error' | 'reply' | 'test'
 
 /** 一次发送的结果。 */
 export interface WhackNotifySentWire {

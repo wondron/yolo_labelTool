@@ -5,7 +5,7 @@ import { asCount, asOneOf, asText, untrusted } from '../../shared/lib'
 
 /**
  * 把来财的事发到手机上（后端 app/services/whack/notify.py）：大怪盈亏达标、自动停止、点击中出错或设备断开时，往飞书群的
- * 自定义机器人发一条消息。设置和可调参数分开存，恢复默认参数不动它。
+ * 自定义机器人发一条消息；遥控收到指令后的回话也可以由它发到群里。设置和可调参数分开存，恢复默认参数不动它。
  */
 
 export interface WhackNotify {
@@ -19,14 +19,16 @@ export interface WhackNotify {
   onError: boolean
   /** 本次大怪盈亏每多赚或多亏一个阈值就提醒一次，0 关闭。旧后端没有这一项。 */
   bossNetThreshold?: number
+  /** 遥控收到指令后，回话发到这个群里（这时不在飞书的对话里回）。旧后端没有这一项。 */
+  onReply?: boolean
 }
 
 export type WhackNotifyKind = WhackNotifyKindWire
 
-const KINDS: readonly WhackNotifyKind[] = ['boss_net', 'stop', 'error', 'test']
+const KINDS: readonly WhackNotifyKind[] = ['boss_net', 'stop', 'error', 'reply', 'test']
 
 export const NOTIFY_KIND_LABELS: Readonly<Record<WhackNotifyKind, string>> = {
-  boss_net: '大怪盈亏提醒', stop: '自动停止的消息', error: '出错的消息', test: '测试消息',
+  boss_net: '大怪盈亏提醒', stop: '自动停止的消息', error: '出错的消息', reply: '遥控的回话', test: '测试消息',
 }
 
 /** 一次发送的结果。 */
@@ -68,6 +70,7 @@ export function toWhackNotifyState(value: unknown): WhackNotifyState | null {
     !body || !notify || typeof notify.feishu_webhook !== 'string' || typeof notify.feishu_secret !== 'string'
     || typeof notify.on_stop !== 'boolean' || typeof notify.on_error !== 'boolean'
     || threshold === null || (threshold !== undefined && threshold > MAX_BOSS_NET_THRESHOLD)
+    || (notify.on_reply !== undefined && typeof notify.on_reply !== 'boolean')
   ) {
     return null
   }
@@ -76,7 +79,7 @@ export function toWhackNotifyState(value: unknown): WhackNotifyState | null {
   return {
     notify: {
       feishuWebhook: notify.feishu_webhook, feishuSecret: notify.feishu_secret,
-      onStop: notify.on_stop, onError: notify.on_error, bossNetThreshold: threshold,
+      onStop: notify.on_stop, onError: notify.on_error, bossNetThreshold: threshold, onReply: notify.on_reply,
     },
     last,
   }
@@ -89,7 +92,13 @@ export function toNotifyPatch(patch: Partial<WhackNotify>): WhackNotifyPatchWire
   if (patch.onStop !== undefined) body.on_stop = patch.onStop
   if (patch.onError !== undefined) body.on_error = patch.onError
   if (patch.bossNetThreshold !== undefined) body.boss_net_threshold = patch.bossNetThreshold
+  if (patch.onReply !== undefined) body.on_reply = patch.onReply
   return body
+}
+
+/** 遥控的回话是不是由群机器人发到群里：填了地址、「遥控的回话」开着。旧后端没有这一项，回话都回在消息下面。 */
+export function repliesInGroup(notify: WhackNotify): boolean {
+  return notify.feishuWebhook !== '' && notify.onReply === true
 }
 
 /** 填的地址为什么不是飞书机器人的 Webhook；空着（不发）和填对了为 null。和后端查的一样。 */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  FEISHU_WEBHOOK_PREFIX, secretProblem, sentText, toNotifyPatch, toWhackNotifyState, webhookProblem,
+  FEISHU_WEBHOOK_PREFIX, repliesInGroup, secretProblem, sentText, toNotifyPatch, toWhackNotifyState, webhookProblem,
 } from './notify'
 
 const WEBHOOK = `${FEISHU_WEBHOOK_PREFIX}0123abcd-4567-89ab-cdef-0123456789ab`
@@ -36,6 +36,24 @@ describe('通知的设置', () => {
     for (const value of [true, -1, 0.1, '100', 1_000_001]) {
       expect(toWhackNotifyState({ notify: { ...NOTIFY, boss_net_threshold: value } })).toBeNull()
     }
+  })
+
+  it('reads whether the answers of the remote control go to the group, which an older backend does not have', () => {
+    const state = toWhackNotifyState({
+      notify: { ...NOTIFY, on_reply: true }, last: { at: '2026-12-25T10:05:00', kind: 'reply', ok: true },
+    })
+    expect(state?.notify.onReply).toBe(true)
+    expect(state?.last && sentText(state.last)).toBe('12-25 10:05 遥控的回话已发出')
+    expect(state && repliesInGroup(state.notify)).toBe(true)
+    expect(toWhackNotifyState({ notify: { ...NOTIFY, on_reply: false } })?.notify.onReply).toBe(false)
+    // 旧后端：没有这一项，回话都回在消息下面
+    const older = toWhackNotifyState({ notify: NOTIFY })
+    expect(older?.notify.onReply).toBeUndefined()
+    expect(older && repliesInGroup(older.notify)).toBe(false)
+    // 地址空着：开着也发不到群里
+    expect(repliesInGroup({ feishuWebhook: '', feishuSecret: '', onStop: true, onError: true, onReply: true })).toBe(false)
+    expect(toWhackNotifyState({ notify: { ...NOTIFY, on_reply: 'yes' } })).toBeNull()
+    expect(toNotifyPatch({ onReply: false })).toEqual({ on_reply: false })
   })
 
   it('does without the last message when it cannot be read, not without the settings', () => {

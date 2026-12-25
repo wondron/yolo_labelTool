@@ -17,10 +17,12 @@ export function notifySummary({ notify, last }: WhackNotifyState): Summary {
   if (notify.feishuWebhook === '') {
     return { tone: 'off', label: '没设置', detail: '填了群机器人的 Webhook 地址才会发。' }
   }
-  const when = [notify.onStop ? '自动停止' : null, notify.onError ? '出错或断开' : null].filter(Boolean).join('、')
+  const when = [
+    notify.onStop ? '自动停止' : null, notify.onError ? '出错或断开' : null, notify.onReply ? '遥控收到指令' : null,
+  ].filter(Boolean).join('、')
   const threshold = notify.bossNetThreshold
   if (!when && !threshold) {
-    return { tone: 'warn', label: '地址填了，但不会发', detail: '没有设置盈亏提醒，两个通知开关也都关着。' }
+    return { tone: 'warn', label: '地址填了，但不会发', detail: '没有设置盈亏提醒，「什么时候发」的开关也都关着。' }
   }
   if (last && !last.ok) return { tone: 'bad', label: '最近一次没发出去', detail: sentText(last) }
   const label = threshold
