@@ -11,7 +11,8 @@ import { ShuffleCard } from './ShuffleCard'
 import {
   RESULT_CAVEAT, RESULT_FIRES_TITLE, RESULT_HOW_TITLE, RESULT_NO_RULES, RESULT_READING, RESULT_SERIES, RESULT_STALE,
   RESULT_TITLE, SERIES_TITLES, SHUFFLE_BUSY, SHUFFLE_CHART_HEIGHT, SHUFFLE_FOOTNOTE, SHUFFLE_INTRO, SHUFFLE_STALE,
-  SHUFFLE_TITLE, SHUFFLE_WAIT, fireLines, fixHint, howLines, resultClaims, resultGuide, resultState, resultTable, sessionTitle,
+  SHUFFLE_TITLE, SHUFFLE_WAIT, fireLines, fixHint, howLines, noRulesText, resultClaims, resultGuide, resultState, resultTable,
+  seriesTitle, sessionTitle,
   shuffleBlocked, shuffleButton, shuffleChart, shuffleDrift, shuffleFlat, shuffleNote, shuffleOutdated, shufflePlotted,
   shuffleScope, shuffleSeed, shuffleSentence, shuffleSpread, shuffleVerdict, stopReason, stopText,
 } from './result'
@@ -106,7 +107,7 @@ const RULES: readonly ReplayRule[] = [
 function planOf(patch: Partial<ReplayPlan> = {}): ReplayPlan {
   return {
     id: 'p-test', name: '超时升一档', base: 50_000, floor: 10_000, cap: 200_000, bankroll: 100, stopGainWan: 0,
-    stopLossWan: 0, rules: RULES,
+    stopGainPct: 0, stopLossWan: 0, chase: 0, rules: RULES,
     ...patch,
   }
 }
@@ -204,6 +205,17 @@ describe('重放结果：表', () => {
   it('列的先后是实际、只用起始档、规则下，每一列都有说明', () => {
     expect(RESULT_SERIES).toEqual(['actual', 'base', 'rule'])
     for (const series of RESULT_SERIES) expect(SERIES_TITLES[series].length).toBeGreaterThan(0)
+  })
+
+  it('方案会追分时，「只用起始档」和「规则下」的说明说追分照加；不追分时照旧', () => {
+    const chase = planOf({ chase: 800, stopGainWan: 3500 })
+    expect(seriesTitle('actual', chase)).toBe(SERIES_TITLES.actual)
+    expect(seriesTitle('base', chase)).toBe('同一个方案去掉规则：归规则管的点击用起始档、追分照加，别的照实际')
+    expect(seriesTitle('rule', chase)).toBe('归规则管的点击换成规则要的档、追分照加，别的照实际')
+    // 没填追分、没设「赚了就停」（没有目标不追）、不套规则：和原来一样
+    for (const plan of [PLAN, planOf({ chase: 800 }), null]) {
+      for (const series of RESULT_SERIES) expect(seriesTitle(series, plan)).toBe(SERIES_TITLES[series])
+    }
   })
 
   it('不套规则：只有实际一列，六行', () => {
@@ -417,6 +429,21 @@ describe('重放结果：这是怎么算的', () => {
       '奖励 = 倍数 × 打掉那一下的档。',
       '这一场余额的变化里有 −500万 不在大怪的账上（小怪、龙头、没记下的奖励、对不上的几下）。',
     ])
+  })
+
+  it('方案填了追分：「只用起始档」也带着追分，再加一条讲追分；没有目标时说没追', () => {
+    const both = howLines(ruled(), planOf({ chase: 800, stopGainWan: 3500, stopGainPct: 18 }))
+    expect(both[1]).toBe('「只用起始档」是同一个方案去掉规则：归规则管的点击用起始档，追分照加。「规则下」和它的差才是规则带来的；'
+      + '和「实际」的差里还有档位大小不一样的那一份。')
+    expect(both[2]).toBe('追分：离「赚到 3,500 万」和「赚到本金的 18%」里近的那一条还差的金币至少是倍率的 800 倍时往上加档，'
+      + '和实时点击时一样；差多少按重放账上的余额算，前面换了档，后面追不追也跟着变。实际打的时候点击中改过的设置这里看不到。')
+    expect(howLines(ruled(), planOf({ chase: 300, stopGainWan: 500 }))[2]).toContain('追分：离「赚到 500 万」还差的金币至少是倍率的 300 倍时')
+    expect(howLines(ruled(), planOf({ chase: 300, stopGainPct: 18 }))[2]).toContain('追分：离「赚到本金的 18%」还差的金币')
+    expect(howLines(ruled(), planOf({ chase: 800 }))[2]).toBe('追分填了 800 倍，可这个方案没设「赚了就停」，没有目标，所以没追。')
+    expect(howLines(ruled(), planOf({ chase: 800 }))[1]).toContain('归规则管的点击一直用起始档')
+    // 没填追分：没有这一条
+    expect(howLines(ruled(), PLAN).some(line => line.includes('追分'))).toBe(false)
+    expect(howLines(plain(), planOf({ chase: 800, stopGainWan: 3500 })).some(line => line.includes('追分'))).toBe(false)
   })
 
   it('不套规则时不解释「只用起始档」', () => {
@@ -820,6 +847,15 @@ describe('两张卡渲染出来的样子（静态渲染，不量宽度：没有�
   it('结果卡：方案没有规则时说一直用起始档', () => {
     const html = result({ run: ruled({ fires: [] }), plan: planOf({ rules: [] }) })
     expect(html).toContain(RESULT_NO_RULES)
+    // 会追分：用起始档，追分照加；列头的说明也说
+    const chase = planOf({ rules: [], chase: 800, stopGainWan: 3500 })
+    expect(noRulesText(chase)).toBe('这个方案没有规则：用起始档，追分照加')
+    expect(noRulesText(planOf({ rules: [], chase: 800 }))).toBe(RESULT_NO_RULES)
+    expect(noRulesText(null)).toBe(RESULT_NO_RULES)
+    const chased = result({ run: ruled({ fires: [] }), plan: chase })
+    expect(chased).toContain('这个方案没有规则：用起始档，追分照加')
+    expect(chased).not.toContain(RESULT_NO_RULES)
+    expect(chased).toContain('title="同一个方案去掉规则：归规则管的点击用起始档、追分照加，别的照实际"')
   })
 
   it('结果卡：规则提前停了时写什么时候停的、为什么', () => {

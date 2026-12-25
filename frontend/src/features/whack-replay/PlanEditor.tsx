@@ -2,13 +2,14 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Copy, LoaderCircle, Plus, Save, Trash2, X } from 'lucide-react'
 import { WHACK_STAKES, stakeText } from '../../entities/whack'
 import {
-  BANKROLL_MAX, MAX_PLANS, MAX_RULES, NAME_MAX, WAN_MAX, copyPlan, planProblem, type ReplayPlan, type ReplayRule,
+  BANKROLL_MAX, CHASE_MAX, GAIN_PCT_MAX, MAX_PLANS, MAX_RULES, NAME_MAX, WAN_MAX, copyPlan, planProblem, type ReplayPlan,
+  type ReplayRule,
 } from '../../entities/whack-replay'
 import { NumberField } from '../whack'
 import {
-  NEW_PLAN_LABEL, NO_PLAN, RULES_NOTE, RULE_NOTES, STAKE_FIELDS, createChoices, createPlan, focusAfterMove,
-  focusAfterRemove, isSaved, nameFits, parseWhole, planChoices, planName, stakeChoices, stakeFits, takenIds,
-  withNewRule, withRule, withRuleMoved, withStake, withoutRule, type Drafts,
+  CHASE_NOTES, NEW_PLAN_LABEL, NO_PLAN, RULES_NOTE, RULE_NOTES, STAKE_FIELDS, chaseHint, createChoices, createPlan,
+  emptyRulesText, focusAfterMove, focusAfterRemove, isSaved, nameFits, parseWhole, planChoices, planName, stakeChoices,
+  stakeFits, takenIds, withNewRule, withRule, withRuleMoved, withStake, withoutRule, type Drafts,
 } from './editor'
 import { RuleRow } from './RuleRow'
 import './editor.css'
@@ -18,7 +19,7 @@ type RuleFocus = { index: number; part: 'up' | 'down' | 'remove' | 'when' } | 'a
 
 /**
  * 「来财复盘」右栏的「倍率方案」：选一个已保存的方案（或不套规则）、新建、复制、删除；下面改正在用的这一个：
- * 名字、起始档和上下限、余额和止盈止损的限制、一条一条规则。改的是草稿，改完页面马上按它重放；存不存由底下的
+ * 名字、起始档和上下限、余额和止盈止损的限制、追分、一条一条规则。改的是草稿，改完页面马上按它重放；存不存由底下的
  * 「保存方案」定，那一条一直粘在这一栏的底边上。没保存就换到别的方案，改的还留着，下拉里标着「（没保存）」。草稿
  * 在上层：这里不存任何方案的内容。
  */
@@ -243,12 +244,39 @@ export function PlanEditor({
                 </span>
                 <small>0 是不用</small>
               </div>
+              <div className="wk-frow">
+                <span className="wr-plan-chunk">
+                  <span>赚到本金的</span>
+                  <NumberField label="赚到本金的百分之几就停" value={draft.stopGainPct} format={String} parse={parseWhole}
+                    min={0} max={GAIN_PCT_MAX} step={1} className="wk-fnum wr-plan-num-m"
+                    onChange={stopGainPct => onChange({ ...draft, stopGainPct })} />
+                  <span>% 就停</span>
+                </span>
+                <small>0 是不用；和「赚到多少万」都填了时哪条先到按哪条</small>
+              </div>
+              <div className="wk-frow">
+                <span>追分：离目标差的金币</span>
+                <span className="wr-plan-chunk">
+                  <span>至少是倍率的</span>
+                  <NumberField label="追分的倍数" value={draft.chase} format={String} parse={parseWhole} min={0}
+                    max={CHASE_MAX} step={1} className="wk-fnum wr-plan-num-l"
+                    onChange={chase => onChange({ ...draft, chase })} />
+                  <span>倍</span>
+                </span>
+                <small>{chaseHint(draft)}</small>
+              </div>
+              <details className="wr-plan-more">
+                <summary>追分怎么算</summary>
+                <ul>
+                  {CHASE_NOTES.map(note => <li key={note}>{note}</li>)}
+                </ul>
+              </details>
             </fieldset>
 
             <fieldset className="wk-fset">
               <legend>规则</legend>
               {draft.rules.length === 0 ? (
-                <p className="wr-plan-empty">还没有规则：这个方案一直用起始档。</p>
+                <p className="wr-plan-empty">{emptyRulesText(draft)}</p>
               ) : (
                 <ol ref={rulesRef} className="wr-plan-rules">
                   {draft.rules.map((rule, index) => (

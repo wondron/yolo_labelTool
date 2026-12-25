@@ -32,7 +32,9 @@ from app.services.whack.stake_rules import (
     Then,
     When,
     affordable,
+    chased,
     check_plans,
+    gain_line,
     plan_from_json,
     plan_to_json,
     plans_from_json,
@@ -152,8 +154,8 @@ class ConstantsCase(unittest.TestCase):
     def test_the_limits(self) -> None:
         limits = (stake_rules.MAX_PLANS, stake_rules.MAX_RULES, stake_rules.NAME_MAX, stake_rules.COUNT_MAX,
                   stake_rules.PAYOUT_MAX, stake_rules.TAPS_MAX, stake_rules.NET_MAX, stake_rules.WAN_MAX,
-                  stake_rules.STEP_MAX, stake_rules.BANKROLL_MAX)
-        self.assertEqual(limits, (20, 20, 40, 50, 5000, 2000, 1_000_000, 10_000_000, 5, 1_000_000))
+                  stake_rules.STEP_MAX, stake_rules.BANKROLL_MAX, stake_rules.GAIN_PCT_MAX, stake_rules.CHASE_MAX)
+        self.assertEqual(limits, (20, 20, 40, 50, 5000, 2000, 1_000_000, 10_000_000, 5, 1_000_000, 10_000, 100_000))
         self.assertEqual(stake_rules.ID_PATTERN, r"^[A-Za-z0-9_-]{1,40}$")
         self.assertEqual((KILL, TIMEOUT, STOLEN, UNCERTAIN), ("kill", "timeout", "stolen", "uncertain"))
 
@@ -179,8 +181,8 @@ class ConstantsCase(unittest.TestCase):
             (Rule("r1", True, When("high"), Then("base")),
              f"Rule(id='r1', on=True, when={blank}, then=Then(kind='base', by=1, stake=0))"),
             (Plan("p1", "方案", 100, 100, 100),
-             "Plan(id='p1', name='方案', base=100, floor=100, cap=100, bankroll=100, stop_gain_wan=0, stop_loss_wan=0,"
-             " rules=())"),
+             "Plan(id='p1', name='方案', base=100, floor=100, cap=100, bankroll=100, stop_gain_wan=0, stop_gain_pct=0,"
+             " stop_loss_wan=0, chase=0, rules=())"),
             (BossResult(KILL, 3, None), "BossResult(kind='kill', taps=3, payout=None)"),
             (Fired("r1", 2, 100), "Fired(rule_id='r1', times=2, stake=100)"),
         ]
@@ -197,6 +199,8 @@ class ConstantsCase(unittest.TestCase):
                     for name, parameter in inspect.signature(function).parameters.items()]
 
         self.assertEqual(parameters(affordable), ["want", "*floor", "*low", "*bankroll", "*balance"])
+        self.assertEqual((parameters(chased), parameters(gain_line)),
+                         (["boss", "gap", "ratio", "*have"], ["plan", "start"]))
         self.assertEqual((parameters(RuleRun), parameters(RuleRun.settle)), (["plan"], ["self", "boss", "pnl"]))
         self.assertEqual([parameters(function) for function in (plan_from_json, plan_to_json, check_plans,
                                                                  plans_from_json, plans_to_json)],
@@ -230,7 +234,7 @@ class ConstantsCase(unittest.TestCase):
 
 EVERY_KIND = Plan(
     id="p-k3x9", name="每一种", base=50_000, floor=10_000, cap=200_000, bankroll=30, stop_gain_wan=3500,
-    stop_loss_wan=19_800,
+    stop_gain_pct=18, stop_loss_wan=19_800, chase=800,
     rules=(
         Rule("r1", True, When("timeout", count=1, streak=True), Then("step", by=1)),
         Rule("r2", False, When("kill", count=2, streak=False), Then("step", by=-2)),
@@ -247,7 +251,7 @@ EVERY_KIND = Plan(
 # 规范形式：每种条件、每种动作只带它用得上的字段
 EVERY_KIND_JSON = {
     "id": "p-k3x9", "name": "每一种", "base": 50000, "floor": 10000, "cap": 200000, "bankroll": 30,
-    "stop_gain_wan": 3500, "stop_loss_wan": 19800,
+    "stop_gain_wan": 3500, "stop_gain_pct": 18, "stop_loss_wan": 19800, "chase": 800,
     "rules": [
         {"id": "r1", "on": True, "when": {"kind": "timeout", "count": 1, "streak": True},
          "then": {"kind": "step", "by": 1}},
@@ -274,14 +278,14 @@ EVERY_KIND_JSON = {
 # 规格里定的四个示例，逐字
 EXAMPLES_JSON = [
     {"id": "ex-timeout", "name": "超时升一档，打掉回起始档", "base": 50000, "floor": 10000, "cap": 200000,
-     "bankroll": 100, "stop_gain_wan": 0, "stop_loss_wan": 0,
+     "bankroll": 100, "stop_gain_wan": 0, "stop_gain_pct": 0, "stop_loss_wan": 0, "chase": 0,
      "rules": [
          {"id": "r1", "on": True, "when": {"kind": "timeout", "count": 1, "streak": True},
           "then": {"kind": "step", "by": 1}},
          {"id": "r2", "on": True, "when": {"kind": "kill", "count": 1, "streak": True}, "then": {"kind": "base"}},
      ]},
     {"id": "ex-net", "name": "大怪盈亏每多亏 300 次升一档，每多赚 300 次降一档", "base": 50000, "floor": 10000,
-     "cap": 200000, "bankroll": 100, "stop_gain_wan": 0, "stop_loss_wan": 0,
+     "cap": 200000, "bankroll": 100, "stop_gain_wan": 0, "stop_gain_pct": 0, "stop_loss_wan": 0, "chase": 0,
      "rules": [
          {"id": "r1", "on": True,
           "when": {"kind": "net", "side": "loss", "mode": "reach", "value": 300, "repeat": True},
@@ -291,7 +295,7 @@ EXAMPLES_JSON = [
           "then": {"kind": "step", "by": -1}},
      ]},
     {"id": "ex-payout", "name": "打出 300 倍以上回起始档，连着 2 只超时降一档", "base": 100000, "floor": 10000,
-     "cap": 200000, "bankroll": 100, "stop_gain_wan": 0, "stop_loss_wan": 0,
+     "cap": 200000, "bankroll": 100, "stop_gain_wan": 0, "stop_gain_pct": 0, "stop_loss_wan": 0, "chase": 0,
      "rules": [
          {"id": "r1", "on": True, "when": {"kind": "payout", "op": "gte", "value": 300, "count": 1, "streak": True},
           "then": {"kind": "base"}},
@@ -299,7 +303,7 @@ EXAMPLES_JSON = [
           "then": {"kind": "step", "by": -1}},
      ]},
     {"id": "ex-flat", "name": "一直用 5 万档", "base": 50000, "floor": 10000, "cap": 200000, "bankroll": 100,
-     "stop_gain_wan": 0, "stop_loss_wan": 0, "rules": []},
+     "stop_gain_wan": 0, "stop_gain_pct": 0, "stop_loss_wan": 0, "chase": 0, "rules": []},
 ]
 
 
@@ -327,7 +331,8 @@ class JsonCase(unittest.TestCase):
 
     def test_what_is_left_out_has_defaults(self) -> None:
         read = plan_from_json(plan_json())
-        self.assertEqual((read.bankroll, read.stop_gain_wan, read.stop_loss_wan, read.rules), (100, 0, 0, ()))
+        self.assertEqual((read.bankroll, read.stop_gain_wan, read.stop_gain_pct, read.stop_loss_wan, read.chase, read.rules),
+                         (100, 0, 0, 0, 0, ()))
         self.assertEqual(when_of({"kind": "timeout"}), When("timeout", count=1, streak=True))
         self.assertEqual(when_of({"kind": "payout", "value": 300}),
                          When("payout", count=1, streak=True, op="gte", value=300.0))
@@ -358,12 +363,13 @@ class JsonCase(unittest.TestCase):
     def test_whole_numbers(self) -> None:
         """整数的字段：JSON 里的 3.0 当 3（3.5 和布尔不行，见下面不合格的那些）。"""
         read = plan_from_json(plan_json(
-            base=50000.0, floor=10000.0, cap=200000.0, bankroll=30.0, stop_gain_wan=3500.0, stop_loss_wan=0.0,
-            rules=[rule_json(when={"kind": "timeout", "count": 3.0}, then={"kind": "step", "by": -2.0}),
+            base=50000.0, floor=10000.0, cap=200000.0, bankroll=30.0, stop_gain_wan=3500.0, stop_gain_pct=18.0,
+            stop_loss_wan=0.0, chase=800.0, rules=[rule_json(when={"kind": "timeout", "count": 3.0}, then={"kind": "step", "by": -2.0}),
                    rule_json(id="r2", then={"kind": "set", "stake": 100000.0})]))
-        numbers = (read.base, read.floor, read.cap, read.bankroll, read.stop_gain_wan, read.stop_loss_wan,
-                   read.rules[0].when.count, read.rules[0].then.by, read.rules[1].then.stake)
-        self.assertEqual(numbers, (50_000, 10_000, 200_000, 30, 3500, 0, 3, -2, 100_000))
+        numbers = (read.base, read.floor, read.cap, read.bankroll, read.stop_gain_wan, read.stop_gain_pct,
+                   read.stop_loss_wan, read.chase, read.rules[0].when.count, read.rules[0].then.by,
+                   read.rules[1].then.stake)
+        self.assertEqual(numbers, (50_000, 10_000, 200_000, 30, 3500, 18, 0, 800, 3, -2, 100_000))
         self.assertEqual({type(number) for number in numbers}, {int})
 
     def test_names_are_trimmed(self) -> None:
@@ -376,6 +382,8 @@ class JsonCase(unittest.TestCase):
             *[plan_json(base=stake, floor=stake, cap=stake) for stake in stake_rules.STAKES],
             plan_json(floor=100, cap=200_000), plan_json(bankroll=0), plan_json(bankroll=1_000_000),
             plan_json(stop_gain_wan=10_000_000, stop_loss_wan=10_000_000),
+            plan_json(stop_gain_pct=0, chase=0), plan_json(stop_gain_pct=1, chase=1),
+            plan_json(stop_gain_pct=10_000, chase=100_000),
             plan_json(rules=[rule_json(id=f"r{number}") for number in range(20)]),
             *[with_rule(rule_json(when=when)) for when in (
                 {"kind": "timeout", "count": 1}, {"kind": "kill", "count": 50},
@@ -405,6 +413,8 @@ class JsonCase(unittest.TestCase):
                 plan_json(base="50000"), plan_json(base=True), plan_json(floor=None), plan_json(cap=[200_000]),
                 plan_json(bankroll="100"), plan_json(bankroll=None), plan_json(bankroll=True),
                 plan_json(stop_gain_wan=False), plan_json(stop_loss_wan={}),
+                plan_json(stop_gain_pct="18"), plan_json(stop_gain_pct=None), plan_json(chase=True),
+                plan_json(chase=[800]),
                 plan_json(rules={}), plan_json(rules="r1"), plan_json(rules=None),
             ]),
             ("方案要有名字", [plan_json(name=""), plan_json(name="  \t ")]),
@@ -421,8 +431,12 @@ class JsonCase(unittest.TestCase):
                                       plan_json(bankroll=1.5), plan_json(bankroll=float("inf"))]),
             ("赚到多少万就停要在 0 到 10000000 之间", [plan_json(stop_gain_wan=-1), plan_json(stop_gain_wan=10_000_001),
                                            plan_json(stop_gain_wan=0.5)]),
+            ("赚到本金的百分之几就停要在 0 到 10000 之间", [plan_json(stop_gain_pct=-1), plan_json(stop_gain_pct=10_001),
+                                               plan_json(stop_gain_pct=18.5), plan_json(stop_gain_pct=float("nan"))]),
             ("亏到多少万就停要在 0 到 10000000 之间", [plan_json(stop_loss_wan=-1), plan_json(stop_loss_wan=10_000_001),
                                            plan_json(stop_loss_wan=0.5)]),
+            ("追分的倍数要在 0 到 100000 之间", [plan_json(chase=-1), plan_json(chase=100_001), plan_json(chase=800.5),
+                                       plan_json(chase=float("inf"))]),
             ("规则最多 20 条", [plan_json(rules=[rule_json(id=f"r{number}") for number in range(21)])]),
             ("规则的 id 重复了", [plan_json(rules=[rule_json(), rule_json()]),
                             plan_json(rules=[rule_json(), rule_json(id="r2"), rule_json(on=False)])]),
@@ -522,7 +536,7 @@ class JsonCase(unittest.TestCase):
             # 形状先于内容
             (plan_json(name="", base="5 万"), "方案的格式不对"),
             (plan_json(name="", rules="r1"), "方案的格式不对"),
-            # 方案自己的：名字、id、三个档、档的大小、余额倍数、止盈、止损
+            # 方案自己的：名字、id、三个档、档的大小、余额倍数、止盈（万、本金的百分之几）、止损、追分
             (plan_json(name="", id="有中文"), "方案要有名字"),
             (plan_json(name="字" * 41, id="有中文"), "方案名最多 40 个字"),
             (plan_json(id="有中文", base=500), "方案的 id 不合格"),
@@ -532,8 +546,10 @@ class JsonCase(unittest.TestCase):
             (plan_json(base=10_000, floor=50_000, cap=1_000), "最低档不能高于起始档"),
             (plan_json(cap=10_000, bankroll=-1), "最高档不能低于起始档"),
             (plan_json(bankroll=-1, stop_gain_wan=-1), "余额倍数要在 0 到 1000000 之间"),
-            (plan_json(stop_gain_wan=-1, stop_loss_wan=-1), "赚到多少万就停要在 0 到 10000000 之间"),
-            (plan_json(stop_loss_wan=-1, rules=many), "亏到多少万就停要在 0 到 10000000 之间"),
+            (plan_json(stop_gain_wan=-1, stop_gain_pct=-1), "赚到多少万就停要在 0 到 10000000 之间"),
+            (plan_json(stop_gain_pct=-1, stop_loss_wan=-1), "赚到本金的百分之几就停要在 0 到 10000 之间"),
+            (plan_json(stop_loss_wan=-1, chase=-1), "亏到多少万就停要在 0 到 10000000 之间"),
+            (plan_json(chase=-1, rules=many), "追分的倍数要在 0 到 100000 之间"),
             # 方案自己的先于规则；规则：条数、每条的形状、id 重复、每条的内容
             (plan_json(name="", rules=["r1"]), "方案要有名字"),
             (plan_json(rules=[*many[:20], "r21"]), "规则最多 20 条"),
@@ -1059,6 +1075,69 @@ class AffordableCase(unittest.TestCase):
         self.assertEqual(afford(200_000, 200_000, bankroll=1), 200_000)
         self.assertEqual(afford(200_000, 199_999, bankroll=1), 100_000)
         self.assertEqual(afford(200_000, 100_000_000, bankroll=1_000), 100_000)
+
+
+
+# -- 追分 ---------------------------------------------------------------------------------------
+
+
+class ChaseCase(unittest.TestCase):
+    """追分：离「赚了就停」越远，打大怪的档越高。算法和实时点击时的 hud.chased 是同一个，这里拿两边对。"""
+
+    def test_the_same_as_the_live_one(self) -> None:
+        """六档里每一档当底、每一档当「已经在用」（也有没有的），差的金币取每一档门槛和它的八成上、差一个、多一个，
+        再加上没有的、到了的、远得用不完的：给的档和 hud.chased 一样。"""
+        self.assertEqual(stake_rules.KEEP_SHARE, hud._KEEP_SHARE)
+        stakes = stake_rules.STAKES
+        for ratio in (-1, 0, 1, 30, 300, 800, 100_000):
+            edges = [round(stake * ratio * share) + off for stake in stakes for share in (1, stake_rules.KEEP_SHARE)
+                     for off in (-1, 0, 1)]
+            gaps = [None, -5, 0, 1, 10**15, *edges]
+            for boss, have, gap in itertools.product(stakes, (None, *stakes), gaps):
+                case = (boss, gap, ratio, have)
+                self.assertEqual(chased(boss, gap, ratio, have=have), hud.chased(boss, gap, ratio, have=have), case)
+
+    def test_how_far_from_the_target(self) -> None:
+        """5 万当底、800 倍：差 8000 万以上用 10 万，差 1.6 亿以上用 20 万。"""
+        self.assertEqual([chased(50_000, gap * WAN, 800) for gap in (1, 7_999, 8_000, 15_999, 16_000, 50_000)],
+                         [50_000, 50_000, 100_000, 100_000, 200_000, 200_000])
+        # 底比追分要的还高：照底
+        self.assertEqual(chased(200_000, 20_000 * WAN, 800), 200_000)
+        # 没开、不知道差多少、到了或者过了：照底
+        self.assertEqual([chased(50_000, gap, ratio) for gap, ratio in ((20_000 * WAN, 0), (None, 800), (0, 800),
+                                                                        (-5 * WAN, 800))], [50_000] * 4)
+
+    def test_the_stake_in_use_is_kept_a_little_longer(self) -> None:
+        """已经在用 10 万：差的低到 8000 万的八成（6400 万）还用它；别的档不沾光。"""
+        self.assertEqual(chased(50_000, 6_400 * WAN, 800, have=100_000), 100_000)
+        self.assertEqual(chased(50_000, 6_399 * WAN, 800, have=100_000), 50_000)
+        self.assertEqual(chased(50_000, 6_400 * WAN, 800, have=200_000), 50_000)
+        self.assertEqual(chased(50_000, 12_800 * WAN, 800, have=200_000), 200_000)
+        self.assertEqual(chased(50_000, 12_799 * WAN, 800, have=200_000), 100_000)  # 一档一档往下降
+
+
+class GainLineCase(unittest.TestCase):
+    """本场赚到多少就停：万和本金的百分之几，哪个先到按哪个。"""
+
+    def test_either_line_or_the_nearer_one(self) -> None:
+        self.assertEqual(gain_line(plan(), 200_000_000), 0)  # 都没设
+        self.assertEqual(gain_line(plan(stop_gain_wan=3500), 200_000_000), 35_000_000)
+        self.assertEqual(gain_line(plan(stop_gain_pct=18), 200_000_000), 36_000_000)
+        self.assertEqual(gain_line(plan(stop_gain_wan=3500, stop_gain_pct=18), 200_000_000), 35_000_000)
+        self.assertEqual(gain_line(plan(stop_gain_wan=3500, stop_gain_pct=18), 150_000_000), 27_000_000)
+
+    def test_a_share_is_rounded_up_like_the_live_one(self) -> None:
+        """实时的「赚了本金的 N % 就停」是 赚的 × 100 ≥ 本金 × N：这里给的是满足它的最小的金币数。"""
+        self.assertEqual(gain_line(plan(stop_gain_pct=18), 1_234_567), 222_223)  # 222,222.06 往上取整
+        for start, pct in itertools.product((1, 99, 100, 101, 1_234_567, 200_000_000), (1, 3, 18, 100, 10_000)):
+            line = gain_line(plan(stop_gain_pct=pct), start)
+            self.assertTrue(line * 100 >= start * pct > (line - 1) * 100, (start, pct, line))
+
+    def test_without_the_principal_only_the_amount_counts(self) -> None:
+        self.assertEqual(gain_line(plan(stop_gain_pct=18), None), 0)
+        self.assertEqual(gain_line(plan(stop_gain_pct=18), 0), 0)
+        self.assertEqual(gain_line(plan(stop_gain_wan=500, stop_gain_pct=18), None), 5_000_000)
+        self.assertEqual(gain_line(plan(stop_gain_wan=500, stop_gain_pct=18), 0), 5_000_000)  # 本金 0 也不算百分比
 
 
 if __name__ == "__main__":

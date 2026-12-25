@@ -44,6 +44,10 @@ export const WAN_MAX = 10_000_000
 export const STEP_MAX = 5
 /** 余额倍数 */
 export const BANKROLL_MAX = 1_000_000
+/** 赚到本金的百分之几就停（和实时设置里的 stop_gain_pct 一样） */
+export const GAIN_PCT_MAX = 10_000
+/** 追分的倍数（和实时设置里的 stake_chase 一样） */
+export const CHASE_MAX = 100_000
 
 /** 看刚打完的这一只的六种：有「满几只」（count）和「连续 / 累计」（streak）。 */
 export function isCountWhen(kind: ReplayWhenKind): kind is 'timeout' | 'kill' | 'payout' | 'loss' | 'gain' | 'taps' {
@@ -182,7 +186,14 @@ export interface ReplayPlan {
   bankroll: number
   /** 本场赚到（亏到）这么多万就停；0：不用 */
   stopGainWan: number
+  /** 本场赚到本金的百分之这么多就停；0：不用。和 stopGainWan 都设了时哪个先到按哪个 */
+  stopGainPct: number
   stopLossWan: number
+  /**
+   * 追分：离近的那一条「赚了就停」还差的金币至少是倍率的这么多倍时，往规则给的档上面加档（不超过最高档），
+   * 和实时点击时的追分一样；0：不用，没设「赚了就停」时也不追
+   */
+  chase: number
   /** 从上到下依次看 */
   rules: readonly ReplayRule[]
 }
@@ -258,7 +269,7 @@ function toRule(value: unknown): ReplayRule | null {
 }
 
 /**
- * 后端给的一个方案。缺的字段补缺省的（规则里按种类省掉的那些、余额倍数 100、止盈止损 0、没有规则）；形状不对
+ * 后端给的一个方案。缺的字段补缺省的（规则里按种类省掉的那些、余额倍数 100、止盈止损 0、追分 0、没有规则）；形状不对
  * （不是对象，没有 id、名字或三个档，哪个字段不是该有的那种东西，不认识的条件或动作）为 null。数在不在范围里
  * 这里不管，那是 planProblem 的事。
  */
@@ -272,8 +283,15 @@ export function toReplayPlan(value: unknown): ReplayPlan | null {
   }
   const bankroll = orDefault(body.bankroll, asWhole, 100)
   const stopGainWan = orDefault(body.stop_gain_wan, asWhole, 0)
+  const stopGainPct = orDefault(body.stop_gain_pct, asWhole, 0)
   const stopLossWan = orDefault(body.stop_loss_wan, asWhole, 0)
-  if (bankroll === undefined || stopGainWan === undefined || stopLossWan === undefined) return null
+  const chase = orDefault(body.chase, asWhole, 0)
+  if (
+    bankroll === undefined || stopGainWan === undefined || stopGainPct === undefined || stopLossWan === undefined
+    || chase === undefined
+  ) {
+    return null
+  }
   const rules: ReplayRule[] = []
   if (body.rules !== undefined && body.rules !== null) {
     if (!Array.isArray(body.rules)) return null
@@ -283,7 +301,7 @@ export function toReplayPlan(value: unknown): ReplayPlan | null {
       rules.push(rule)
     }
   }
-  return { id: body.id, name: body.name, base, floor, cap, bankroll, stopGainWan, stopLossWan, rules }
+  return { id: body.id, name: body.name, base, floor, cap, bankroll, stopGainWan, stopGainPct, stopLossWan, chase, rules }
 }
 
 function toPlans(value: unknown): ReplayPlan[] | null {
@@ -337,7 +355,9 @@ export function toPlanWire(plan: ReplayPlan): ReplayPlanWire {
     cap: plan.cap,
     bankroll: plan.bankroll,
     stop_gain_wan: plan.stopGainWan,
+    stop_gain_pct: plan.stopGainPct,
     stop_loss_wan: plan.stopLossWan,
+    chase: plan.chase,
     rules: plan.rules.map(toRuleWire),
   }
 }
@@ -363,12 +383,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * 方案这一层的形状：id 和名字是文字，六个数都是数，规则是一个列表。是数就行：不是整数、出了范围的，后面各有
+ * 方案这一层的形状：id 和名字是文字，八个数都是数，规则是一个列表。是数就行：不是整数、出了范围的，后面各有
  * 各的那句话（后端也是这样：3.5 算一个数，只是哪个范围里都没有它）。
  */
 function planShaped(value: unknown): boolean {
   if (!isRecord(value)) return false
-  const numbers = [value.base, value.floor, value.cap, value.bankroll, value.stopGainWan, value.stopLossWan]
+  const numbers = [
+    value.base, value.floor, value.cap, value.bankroll, value.stopGainWan, value.stopGainPct, value.stopLossWan, value.chase,
+  ]
   return typeof value.id === 'string' && typeof value.name === 'string' && Array.isArray(value.rules)
     && numbers.every(entry => typeof entry === 'number')
 }
@@ -447,7 +469,8 @@ function ruleProblem(rule: ReplayRule, plan: Pick<ReplayPlan, 'floor' | 'cap'>):
  * 规则里的问题前面带着「第 N 条规则：」。不合格的方案不发去重放，也不能保存。
  *
  * 看的先后也和后端一样，这样有几处不对时两边说的是同一句：方案的形状 → 名字 → id → 起始档、最低档、最高档 →
- * 三个档的大小 → 余额倍数 → 止盈、止损 → 规则的条数 → 每条规则的形状 → 规则的 id 重复 → 一条一条看内容。
+ * 三个档的大小 → 余额倍数 → 赚到多少万、赚到本金的百分之几、亏到多少万就停 → 追分 → 规则的条数 → 每条规则的形状
+ * → 规则的 id 重复 → 一条一条看内容。
  */
 export function planProblem(plan: ReplayPlan): string | null {
   if (!planShaped(plan)) return '方案的格式不对'
@@ -463,7 +486,9 @@ export function planProblem(plan: ReplayPlan): string | null {
   if (plan.cap < plan.base) return '最高档不能低于起始档'
   if (!wholeWithin(plan.bankroll, 0, BANKROLL_MAX)) return `余额倍数要在 0 到 ${BANKROLL_MAX} 之间`
   if (!wholeWithin(plan.stopGainWan, 0, WAN_MAX)) return `赚到多少万就停要在 0 到 ${WAN_MAX} 之间`
+  if (!wholeWithin(plan.stopGainPct, 0, GAIN_PCT_MAX)) return `赚到本金的百分之几就停要在 0 到 ${GAIN_PCT_MAX} 之间`
   if (!wholeWithin(plan.stopLossWan, 0, WAN_MAX)) return `亏到多少万就停要在 0 到 ${WAN_MAX} 之间`
+  if (!wholeWithin(plan.chase, 0, CHASE_MAX)) return `追分的倍数要在 0 到 ${CHASE_MAX} 之间`
   if (plan.rules.length > MAX_RULES) return `规则最多 ${MAX_RULES} 条`
   for (const [index, rule] of plan.rules.entries()) {
     if (!ruleShaped(rule)) return `第 ${index + 1} 条规则：${BAD_SHAPE}`
@@ -532,11 +557,14 @@ export function blankWhen(kind: ReplayWhenKind): ReplayWhen {
   return { ...WHEN_DEFAULTS, kind, value: isValueWhen(kind) ? VALUE_START[kind] : WHEN_DEFAULTS.value }
 }
 
-/** 空白方案：名字「新方案」，起始档 50,000、最低档 10,000、最高档 200,000，余额倍数 100，不设止盈止损，没有规则。 */
+/**
+ * 空白方案：名字「新方案」，起始档 50,000、最低档 10,000、最高档 200,000，余额倍数 100，不设止盈止损，不追分，
+ * 没有规则。
+ */
 export function blankPlan(taken: Iterable<string>): ReplayPlan {
   return {
     id: newPlanId(taken), name: '新方案', base: 50_000, floor: 10_000, cap: 200_000, bankroll: 100, stopGainWan: 0,
-    stopLossWan: 0, rules: [],
+    stopGainPct: 0, stopLossWan: 0, chase: 0, rules: [],
   }
 }
 

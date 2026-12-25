@@ -10,7 +10,12 @@
     floor, cap      最低档、最高档：规则怎么变，档位都不出这个范围
     bankroll        余额至少是倍率的这么多倍才用这一档，不够就往下退（affordable）；0：不管余额
     stop_gain_wan   本场赚到这么多万就停；0：不用
+    stop_gain_pct   本场赚到本金的百分之这么多就停（18 是 18%）；0：不用。和 stop_gain_wan 都设了时，哪个先到按哪个
+                    （gain_line）
     stop_loss_wan   本场亏到这么多万就停；0：不用
+    chase           追分：离「赚了就停」（gain_line）还差的金币够得上「倍率 × 这个数」的最高一档，就是打大怪
+                    用的倍率；只往规则给的档上面加，不超过最高档；0：不用。和实时点击时的追分（stake_chase）是
+                    同一个算法（chased）
     rules           规则，从上到下依次看
 
 每条规则是「条件 → 动作」。条件（when）十种。看这一只大怪的六种，满 count 只触发一次，然后重新数；streak：
@@ -99,6 +104,8 @@ NET_MAX = 1_000_000  # 大怪盈亏（次）
 WAN_MAX = 10_000_000  # 金额（万）：本场盈亏、回落、止盈止损
 STEP_MAX = 5  # 一次升降几档
 BANKROLL_MAX = 1_000_000  # 余额倍数
+GAIN_PCT_MAX = 10_000  # 赚到本金的百分之几就停：和实时设置里的 stop_gain_pct 一样
+CHASE_MAX = 100_000  # 追分的倍数：和实时设置里的 stake_chase 一样
 
 # 条件里的 value 能填多少：种类 -> (最低, 最高, 出了范围时说的话)
 _VALUE_LIMITS: dict[str, tuple[int, int, str]] = {
@@ -158,7 +165,9 @@ class Plan:
     cap: int  # 最高档
     bankroll: int = 100  # 余额至少是倍率的这么多倍才用这一档；0：不管余额
     stop_gain_wan: int = 0  # 本场赚到这么多万就停；0：不用
+    stop_gain_pct: int = 0  # 本场赚到本金的百分之这么多就停；0：不用
     stop_loss_wan: int = 0  # 本场亏到这么多万就停；0：不用
+    chase: int = 0  # 追分：离「赚了就停」还差的金币够得上「倍率 × 这个数」的最高一档；0：不用
     rules: tuple[Rule, ...] = ()  # 从上到下依次看
 
 
@@ -191,7 +200,8 @@ def plan_to_json(plan: Plan) -> dict[str, Any]:
     """规范形式：条件和动作只带它们的种类用得上的字段。"""
     return {
         "id": plan.id, "name": plan.name, "base": plan.base, "floor": plan.floor, "cap": plan.cap,
-        "bankroll": plan.bankroll, "stop_gain_wan": plan.stop_gain_wan, "stop_loss_wan": plan.stop_loss_wan,
+        "bankroll": plan.bankroll, "stop_gain_wan": plan.stop_gain_wan, "stop_gain_pct": plan.stop_gain_pct,
+        "stop_loss_wan": plan.stop_loss_wan, "chase": plan.chase,
         "rules": [{"id": rule.id, "on": rule.on, "when": _when_to_json(rule.when), "then": _then_to_json(rule.then)}
                   for rule in plan.rules],
     }
@@ -366,8 +376,8 @@ def plan_from_json(data: Any) -> Plan:
     """从解析后的 JSON 得到一个方案；不合格时抛 PlanError，消息是第一处不对的那句话。
 
     看的先后是固定的（页面上的检查照同一个先后，两边说的才是同一句）：方案的形状（不是对象、缺键、类型不对）
-    → 名字 → id → 起始档、最低档、最高档 → 三个档的大小 → 余额倍数 → 止盈、止损 → 规则的条数 → 每条规则的形状
-    → 规则的 id 重复 → 一条一条看内容（见 _rule）。
+    → 名字 → id → 起始档、最低档、最高档 → 三个档的大小 → 余额倍数 → 止盈（万）、止盈（本金的百分之几）、止损
+    → 追分 → 规则的条数 → 每条规则的形状 → 规则的 id 重复 → 一条一条看内容（见 _rule）。
 
     没写的字段用数据类里的默认值（id、name、base、floor、cap 和规则的 id、on、when、then 没有默认值，必须写）；
     条件和动作里它的种类用不上的字段不看。整数的字段接受 3.0，不接受 3.5 和布尔。"""
@@ -377,7 +387,9 @@ def plan_from_json(data: Any) -> Plan:
         base, floor, cap = _number(entry, "base"), _number(entry, "floor"), _number(entry, "cap")
         bankroll = _number(entry, "bankroll", _BLANK_PLAN.bankroll)
         stop_gain = _number(entry, "stop_gain_wan", _BLANK_PLAN.stop_gain_wan)
+        gain_pct = _number(entry, "stop_gain_pct", _BLANK_PLAN.stop_gain_pct)
         stop_loss = _number(entry, "stop_loss_wan", _BLANK_PLAN.stop_loss_wan)
+        chase = _number(entry, "chase", _BLANK_PLAN.chase)
         listed = entry.get("rules", [])
         if not isinstance(listed, list):
             raise _Misshapen
@@ -398,11 +410,13 @@ def plan_from_json(data: Any) -> Plan:
         raise PlanError("最高档不能低于起始档")
     bankroll = _whole(bankroll, 0, BANKROLL_MAX, f"余额倍数要在 0 到 {BANKROLL_MAX} 之间")
     stop_gain = _whole(stop_gain, 0, WAN_MAX, f"赚到多少万就停要在 0 到 {WAN_MAX} 之间")
+    gain_pct = _whole(gain_pct, 0, GAIN_PCT_MAX, f"赚到本金的百分之几就停要在 0 到 {GAIN_PCT_MAX} 之间")
     stop_loss = _whole(stop_loss, 0, WAN_MAX, f"亏到多少万就停要在 0 到 {WAN_MAX} 之间")
+    chase = _whole(chase, 0, CHASE_MAX, f"追分的倍数要在 0 到 {CHASE_MAX} 之间")
     if len(listed) > MAX_RULES:
         raise PlanError(f"规则最多 {MAX_RULES} 条")
-    return Plan(id=plan_id, name=name, base=base, floor=floor, cap=cap, bankroll=bankroll,
-                stop_gain_wan=stop_gain, stop_loss_wan=stop_loss, rules=_rules(listed, floor, cap))
+    return Plan(id=plan_id, name=name, base=base, floor=floor, cap=cap, bankroll=bankroll, stop_gain_wan=stop_gain,
+                stop_gain_pct=gain_pct, stop_loss_wan=stop_loss, chase=chase, rules=_rules(listed, floor, cap))
 
 
 def check_plans(plans: Sequence[Plan]) -> None:
@@ -682,3 +696,41 @@ def affordable(want: int, *, floor: int, low: int, bankroll: int, balance: int |
         if floor <= stake < want and balance >= stake * bankroll:
             return stake
     return min(floor, low)
+
+
+# -- 追分 ---------------------------------------------------------------------------------------
+
+# 已经在用的那一档，离目标还差的低到它门槛的这么大一份时继续用，免得在门槛上来回切换。和 hud._KEEP_SHARE 是同一个
+# 数：那个模块要 cv2 和 numpy，这里不能引
+KEEP_SHARE = 0.8
+
+
+def gain_line(plan: Plan, start: int | None) -> int:
+    """本场赚到多少金币就停：stop_gain_wan 万和本金的 stop_gain_pct %，两条都设了时取近的那一条（实时的「赚了就停」
+    也是哪个先到按哪个）。百分比向上取整，和实时一样：赚的 × 100 ≥ 本金 × 百分比 就算到了。一条都没设，或者只设了
+    百分比、本金又不知道：0（不用）。"""
+    lines = []
+    if plan.stop_gain_wan > 0:
+        lines.append(plan.stop_gain_wan * _WAN)
+    if plan.stop_gain_pct > 0 and start is not None and start > 0:
+        lines.append(-(-start * plan.stop_gain_pct // 100))
+    return min(lines) if lines else 0
+
+
+def chased(boss: int, gap: int | None, ratio: int, *, have: int | None = None) -> int:
+    """追分：离「赚了就停」的目标还差 gap 金币时，打大怪用的倍率。平时是 boss（重放里是规则给的档）；差得越多押得
+    越大：比 boss 高的档里，gap 够得上「倍率 × ratio」的最高一档。已经在用的那一档（have）多保留一会儿：gap 低至它
+    门槛的 KEEP_SHARE 也接着用。ratio 为 0（不用）、gap 不知道、或者已经到了目标：boss。
+
+    和实时点击时的 hud.chased 是同一个算法，一处改了另一处也要改（tests/test_whack_stake_rules.py 里拿两边对）。
+    为什么这样押、800 这个数是怎么来的，见 hud.chased。"""
+    if ratio <= 0 or gap is None or gap <= 0:
+        return boss
+    best = boss
+    for stake in STAKES:
+        if stake <= boss:
+            continue
+        need = stake * ratio
+        if gap >= need or (stake == have and gap >= need * KEEP_SHARE):
+            best = stake
+    return best

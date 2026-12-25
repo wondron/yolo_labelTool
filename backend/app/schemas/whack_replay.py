@@ -12,7 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 from app.services.whack.replay import SHUFFLE_TIMES, SHUFFLE_TIMES_MAX
 from app.services.whack.stake_rules import (
     BANKROLL_MAX,
+    CHASE_MAX,
     COUNT_MAX,
+    GAIN_PCT_MAX,
     MAX_PLANS,
     MAX_RULES,
     NAME_MAX,
@@ -94,7 +96,14 @@ class ReplayPlanItem(BaseModel):
     bankroll: Number | None = Field(None, description=(
         f"余额至少是倍率的这么多倍才用这一档，不够就往下退；0：不管余额（0–{BANKROLL_MAX}）；省略是 100"))
     stop_gain_wan: Number | None = Field(None, description=f"本场赚到这么多万就停；0：不用（0–{WAN_MAX}）；省略是 0")
+    stop_gain_pct: Number | None = Field(None, description=(
+        f"本场赚到本金的百分之这么多就停（18 是 18%）；0：不用（0–{GAIN_PCT_MAX}）；和 stop_gain_wan 都设了时"
+        "哪个先到按哪个；省略是 0"))
     stop_loss_wan: Number | None = Field(None, description=f"本场亏到这么多万就停；0：不用（0–{WAN_MAX}）；省略是 0")
+    chase: Number | None = Field(None, description=(
+        "追分：离最近的一条「赚了就停」（stop_gain_wan、stop_gain_pct）还差的金币够得上「倍率 × 这个数」的最高一档，"
+        "就是独自打大怪时用的倍率；只往规则给的档上面加，不超过最高档，照样要余额够、不过亏损线；没设「赚了就停」"
+        f"时不升档。和实时点击时的追分（stake_chase）是同一个算法；0：不用（0–{CHASE_MAX}）；省略是 0"))
     rules: list[ReplayRuleItem] = Field(default_factory=list, max_length=_MAX_LIST, description=(
         f"规则，最多 {MAX_RULES} 条；每只大怪打完时从上到下看一遍，成立的都执行，后面的盖过前面的"))
 

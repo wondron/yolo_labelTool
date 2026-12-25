@@ -130,7 +130,7 @@ const SHUFFLE: ReplayShuffleResponseWire = {
 
 const PLAN_WIRE: ReplayPlanWire = {
   id: 'p-1', name: '超时升一档', base: 50_000, floor: 10_000, cap: 200_000, bankroll: 100, stop_gain_wan: 0,
-  stop_loss_wan: 0,
+  stop_gain_pct: 0, stop_loss_wan: 0, chase: 0,
   rules: [{ id: 'r1', on: true, when: { kind: 'timeout', count: 1, streak: true }, then: { kind: 'step', by: 1 } }],
 }
 

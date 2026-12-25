@@ -31,7 +31,7 @@ const RULES: readonly ReplayRule[] = [
 ]
 const PLAN: ReplayPlan = {
   id: 'p-test', name: '超时升一档', base: 50_000, floor: 10_000, cap: 200_000, bankroll: 100, stopGainWan: 0,
-  stopLossWan: 0, rules: RULES,
+  stopGainPct: 0, stopLossWan: 0, chase: 0, rules: RULES,
 }
 
 /** 「全部场次」里的一场：实际 −2.0449 亿，只用起始档 −1.52 亿，规则下 −1.21 亿。开始时间不带时区：按本地时间读。 */

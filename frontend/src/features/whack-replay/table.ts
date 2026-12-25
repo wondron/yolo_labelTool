@@ -262,7 +262,8 @@ export function allFacts(all: ReplayAll): AllFact[] {
       title: '用这个方案重放了的场次',
     },
     sumFact(REPLAY_SERIES_LABELS.actual, total.actual, '每一场实际的盈亏（最后一笔余额 − 本金）加起来；没读到余额的场次不在里面'),
-    sumFact(REPLAY_SERIES_LABELS.base, total.base, '同一个方案去掉规则、大怪上一直用起始档，每一场重放出来的盈亏加起来'),
+    sumFact(REPLAY_SERIES_LABELS.base, total.base,
+      '同一个方案去掉规则（大怪上用起始档，方案开了追分的照加），每一场重放出来的盈亏加起来'),
     sumFact(REPLAY_SERIES_LABELS.rule, total.rule, '每一场按这个方案重放出来的盈亏加起来'),
     {
       label: EDGE_LABEL, value: moneyOrDash(edgeTotal(total)),

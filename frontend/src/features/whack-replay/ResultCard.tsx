@@ -1,8 +1,8 @@
 import { Info, LoaderCircle } from 'lucide-react'
 import { REPLAY_COLORS, REPLAY_SERIES_LABELS, type ReplayPlan, type ReplayRun } from '../../entities/whack-replay'
 import {
-  RESULT_CAVEAT, RESULT_FIRES_TITLE, RESULT_HOW_TITLE, RESULT_NO_RULES, RESULT_READING, RESULT_STALE, RESULT_TITLE,
-  SERIES_TITLES, fireLines, fixHint, howLines, resultClaims, resultGuide, resultState, resultTable, sessionTitle, stopText,
+  RESULT_CAVEAT, RESULT_FIRES_TITLE, RESULT_HOW_TITLE, RESULT_READING, RESULT_STALE, RESULT_TITLE, fireLines, fixHint,
+  howLines, noRulesText, resultClaims, resultGuide, resultState, resultTable, seriesTitle, sessionTitle, stopText,
   type ReplaySeries,
 } from './result'
 import './result.css'
@@ -28,7 +28,7 @@ function Figures({ run, plan }: { run: ReplayRun; plan: ReplayPlan | null }) {
             {table.series.map(series => {
               const color = SERIES_COLORS[series]
               return (
-                <th key={series} scope="col" className="mg-number" title={SERIES_TITLES[series]}>
+                <th key={series} scope="col" className="mg-number" title={seriesTitle(series, plan)}>
                   <span className="wr-result-series">
                     {color && <i className="ws-key" style={{ background: color }} aria-hidden="true" />}
                     {REPLAY_SERIES_LABELS[series]}
@@ -122,7 +122,7 @@ export function ResultCard({ run, plan, loading, problem, stale }: {
             {state === 'ruled' && (
               <div className="wr-result-fires">
                 <h3>{RESULT_FIRES_TITLE}</h3>
-                {fires.length === 0 ? <p className="ws-muted">{RESULT_NO_RULES}</p> : (
+                {fires.length === 0 ? <p className="ws-muted">{noRulesText(plan)}</p> : (
                   <ul>
                     {fires.map(line => (
                       <li key={line.key} className={line.off ? 'wr-result-off' : undefined}>{line.text}</li>

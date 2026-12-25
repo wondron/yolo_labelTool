@@ -8,8 +8,8 @@ import {
 } from '../../entities/whack-replay'
 import { PlanEditor } from './PlanEditor'
 import {
-  NEW_PLAN_LABEL, NO_PLAN, NO_PLAN_LABEL, RULES_NOTE, RULE_NOTES, STAKE_FIELDS, UNSAVED_MARK, VALUE_LABELS,
-  createChoices, createPlan, firesText, focusAfterMove, focusAfterRemove, isSaved, isStairs, nameFits, parseAmount,
+  CHASE_NOTES, NEW_PLAN_LABEL, NO_PLAN, NO_PLAN_LABEL, RULES_NOTE, RULE_NOTES, STAKE_FIELDS, UNSAVED_MARK, VALUE_LABELS,
+  chaseHint, createChoices, createPlan, emptyRulesText, firesText, focusAfterMove, focusAfterRemove, isSaved, isStairs, nameFits, parseAmount,
   parseStep, parseWhole, planChoices, planName, planNow, ruleTitle, stakeChoices, stakeFits, takenIds, tidyDrafts,
   valueBounds, withDraft, withNewRule, withRule, withRuleMoved, withStake, withStepSize, withoutDraft, withoutRule,
   type Drafts,
@@ -26,7 +26,7 @@ function rule(id: string, patch: Partial<ReplayRule> = {}): ReplayRule {
 function plan(patch: Partial<ReplayPlan> = {}): ReplayPlan {
   return {
     id: 'p-up', name: '超时升一档', base: 50_000, floor: 10_000, cap: 200_000, bankroll: 100, stopGainWan: 0,
-    stopLossWan: 0,
+    stopGainPct: 0, stopLossWan: 0, chase: 0,
     rules: [rule('r1'), rule('r2', { when: blankWhen('kill'), then: { kind: 'base', by: 1, stake: 0 } })],
     ...patch,
   }
@@ -538,7 +538,7 @@ describe('面板渲染出来的样子（静态渲染）', () => {
   })
 
   it('选了一个方案：基本设置的每一格都有名字，写着方案里的数', () => {
-    const draft = plan({ bankroll: 120, stopGainWan: 3000, stopLossWan: 8000 })
+    const draft = plan({ bankroll: 120, stopGainWan: 3000, stopGainPct: 18, stopLossWan: 8000, chase: 800 })
     const html = editor({ plans: [draft, CALM], draft })
     expect(chosen(html, '方案')).toBe('超时升一档')
     expect(html).not.toContain('现在只看实际。')
@@ -553,19 +553,37 @@ describe('面板渲染出来的样子（静态渲染）', () => {
     expect(tag(html, '余额倍数')).toContain('value="120"')
     expect(tag(html, '赚到多少万就停')).toContain('value="3000"')
     expect(tag(html, '亏到多少万就停')).toContain('value="8000"')
-    for (const text of ['余额至少是倍率的', '不够就退一档；0 是不管余额', '赚到', '亏到', '万就停', '0 是不用']) {
+    expect(tag(html, '赚到本金的百分之几就停')).toContain('value="18"')
+    expect(tag(html, '追分的倍数')).toContain('value="800"')
+    for (const text of [
+      '余额至少是倍率的', '不够就退一档；0 是不管余额', '赚到', '亏到', '万就停', '0 是不用', '赚到本金的', '% 就停',
+      '0 是不用；和「赚到多少万」都填了时哪条先到按哪条', '追分：离目标差的金币', '至少是倍率的',
+      '0 是不用；目标是近的那一条「赚了就停」', '<summary>追分怎么算</summary>', ...CHASE_NOTES,
+    ]) {
       expect(html).toContain(text)
     }
     expect(html).not.toContain('aria-invalid="true"')
   })
 
-  it('三个数的名字和面板底下那句话里的叫法一样', () => {
+  it('五个数的名字和面板底下那句话里的叫法一样', () => {
     const html = editor({ draft: UP })
-    const fields = [['bankroll', '余额倍数'], ['stopGainWan', '赚到多少万就停'], ['stopLossWan', '亏到多少万就停']] as const
+    const fields = [
+      ['bankroll', '余额倍数'], ['stopGainWan', '赚到多少万就停'], ['stopGainPct', '赚到本金的百分之几就停'],
+      ['stopLossWan', '亏到多少万就停'], ['chase', '追分的倍数'],
+    ] as const
     for (const [field, label] of fields) {
       expect(tag(html, label)).toContain('type="number"')
       expect(planProblem(plan({ [field]: -1 }))).toContain(`${label}要在 0 到 `)
     }
+  })
+
+  it('追分：填了倍数、可一条「赚了就停」都没设时，说一声不会追', () => {
+    expect(chaseHint(plan())).toBe('0 是不用；目标是近的那一条「赚了就停」')
+    expect(chaseHint(plan({ chase: 800 }))).toBe('没设「赚了就停」，不会追')
+    expect(chaseHint(plan({ chase: 800, stopGainWan: 500 }))).toBe('0 是不用；目标是近的那一条「赚了就停」')
+    expect(chaseHint(plan({ chase: 800, stopGainPct: 18 }))).toBe('0 是不用；目标是近的那一条「赚了就停」')
+    expect(editor({ draft: plan({ chase: 800 }) })).toContain('<small>没设「赚了就停」，不会追</small>')
+    expect(emptyRulesText(plan({ chase: 0, stopGainWan: 500 }))).toBe('还没有规则：这个方案一直用起始档。')
   })
 
   it('规则：一条一块，开关、条件、动作、上移下移删除都有名字', () => {
@@ -706,6 +724,10 @@ describe('面板渲染出来的样子（静态渲染）', () => {
   it('没有规则：说这个方案一直用起始档，还能加规则', () => {
     const html = editor({ draft: CALM })
     expect(html).toContain('还没有规则：这个方案一直用起始档。')
+    // 会追分时起始档上照样加档；填了追分、可没设「赚了就停」的不追
+    expect(editor({ draft: { ...CALM, chase: 800, stopGainWan: 500 } })).toContain('还没有规则：这个方案用起始档，追分照加。')
+    expect(editor({ draft: { ...CALM, chase: 800, stopGainPct: 18 } })).toContain('还没有规则：这个方案用起始档，追分照加。')
+    expect(editor({ draft: { ...CALM, chase: 800 } })).toContain('还没有规则：这个方案一直用起始档。')
     expect(html).not.toContain('<ol')
     expect(button(html, '加一条规则')).not.toContain('disabled')
     expect(html).toContain(RULES_NOTE)

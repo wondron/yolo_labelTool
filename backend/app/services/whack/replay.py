@@ -4,6 +4,10 @@
 1000）高的。它们当时是独自打大怪时点的，重放时换成规则要的档。别的一律照实际：小怪、龙头、桌上有别人时按平时
 倍率点在大怪上的那些下。
 
+受控的一下用哪一档，和实时点击时的先后一样（_replay）：先是规则给的档；方案开了追分（chase）时，按离「赚了就停」
+还差多少往上加档（stake_rules.chased，看的是读到的余额，不超过最高档）；再按余额倍数往下退（affordable）；追分
+加上去的档钱不够点、或者点了就亏到线时，往下退，最多退到规则给的档；规则给的档也不行才停。
+
 重放假定：换了倍率，每一下还是原来的结果（扣没扣钱、打没打掉、倍数都不变）。这只是看不出差别，没有被证实。
 
 钱用差额法算：规则下的盈亏 = 实际的余额曲线 + 差额，差额只来自受控的点击：
@@ -58,7 +62,19 @@ from pathlib import Path
 from typing import Any
 
 from app.services.whack.charge import LAG_S, MIN_LAG_S, REVIVE_S, step_of
-from app.services.whack.stake_rules import KILL, STOLEN, TIMEOUT, UNCERTAIN, BossResult, Plan, RuleRun, affordable
+from app.services.whack.stake_rules import (
+    KILL,
+    STAKES,
+    STOLEN,
+    TIMEOUT,
+    UNCERTAIN,
+    BossResult,
+    Plan,
+    RuleRun,
+    affordable,
+    chased,
+    gain_line,
+)
 
 # 六类大怪。和 app.services.whack.config.BOSSES 是同一份：那个模块带着整套设置，这里不引
 BOSSES = ("白熊", "龙龟", "狮子", "牛魔王", "火焰鸟", "腾蛇")
@@ -728,14 +744,19 @@ def _replay(game: _Game, plan: Plan, *, detail: bool) -> _Outcome:
         owed    知道了、钱还没进余额的那些奖励（规则下的）之和：判定了的大怪、出现了的钥匙
     画在曲线上的 = 实际的本场盈亏 + dc + dr：和实际的余额读数一样晚一两下，所以档一样时两条线重合；
     规则账上手里的钱 = 它 − flying：余额够不够看的是这个；
-    再加上 owed，就是已经知道的本场盈亏：规则和止盈止损看的是这个（刚打掉的那只的奖励算在里面）。"""
+    再加上 owed，就是已经知道的本场盈亏：规则和止盈止损看的是这个（刚打掉的那只的奖励算在里面）。
+
+    追分照实时的做法看画在曲线上的那个数（读到的余额）：离「赚了就停」还差 goal − 它。实时的追分把已经在用的那一档
+    多留一会儿（stake_rules.chased 的 have），「已经在用」是游戏里现在的倍率；大怪走了、桌上没有大怪时游戏会调回平时
+    的倍率，所以这里只认接着打同一只、或者上一只还没完下一只就出来了的那一下（prior）。"""
     start, gain = game.start, game.actual.gain
     if start is None or gain is None:
         raise ValueError("没有余额的场次重放不了")
     run = RuleRun(plan)
     settle = run.settle
-    floor, bankroll, low = plan.floor, plan.bankroll, game.low
-    gain_line, loss_line = plan.stop_gain_wan * _WAN, plan.stop_loss_wan * _WAN
+    floor, cap, bankroll, low, chase = plan.floor, plan.cap, plan.bankroll, game.low, plan.chase
+    goal, loss_line = gain_line(plan, start), plan.stop_loss_wan * _WAN
+    prior: tuple[_Boss, int] | None = None  # 上一下受控的点击：点在哪一只上、用的哪一档；之后有不受控的为 None
     dc = dr = owed = flying = 0
     late: dict[int, int] = {}  # 扣款还没出现在余额里的：点击的编号 -> 规则档
     # 知道了还没进账的奖励：大怪是第几只（钥匙是 −1 − 第几把）-> (实际的奖励, 规则下的奖励)
@@ -762,19 +783,30 @@ def _replay(game: _Game, plan: Plan, *, detail: bool) -> _Outcome:
             stake = who.stake
             if who.controlled:
                 held = actual + dc + dr - flying
-                ruled = affordable(run.stake, floor=floor, low=low, bankroll=bankroll, balance=start + held)
+                tier = want = run.stake  # 规则给的档
+                if chase and goal:
+                    have = None if prior is None or (prior[0] is not boss and boss.t_appear > prior[0].t_decided) \
+                        else prior[1]
+                    want = min(chased(tier, goal - (actual + dc + dr), chase, have=have), cap)
+                ruled = affordable(want, floor=floor, low=low, bankroll=bankroll, balance=start + held)
+                # 追分加上去的档：钱不够点这一下、或者点了就亏到线时往下退，最多退到规则给的档（实时也是先退档，
+                # 退到 stake_boss 也不够才停）
+                while ruled > tier and (start + held < ruled or (loss_line and held + owed - ruled <= -loss_line)):
+                    ruled = STAKES[STAKES.index(ruled) - 1]
                 # 发出之前看要不要停：钱不够点这一下；点了就亏到线；已经赚到数
                 if start + held < ruled:
                     stop = _Stop(t, BROKE, None, None)
                 elif loss_line and held + owed - ruled <= -loss_line:
                     stop = _Stop(t, LOSS, None, None)
-                elif gain_line and held + owed >= gain_line:
+                elif goal and held + owed >= goal:
                     stop = _Stop(t, GAIN, None, None)
                 if stop is not None:
                     stopped_at = actual
                     break
+                prior = (boss, ruled)
             else:
                 ruled = stake  # 不受控的照实际
+                prior = None  # 按平时的倍率点了一下：游戏里的倍率已经调下来了
             if who.charged:
                 if who.seen > t:
                     late[who.id] = ruled  # 它的扣款要到 seen 那一刻才出现在实际的余额里
@@ -837,7 +869,7 @@ def _replay(game: _Game, plan: Plan, *, detail: bool) -> _Outcome:
                 note.fired[index] = tuple(one.rule_id for one in fired)
             if run.stopped:
                 stop = _Stop(t, RULE, run.stopped_by, who.id)
-            elif gain_line and known >= gain_line:
+            elif goal and known >= goal:
                 stop = _Stop(t, GAIN, None, who.id)
             elif loss_line and known <= -loss_line:
                 stop = _Stop(t, LOSS, None, who.id)
@@ -1045,21 +1077,30 @@ def _blocks(game: _Game) -> list[Block]:
 def block_run(blocks: Iterable[Block], plan: Plan, *, low: int, start: int | None) -> int:
     """按只算的账：这些大怪照这个先后、按方案打下来的盈亏（金币）。这本账只有大怪，盈亏从 0 起；一只大怪从头到
     尾用它开打时的那一档（逐下重放里一只中途可能换档，这里简化了）。low：那一场平时的倍率；start：本金，
-    None 是不管余额。"""
+    None 是不管余额（「赚到本金的百分之几就停」也就不算）。
+
+    开打时的那一档和逐下重放的定法一样：规则给的档，开了追分时按离「赚了就停」还差多少往上加（不超过最高档），
+    再按余额倍数往下退；追分加上去的档钱不够点一下、或者点一下就亏到线时退回去，最多退到规则给的档。一只开打时
+    游戏里是平时的倍率，所以追分不多留已经在用的那一档（chased 不给 have）。"""
     run = RuleRun(plan)
     settle = run.settle
-    floor, bankroll = plan.floor, plan.bankroll
-    gain_line, loss_line = plan.stop_gain_wan * _WAN, plan.stop_loss_wan * _WAN
+    floor, cap, bankroll, chase = plan.floor, plan.cap, plan.bankroll, plan.chase
+    goal, loss_line = gain_line(plan, start), plan.stop_loss_wan * _WAN
     pnl = 0
     for block in blocks:
         if run.stopped:
             break
-        if gain_line and pnl >= gain_line:
+        if goal and pnl >= goal:
             break
         if loss_line and pnl <= -loss_line:
             break
-        stake = affordable(run.stake, floor=floor, low=low, bankroll=bankroll,
+        tier = run.stake
+        want = min(chased(tier, goal - pnl, chase), cap) if chase and goal else tier
+        stake = affordable(want, floor=floor, low=low, bankroll=bankroll,
                            balance=None if start is None else start + pnl)
+        while stake > tier and ((start is not None and start + pnl < stake)
+                                or (loss_line and pnl - stake <= -loss_line)):
+            stake = STAKES[STAKES.index(stake) - 1]
         if start is not None and start + pnl < stake:
             break
         pnl += round(block.pay * stake) - block.n * stake

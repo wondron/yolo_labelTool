@@ -42,7 +42,8 @@ export function replaySession(id: number, patch: Partial<ReplaySessionRowWire> =
 /** 一个方案：起始档 5 万，一条「大怪超时 → 升 1 档」。 */
 export function replayPlan(id: string, name: string, patch: Partial<ReplayPlanWire> = {}): ReplayPlanWire {
   return {
-    id, name, base: 50_000, floor: 10_000, cap: 200_000, bankroll: 100, stop_gain_wan: 0, stop_loss_wan: 0,
+    id, name, base: 50_000, floor: 10_000, cap: 200_000, bankroll: 100, stop_gain_wan: 0, stop_gain_pct: 0,
+    stop_loss_wan: 0, chase: 0,
     rules: [{ id: 'r1', on: true, when: { kind: 'timeout', count: 1, streak: true }, then: { kind: 'step', by: 1 } }],
     ...patch,
   }

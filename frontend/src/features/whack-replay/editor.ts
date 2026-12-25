@@ -264,6 +264,26 @@ export function focusAfterRemove(index: number, count: number): number | null {
 
 // --- 面板上的说明 ---
 
+/** 规则清单是空的时那一句：不追分时一直用起始档；会追分时（填了倍数，也设了「赚了就停」）起始档上照样加档。 */
+export function emptyRulesText(plan: Pick<ReplayPlan, 'chase' | 'stopGainWan' | 'stopGainPct'>): string {
+  const chasing = plan.chase > 0 && (plan.stopGainWan > 0 || plan.stopGainPct > 0)
+  return chasing ? '还没有规则：这个方案用起始档，追分照加。' : '还没有规则：这个方案一直用起始档。'
+}
+
+/** 「追分」那一行后面的小字：填了倍数、可一条「赚了就停」都没设时，说一声不会追。 */
+export function chaseHint(plan: Pick<ReplayPlan, 'chase' | 'stopGainWan' | 'stopGainPct'>): string {
+  if (plan.chase > 0 && plan.stopGainWan <= 0 && plan.stopGainPct <= 0) return '没设「赚了就停」，不会追'
+  return '0 是不用；目标是近的那一条「赚了就停」'
+}
+
+/** 「追分怎么算」里的条目：照后端 replay.py 的 _replay 写的，改了那边的算法这里要跟着改。 */
+export const CHASE_NOTES: readonly string[] = [
+  '和实时点击时的追分是同一个算法：离「赚了就停」（两条都填了看近的那一条）还差的金币，够得上「倍率 × 这个数」的最高一档就用它；已经在用的那一档多留一会儿（差到门槛的八成才降），免得在门槛上来回换。',
+  '只往规则给的档上面加，不超过最高档；钱不够点这一下、或者点了就到亏损线时先往回退，最多退到规则给的档，再不够才停。',
+  '「只用起始档」那一份也带着追分，所以「规则带来的」只算规则的作用；想看追分本身值多少，另存一个追分填 0 的方案来比。',
+  '实际打的时候点击中改过的设置（比如赚了就停、追分的倍数）这里看不到：方案从头到尾用同一套数。',
+]
+
 /** 规则清单下面常驻的一句：规则按什么先后看、怎么执行（和后端 stake_rules.py 里的说明是同一句）。 */
 export const RULES_NOTE = '每只大怪打完时，从上到下把规则看一遍，成立的都执行，后面的盖过前面的。档位不会超出最低档和最高档。'
 

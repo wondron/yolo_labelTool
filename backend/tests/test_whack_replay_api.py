@@ -29,7 +29,7 @@ URL = "/api/whack/replay"
 def plan_json(plan_id: str = "p1", name: str = "超时升一档", base: int = 50_000, **more: Any) -> dict[str, Any]:
     """一个合格的方案，规范形式（接口读回来就是这个样子）。"""
     return {"id": plan_id, "name": name, "base": base, "floor": 10_000, "cap": 200_000, "bankroll": 0,
-            "stop_gain_wan": 0, "stop_loss_wan": 0,
+            "stop_gain_wan": 0, "stop_gain_pct": 0, "stop_loss_wan": 0, "chase": 0,
             "rules": [{"id": "r1", "on": True, "when": {"kind": "timeout", "count": 1, "streak": True},
                        "then": {"kind": "step", "by": 1}}], **more}
 
@@ -67,7 +67,8 @@ class PlansCase(ReplayApiCase):
         self.assertFalse((self.temp / "whack" / "replay_plans.json").exists())  # 读不建文件
 
     def test_plans_are_saved_whole_and_survive_a_restart(self) -> None:
-        plans = [plan_json(), plan_json("p2", "一直用 10 万档", 100_000, rules=[], bankroll=100, stop_loss_wan=3000)]
+        plans = [plan_json(), plan_json("p2", "一直用 10 万档", 100_000, rules=[], bankroll=100, stop_gain_wan=500,
+                                        stop_gain_pct=18, stop_loss_wan=3000, chase=300)]
         saved = self.ok(self.client.put(f"{URL}/plans", json={"plans": plans}))
         self.assertEqual(saved["plans"], plans)
         self.assertEqual(len(saved["examples"]), 4)
@@ -97,6 +98,9 @@ class PlansCase(ReplayApiCase):
             ([plan_json(name="   ")], "方案要有名字"),
             ([plan_json(base=30_000)], "起始档要是游戏里有的档"),
             ([plan_json(base=10_000, floor=50_000)], "最低档不能高于起始档"),
+            ([plan_json(stop_gain_pct=-1)], "赚到本金的百分之几就停要在 0 到 10000 之间"),
+            ([plan_json(chase=100_001)], "追分的倍数要在 0 到 100000 之间"),
+            ([plan_json(chase=2.5)], "追分的倍数要在 0 到 100000 之间"),
             ([good, plan_json("p2", base=5)], "第 2 个方案：起始档要是游戏里有的档"),
             ([good, plan_json("p2", rules=[{"id": "r1", "on": True, "when": {"kind": "nope"},
                                             "then": {"kind": "stop"}}])], "第 2 个方案：第 1 条规则：不认识的条件"),
@@ -115,6 +119,7 @@ class PlansCase(ReplayApiCase):
     def test_a_body_of_the_wrong_shape_is_refused(self) -> None:
         for body in ({"plans": [plan_json(extra=1)]}, {"plans": [plan_json()], "more": 1}, {},
                      {"plans": [plan_json(base=True)]}, {"plans": [plan_json(base="50000")]},
+                     {"plans": [plan_json(chase=True)]}, {"plans": [plan_json(stop_gain_pct="18")]},
                      {"plans": [{**plan_json(), "rules": [{"id": "r1", "on": 1, "when": {"kind": "high"},
                                                           "then": {"kind": "stop"}}]}]},
                      {"plans": [{**plan_json(), "rules": [{"id": "r1", "on": True, "when": {"kind": "high", "x": 1},
@@ -233,6 +238,24 @@ class RunCase(ReplayApiCase):
                                            "reward": 5_000_000, "scaled": True, "rule_reward": 2_500_000}])
         self.assertEqual(set(out["notes"]), {"labels", "estimated", "odd", "refigured", "uncredited", "vaults",
                                              "vaults_scaled", "ledger_gap"})
+
+    def test_the_chase_of_the_plan_is_used(self) -> None:
+        """方案里的追分和「赚到本金的百分之几就停」接口照传：一只狮子 12 下超时（实际 10 万档），起始档 5 万、
+        赚 20 万就停、追分 5 倍：5 万 6 下、10 万 5 下、20 万 1 下；不追分时 12 下都是 5 万。"""
+        scene = Scene()
+        scene.add(10.125, 12, stake=100_000, name="狮子", slot=-3)
+        session = self.play(scene)
+        sent = plan_json(rules=[], stop_gain_wan=20, chase=5)
+        out = self.ok(self.post("run", {"session_id": session, "plan": sent}))
+        with replay.opened(self.path) as connection:
+            self.assertEqual(out, self.as_json(replay.run_session(connection, session, plan_from_json(sent))))
+        self.assertEqual([(lane[2], lane[3]) for lane in out["lanes"]["rule"]], [(50_000, 6), (100_000, 5), (200_000, 1)])
+        self.assertEqual((out["rule"]["gain"], out["base"]["gain"]), (-1_000_000, -1_000_000))
+        plain = self.ok(self.post("run", {"session_id": session, "plan": plan_json(rules=[], stop_gain_wan=20)}))
+        self.assertEqual(plain["rule"]["gain"], -600_000)
+        # 赚到本金（5000 万）的 1% 就停：目标 50 万，比 20 万远，追得更早
+        share = self.ok(self.post("run", {"session_id": session, "plan": plan_json(rules=[], stop_gain_pct=1, chase=5)}))
+        self.assertEqual([(lane[2], lane[3]) for lane in share["lanes"]["rule"]][0], (100_000, 5))
 
     def test_a_stop_is_reported(self) -> None:
         session = self.play()

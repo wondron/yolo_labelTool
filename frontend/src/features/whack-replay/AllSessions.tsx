@@ -253,7 +253,7 @@ function SessionTable({ rows, running, onPick }: {
             <th scope="col" className="mg-number" title="这一场实际的盈亏：最后一笔余额 − 本金">
               {REPLAY_SERIES_LABELS.actual}
             </th>
-            <th scope="col" className="mg-number" title="同一个方案去掉规则、大怪上一直用起始档，重放出来的盈亏">
+            <th scope="col" className="mg-number" title="同一个方案去掉规则（大怪上用起始档，方案开了追分的照加），重放出来的盈亏">
               {REPLAY_SERIES_LABELS.base}
             </th>
             <th scope="col" className="mg-number" title="按这个方案重放出来的盈亏">{REPLAY_SERIES_LABELS.rule}</th>

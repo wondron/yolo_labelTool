@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  BANKROLL_MAX, COUNT_MAX, ID_PATTERN, MAX_PLANS, MAX_RULES, NAME_MAX, NET_MAX, PAYOUT_MAX, REPEAT_LABEL, STEP_MAX,
+  BANKROLL_MAX, CHASE_MAX, COUNT_MAX, GAIN_PCT_MAX, ID_PATTERN, MAX_PLANS, MAX_RULES, NAME_MAX, NET_MAX, PAYOUT_MAX, REPEAT_LABEL, STEP_MAX,
   STREAK_LABELS, TAPS_MAX, THEN_CHOICES, THEN_CHOICE_LABELS, THEN_KINDS, WAN_MAX, WHEN_GROUPS, WHEN_KINDS,
   WHEN_KIND_LABELS, WHEN_LINES, WHEN_LINE_LABELS, WHEN_OP_LABELS, WHEN_VALUE_RANGES, WHEN_VALUE_UNITS, blankPlan,
   blankRule, blankWhen, changeThenChoice, changeThenKind, changeWhenKind, copyPlan, findRule, fromExample,
@@ -27,14 +27,14 @@ const RULES: ReplayRuleWire[] = [
 
 const WIRE: ReplayPlanWire = {
   id: 'p-k3x9', name: '超时升一档', base: 50_000, floor: 10_000, cap: 200_000, bankroll: 100, stop_gain_wan: 0,
-  stop_loss_wan: 3000, rules: RULES,
+  stop_gain_pct: 18, stop_loss_wan: 3000, chase: 800, rules: RULES,
 }
 
 /** 后端给的四个示例（stake_rules.py 的 EXAMPLE_PLANS）。 */
 const EXAMPLES: ReplayPlanWire[] = [
   {
     id: 'ex-timeout', name: '超时升一档，打掉回起始档', base: 50_000, floor: 10_000, cap: 200_000, bankroll: 100,
-    stop_gain_wan: 0, stop_loss_wan: 0,
+    stop_gain_wan: 0, stop_gain_pct: 0, stop_loss_wan: 0, chase: 0,
     rules: [
       { id: 'r1', on: true, when: { kind: 'timeout', count: 1, streak: true }, then: { kind: 'step', by: 1 } },
       { id: 'r2', on: true, when: { kind: 'kill', count: 1, streak: true }, then: { kind: 'base' } },
@@ -42,7 +42,7 @@ const EXAMPLES: ReplayPlanWire[] = [
   },
   {
     id: 'ex-net', name: '大怪盈亏每多亏 300 次升一档，每多赚 300 次降一档', base: 50_000, floor: 10_000, cap: 200_000,
-    bankroll: 100, stop_gain_wan: 0, stop_loss_wan: 0,
+    bankroll: 100, stop_gain_wan: 0, stop_gain_pct: 0, stop_loss_wan: 0, chase: 0,
     rules: [
       { id: 'r1', on: true, when: { kind: 'net', side: 'loss', mode: 'reach', value: 300, repeat: true }, then: { kind: 'step', by: 1 } },
       { id: 'r2', on: true, when: { kind: 'net', side: 'gain', mode: 'reach', value: 300, repeat: true }, then: { kind: 'step', by: -1 } },
@@ -50,7 +50,7 @@ const EXAMPLES: ReplayPlanWire[] = [
   },
   {
     id: 'ex-payout', name: '打出 300 倍以上回起始档，连着 2 只超时降一档', base: 100_000, floor: 10_000, cap: 200_000,
-    bankroll: 100, stop_gain_wan: 0, stop_loss_wan: 0,
+    bankroll: 100, stop_gain_wan: 0, stop_gain_pct: 0, stop_loss_wan: 0, chase: 0,
     rules: [
       { id: 'r1', on: true, when: { kind: 'payout', op: 'gte', value: 300, count: 1, streak: true }, then: { kind: 'base' } },
       { id: 'r2', on: true, when: { kind: 'timeout', count: 2, streak: true }, then: { kind: 'step', by: -1 } },
@@ -58,14 +58,14 @@ const EXAMPLES: ReplayPlanWire[] = [
   },
   {
     id: 'ex-flat', name: '一直用 5 万档', base: 50_000, floor: 10_000, cap: 200_000, bankroll: 100, stop_gain_wan: 0,
-    stop_loss_wan: 0, rules: [],
+    stop_gain_pct: 0, stop_loss_wan: 0, chase: 0, rules: [],
   },
 ]
 
 function plan(patch: Partial<ReplayPlan> = {}): ReplayPlan {
   return {
-    id: 'p-1', name: '试试', base: 50_000, floor: 10_000, cap: 200_000, bankroll: 100, stopGainWan: 0, stopLossWan: 0,
-    rules: [], ...patch,
+    id: 'p-1', name: '试试', base: 50_000, floor: 10_000, cap: 200_000, bankroll: 100, stopGainWan: 0, stopGainPct: 0,
+    stopLossWan: 0, chase: 0, rules: [], ...patch,
   }
 }
 
@@ -108,7 +108,7 @@ describe('方案的来回', () => {
     const read = toReplayPlan(WIRE)!
     expect({ ...read, rules: [] }).toEqual({
       id: 'p-k3x9', name: '超时升一档', base: 50_000, floor: 10_000, cap: 200_000, bankroll: 100, stopGainWan: 0,
-      stopLossWan: 3000, rules: [],
+      stopGainPct: 18, stopLossWan: 3000, chase: 800, rules: [],
     })
     expect(read.rules[0]).toEqual({
       id: 'r1', on: true,
@@ -133,7 +133,8 @@ describe('方案的来回', () => {
   it('缺的字段补缺省的', () => {
     const bare = toReplayPlan({ id: 'p-1', name: '光的', base: 1000, floor: 100, cap: 10_000 })!
     expect(bare).toEqual({
-      id: 'p-1', name: '光的', base: 1000, floor: 100, cap: 10_000, bankroll: 100, stopGainWan: 0, stopLossWan: 0, rules: [],
+      id: 'p-1', name: '光的', base: 1000, floor: 100, cap: 10_000, bankroll: 100, stopGainWan: 0, stopGainPct: 0,
+      stopLossWan: 0, chase: 0, rules: [],
     })
     const [first, second, third] = toReplayPlan({
       ...WIRE,
@@ -192,6 +193,8 @@ describe('方案的来回', () => {
     expect(toReplayPlan({ ...WIRE, bankroll: '100' })).toBeNull()
     expect(toReplayPlan({ ...WIRE, stop_gain_wan: 0.5 })).toBeNull()
     expect(toReplayPlan({ ...WIRE, stop_loss_wan: [] })).toBeNull()
+    expect(toReplayPlan({ ...WIRE, stop_gain_pct: '18' })).toBeNull()
+    expect(toReplayPlan({ ...WIRE, chase: 2.5 })).toBeNull()
     expect(toReplayPlan({ ...WIRE, rules: {} })).toBeNull()
   })
 
@@ -286,7 +289,9 @@ describe('方案哪里不合格', () => {
     ['最高档不能低于起始档', plan({ cap: 10_000 })],
     ['余额倍数要在 0 到 1000000 之间', plan({ bankroll: 1_000_001 })],
     ['赚到多少万就停要在 0 到 10000000 之间', plan({ stopGainWan: 10_000_001 })],
+    ['赚到本金的百分之几就停要在 0 到 10000 之间', plan({ stopGainPct: 10_001 })],
     ['亏到多少万就停要在 0 到 10000000 之间', plan({ stopLossWan: -1 })],
+    ['追分的倍数要在 0 到 100000 之间', plan({ chase: -1 })],
     ['规则最多 20 条', plan({ rules: Array.from({ length: 21 }, (_, index) => rule({ id: `r${index + 1}` })) })],
     ['规则的 id 重复了', plan({ rules: [rule(), rule()] })],
     ['第 1 条规则：不认识的条件', plan({ rules: [rule({ when: odd<ReplayWhen>({ ...when('high'), kind: 'often' }) })] })],
@@ -311,7 +316,7 @@ describe('方案哪里不合格', () => {
 
   it('每一句都和后端说的一字不差', () => {
     for (const [sentence, bad] of SENTENCES) expect(planProblem(bad)).toBe(sentence)
-    expect(new Set(SENTENCES.map(([sentence]) => sentence)).size).toBe(27)
+    expect(new Set(SENTENCES.map(([sentence]) => sentence)).size).toBe(29)
   })
 
   it('合格的方案没有话说', () => {
@@ -334,6 +339,8 @@ describe('方案哪里不合格', () => {
     expect(says({ ...plan(), bankroll: null })).toBe('方案的格式不对')
     expect(says({ ...plan(), stopGainWan: '0' })).toBe('方案的格式不对')
     expect(says({ ...plan(), stopLossWan: [] })).toBe('方案的格式不对')
+    expect(says({ ...plan(), stopGainPct: '18' })).toBe('方案的格式不对')
+    expect(says({ ...plan(), chase: undefined })).toBe('方案的格式不对')
     // 格式先看：名字也不对时说的还是格式
     expect(says({ ...plan(), name: '', base: '50000' })).toBe('方案的格式不对')
   })
@@ -346,6 +353,8 @@ describe('方案哪里不合格', () => {
     expect(planProblem(plan({ bankroll: Number.NaN }))).toBe('余额倍数要在 0 到 1000000 之间')
     expect(planProblem(plan({ stopGainWan: 0.5 }))).toBe('赚到多少万就停要在 0 到 10000000 之间')
     expect(planProblem(plan({ stopLossWan: Number.POSITIVE_INFINITY }))).toBe('亏到多少万就停要在 0 到 10000000 之间')
+    expect(planProblem(plan({ stopGainPct: 18.5 }))).toBe('赚到本金的百分之几就停要在 0 到 10000 之间')
+    expect(planProblem(plan({ chase: Number.NaN }))).toBe('追分的倍数要在 0 到 100000 之间')
     expect(ruleProblem({ when: when('timeout', { count: 1.5 }) })).toBe('第 1 条规则：满几只要在 1 到 50 之间')
     expect(ruleProblem({ when: when('taps', { value: Number.NaN }) })).toBe('第 1 条规则：下数要在 1 到 2000 之间')
     expect(ruleProblem({ when: when('pnl', { value: Number.POSITIVE_INFINITY }) }))
@@ -355,9 +364,10 @@ describe('方案哪里不合格', () => {
   })
 
   it('有几处不对时说最前面的那一处，先后和后端一样', () => {
-    // 名字 → id → 三个档 → 档的大小 → 余额倍数 → 止盈 → 止损 → 规则的条数
+    // 名字 → id → 三个档 → 档的大小 → 余额倍数 → 止盈（万、本金的百分之几） → 止损 → 追分 → 规则的条数
     const all = plan({
-      name: '', id: 'p 1', base: 20_000, floor: 5000, cap: 300_000, bankroll: -1, stopGainWan: -1, stopLossWan: -1,
+      name: '', id: 'p 1', base: 20_000, floor: 5000, cap: 300_000, bankroll: -1, stopGainWan: -1, stopGainPct: -1,
+      stopLossWan: -1, chase: -1,
       rules: Array.from({ length: 21 }, () => rule({ when: when('timeout', { count: 0 }) })),
     })
     const steps: readonly (readonly [string, Partial<ReplayPlan>])[] = [
@@ -370,7 +380,9 @@ describe('方案哪里不合格', () => {
       ['最高档不能低于起始档', { cap: 200_000 }],
       ['余额倍数要在 0 到 1000000 之间', { bankroll: 100 }],
       ['赚到多少万就停要在 0 到 10000000 之间', { stopGainWan: 0 }],
+      ['赚到本金的百分之几就停要在 0 到 10000 之间', { stopGainPct: 0 }],
       ['亏到多少万就停要在 0 到 10000000 之间', { stopLossWan: 0 }],
+      ['追分的倍数要在 0 到 100000 之间', { chase: 0 }],
       ['规则最多 20 条', { rules: [rule({ when: when('timeout', { count: 0 }) }), rule(), odd<ReplayRule>(null)] }],
       // 规则：先看每一条的形状，再看 id 重复，最后一条一条看内容
       ['第 3 条规则：格式不对', { rules: [rule({ when: when('timeout', { count: 0 }) }), rule()] }],
@@ -434,9 +446,13 @@ describe('方案哪里不合格', () => {
     expect(planProblem(plan({ base: 200_000, cap: 100_000 }))).toBe('最高档不能低于起始档')
   })
 
-  it('余额倍数和止盈止损的范围，两头都算在内', () => {
-    expect(planProblem(plan({ bankroll: 0, stopGainWan: 0, stopLossWan: 0 }))).toBeNull()
-    expect(planProblem(plan({ bankroll: BANKROLL_MAX, stopGainWan: WAN_MAX, stopLossWan: WAN_MAX }))).toBeNull()
+  it('余额倍数、止盈止损和追分的范围，两头都算在内', () => {
+    expect(planProblem(plan({ bankroll: 0, stopGainWan: 0, stopGainPct: 0, stopLossWan: 0, chase: 0 }))).toBeNull()
+    expect(planProblem(plan({
+      bankroll: BANKROLL_MAX, stopGainWan: WAN_MAX, stopGainPct: GAIN_PCT_MAX, stopLossWan: WAN_MAX, chase: CHASE_MAX,
+    }))).toBeNull()
+    expect(planProblem(plan({ stopGainPct: GAIN_PCT_MAX + 1 }))).toBe('赚到本金的百分之几就停要在 0 到 10000 之间')
+    expect(planProblem(plan({ chase: CHASE_MAX + 1 }))).toBe('追分的倍数要在 0 到 100000 之间')
     expect(planProblem(plan({ bankroll: -1 }))).toBe('余额倍数要在 0 到 1000000 之间')
     expect(planProblem(plan({ stopGainWan: -1 }))).toBe('赚到多少万就停要在 0 到 10000000 之间')
     expect(planProblem(plan({ stopLossWan: WAN_MAX + 1 }))).toBe('亏到多少万就停要在 0 到 10000000 之间')
@@ -603,11 +619,11 @@ describe('新建、复制', () => {
     expect(planProblem(grown)).toBeNull()
   })
 
-  it('空白方案：名字「新方案」，起始档 5 万、1 万到 20 万、余额 100 倍，没有规则，存得了', () => {
+  it('空白方案：名字「新方案」，起始档 5 万、1 万到 20 万、余额 100 倍，不追分，没有规则，存得了', () => {
     const blank = blankPlan(['p-1'])
     expect(blank).toEqual({
       id: blank.id, name: '新方案', base: 50_000, floor: 10_000, cap: 200_000, bankroll: 100, stopGainWan: 0,
-      stopLossWan: 0, rules: [],
+      stopGainPct: 0, stopLossWan: 0, chase: 0, rules: [],
     })
     expect(ID_PATTERN.test(blank.id)).toBe(true)
     expect(blank.id).not.toBe('p-1')
@@ -886,6 +902,8 @@ describe('有没有没保存的修改', () => {
     expect(samePlan(saved, { ...saved, bankroll: 0 })).toBe(false)
     expect(samePlan(saved, { ...saved, stopGainWan: 1 })).toBe(false)
     expect(samePlan(saved, { ...saved, stopLossWan: 0 })).toBe(false)
+    expect(samePlan(saved, { ...saved, stopGainPct: 0 })).toBe(false)
+    expect(samePlan(saved, { ...saved, chase: 300 })).toBe(false)
     expect(samePlan(saved, { ...saved, rules: rest })).toBe(false)
     expect(samePlan(saved, { ...saved, rules: [...rest, first] })).toBe(false)
     expect(samePlan(saved, { ...saved, rules: [{ ...first, on: false }, ...rest] })).toBe(false)

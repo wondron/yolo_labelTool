@@ -31,11 +31,24 @@ function coins(value: number | null, signed = false): string {
 export type ReplaySeries = keyof typeof REPLAY_SERIES_LABELS
 export const RESULT_SERIES: readonly ReplaySeries[] = ['actual', 'base', 'rule']
 
-/** 每一列是什么（指针停在列头上时的说明）。 */
+/** 每一列是什么（指针停在列头上时的说明）；方案开着追分时用 seriesTitle。 */
 export const SERIES_TITLES: Readonly<Record<ReplaySeries, string>> = {
   actual: '这一场真实发生的',
   base: '同一个方案去掉规则：归规则管的点击一直用起始档，别的照实际',
   rule: '归规则管的点击换成规则要的档，别的照实际',
+}
+
+/** 这个方案真会追分：填了追分的倍数，也设了至少一条「赚了就停」（没有目标就不追）。 */
+function chasing(plan: ReplayPlan | null): boolean {
+  return plan !== null && plan.chase > 0 && (plan.stopGainWan > 0 || plan.stopGainPct > 0)
+}
+
+/** 列头上的说明：方案会追分时，「只用起始档」和「规则下」都在档上照样加追分。 */
+export function seriesTitle(series: ReplaySeries, plan: ReplayPlan | null): string {
+  if (series === 'actual' || !chasing(plan)) return SERIES_TITLES[series]
+  return series === 'base'
+    ? '同一个方案去掉规则：归规则管的点击用起始档、追分照加，别的照实际'
+    : '归规则管的点击换成规则要的档、追分照加，别的照实际'
 }
 
 export const RESULT_TITLE = '重放结果'
@@ -45,6 +58,11 @@ export const RESULT_CAVEAT = '重放假定换了倍率以后每一下的结果�
 export const RESULT_FIRES_TITLE = '每条规则触发了几次'
 export const RESULT_NO_RULES = '这个方案没有规则，一直用起始档'
 export const RESULT_HOW_TITLE = '这是怎么算的'
+
+/** 方案没有规则时「每条规则触发了几次」下面的那一句：会追分时说追分照加。 */
+export function noRulesText(plan: ReplayPlan | null): string {
+  return chasing(plan) ? '这个方案没有规则：用起始档，追分照加' : RESULT_NO_RULES
+}
 
 /** 副标题：「第 231 场」。 */
 export function sessionTitle(sessionId: number): string {
@@ -257,8 +275,24 @@ export function fireLines(run: ReplayRun, plan: ReplayPlan | null): FireLine[] {
   })
 }
 
+/** 追分的目标：「赚到 500 万」「赚到本金的 18%」，两条都设了时说近的那一条。 */
+function goalText(plan: ReplayPlan): string {
+  const wan = `「赚到 ${count(plan.stopGainWan)} 万」`
+  const share = `「赚到本金的 ${count(plan.stopGainPct)}%」`
+  if (plan.stopGainWan > 0 && plan.stopGainPct > 0) return `${wan}和${share}里近的那一条`
+  return plan.stopGainWan > 0 ? wan : share
+}
+
+/** 「这是怎么算的」里讲追分的那一条（方案填了追分的倍数时才有）。 */
+function chaseLine(plan: ReplayPlan): string {
+  if (!chasing(plan)) return `追分填了 ${count(plan.chase)} 倍，可这个方案没设「赚了就停」，没有目标，所以没追。`
+  return `追分：离${goalText(plan)}还差的金币至少是倍率的 ${count(plan.chase)} 倍时往上加档，和实时点击时一样；`
+    + '差多少按重放账上的余额算，前面换了档，后面追不追也跟着变。实际打的时候点击中改过的设置这里看不到。'
+}
+
 /**
- * 「这是怎么算的」里的条目，一条一句。前几条总在；补的、重算的、钥匙、不在大怪账上的那一块，这一场有才写。
+ * 「这是怎么算的」里的条目，一条一句。前几条总在（方案填了追分的还有一条讲追分）；补的、重算的、钥匙、不在大怪账上的
+ * 那一块，这一场有才写。
  */
 export function howLines(run: ReplayRun, plan: ReplayPlan | null): string[] {
   const { notes } = run
@@ -270,9 +304,11 @@ export function howLines(run: ReplayRun, plan: ReplayPlan | null): string[] {
   ]
   if (resultState(run, plan) === 'ruled') {
     lines.push(
-      `「${BASE}」是同一个方案去掉规则，归规则管的点击一直用起始档。「${RULE}」和它的差才是规则带来的；`
-        + `和「${ACTUAL}」的差里还有档位大小不一样的那一份。`,
+      (chasing(plan) ? `「${BASE}」是同一个方案去掉规则：归规则管的点击用起始档，追分照加。`
+        : `「${BASE}」是同一个方案去掉规则，归规则管的点击一直用起始档。`)
+        + `「${RULE}」和它的差才是规则带来的；和「${ACTUAL}」的差里还有档位大小不一样的那一份。`,
     )
+    if (plan !== null && plan.chase > 0) lines.push(chaseLine(plan))
   }
   lines.push(`成本按余额对出来的实扣算：发出 ${count(sent)} 下，扣了钱的 ${count(run.actual.taps)} 下。`)
   if (labels.paid + labels.free + labels.unread + labels.na > 0) {

@@ -161,6 +161,45 @@ test('改规则的参数页面跟着重放；方案不合格时写出哪里不�
   await expect(result(page)).not.toContainText(problem)
 })
 
+test('追分和「赚到本金的百分之几就停」：填了就跟着重放、存得下；没设「赚了就停」时说不会追', async ({ page }) => {
+  await open(page)
+  await createFromExample(page)
+  const chase = editor(page).getByRole('spinbutton', { name: '追分的倍数' })
+  const share = editor(page).getByRole('spinbutton', { name: '赚到本金的百分之几就停' })
+  await expect(chase).toHaveValue('0')
+  await expect(share).toHaveValue('0')
+  expect(replay.lastRun.plan).toMatchObject({ stop_gain_pct: 0, chase: 0 })
+  await expect(result(page).getByRole('columnheader', { name: '只用起始档' })).not.toHaveAttribute('title', /追分/)
+
+  // 只填追分：没有目标，不会追
+  await chase.fill('800')
+  await expect.poll(() => replay.lastRun.plan?.chase).toBe(800)
+  await expect(editor(page)).toContainText('没设「赚了就停」，不会追')
+  await share.fill('18')
+  await expect.poll(() => replay.lastRun.plan?.stop_gain_pct).toBe(18)
+  await expect(editor(page)).not.toContainText('没设「赚了就停」，不会追')
+  await expect(result(page).getByRole('columnheader', { name: '只用起始档' })).toHaveAttribute('title', /追分照加/)
+
+  // 出了范围：写出哪里不对，不重放，也不能保存
+  await chase.fill('100001')
+  const problem = '追分的倍数要在 0 到 100000 之间'
+  await expect(editor(page).locator('.wr-plan-foot')).toContainText(problem)
+  await expect(saveButton(page)).toBeDisabled()
+  await chase.fill('300')
+  await expect(saveButton(page)).toBeEnabled()
+  await expect.poll(() => replay.lastRun.plan?.chase).toBe(300)
+
+  await saveButton(page).click()
+  await expect(success(page)).toContainText('方案「超时升一档」已保存')
+  expect(replay.saved.plans[0]).toMatchObject({ stop_gain_pct: 18, chase: 300 })
+
+  // 「追分怎么算」：点开才看得见
+  const how = editor(page).getByText('「只用起始档」那一份也带着追分', { exact: false })
+  await expect(how).toBeHidden()
+  await editor(page).getByText('追分怎么算', { exact: true }).click()
+  await expect(how).toBeVisible()
+})
+
 test('保存方案：存到后端，下次打开这一页还用它；放弃修改回到存下来的那一份', async ({ page }) => {
   await open(page)
   await createFromExample(page)

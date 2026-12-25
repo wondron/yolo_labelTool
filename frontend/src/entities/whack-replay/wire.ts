@@ -73,7 +73,14 @@ export type ReplayPlanWire = {
   bankroll: number
   /** 本场赚到（亏到）这么多万就停；0：不用。0–10,000,000 */
   stop_gain_wan: number
+  /** 本场赚到本金的百分之这么多就停（18 是 18%）；0：不用。0–10,000。和 stop_gain_wan 都设了时哪个先到按哪个 */
+  stop_gain_pct: number
   stop_loss_wan: number
+  /**
+   * 追分：离近的那一条「赚了就停」还差的金币，够得上「倍率 × 这个数」的最高一档就用它，只往规则给的档上面加、
+   * 不超过最高档；和实时的 stake_chase 是同一个算法。0：不用。0–100,000
+   */
+  chase: number
   /** 最多 20 条，从上到下依次看 */
   rules: ReplayRuleWire[]
 }

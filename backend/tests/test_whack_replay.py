@@ -33,11 +33,12 @@ TIMEOUT_UP = ({"kind": "timeout"}, {"kind": "step", "by": 1})  # 「大怪超时
 
 
 def plan(base: int, *rules: tuple[dict[str, Any], dict[str, Any]], floor: int = 10_000, cap: int = 200_000,
-         bankroll: int = 0, gain: int = 0, loss: int = 0) -> Plan:
-    """一个方案：起始档 base，规则是一串（条件, 动作），id 依次是 r1、r2…。缺省不管余额、不设止盈止损。"""
+         bankroll: int = 0, gain: int = 0, loss: int = 0, pct: int = 0, chase: int = 0) -> Plan:
+    """一个方案：起始档 base，规则是一串（条件, 动作），id 依次是 r1、r2…。缺省不管余额、不设止盈止损、不追分。
+    gain、loss 是万；pct 是赚到本金的百分之几就停；chase 是追分的倍数。"""
     return plan_from_json({
         "id": "p", "name": "方案", "base": base, "floor": floor, "cap": cap, "bankroll": bankroll,
-        "stop_gain_wan": gain, "stop_loss_wan": loss,
+        "stop_gain_wan": gain, "stop_gain_pct": pct, "stop_loss_wan": loss, "chase": chase,
         "rules": [{"id": f"r{number}", "on": True, "when": when, "then": then}
                   for number, (when, then) in enumerate(rules, start=1)],
     })
@@ -781,6 +782,171 @@ class BankrollCase(ReplayCase):
         out = self.run_one(scene.write(self.store), plan(200_000, bankroll=100))
         self.assertEqual(out["bosses"][0]["rule"], {"stake": 1_000, "mixed": False, "cost": 4_000, "reward": 0})
         self.assertEqual((out["rule"]["gain"], out["diff"]), (-4_000, 396_000))
+
+
+def lanes(out: dict[str, Any]) -> list[tuple[int, int]]:
+    """规则下的档位段：(档, 下数)。"""
+    return [(lane[2], lane[3]) for lane in out["lanes"]["rule"]]
+
+
+class ChaseCase(ReplayCase):
+    """追分：离「赚了就停」还差多少，就往规则给的档上面加几档。
+
+    下面几个用例都是一只狮子从 10.125 起每 0.25 秒一下、实际按 10 万档点、超时；方案起始档 5 万、「赚到 20 万就停」、
+    追分 5 倍：差 50 万以上用 10 万、差 100 万以上用 20 万。余额画面不晚：每一下之前的扣款都已经在余额里。"""
+
+    CHASE = {"gain": 20, "chase": 5}
+
+    def lion(self, taps: int, scene: Scene | None = None, stake: int = 100_000) -> Scene:
+        scene = scene or Scene()
+        scene.add(10.125, taps, stake=stake, name="狮子", slot=-3)
+        return scene
+
+    def test_the_further_behind_the_higher_the_stake(self) -> None:
+        """第 1–6 下差 20–45 万，用 5 万；6 下以后亏 30 万、差 50 万：第 7–11 下用 10 万；再亏 50 万、差 100 万：
+        第 12 下用 20 万。一共 30 + 50 + 20 = 100 万。没有规则，「只用起始档」也带着追分，和规则下一样。"""
+        out = self.run_one(self.lion(12).write(self.store), plan(50_000, **self.CHASE))
+        self.assertEqual(lanes(out), [(50_000, 6), (100_000, 5), (200_000, 1)])
+        self.assertEqual((out["rule"]["gain"], out["rule"]["boss_cost"], out["rule"]["taps"]), (-1_000_000, 1_000_000, 12))
+        self.assertEqual(out["base"]["gain"], -1_000_000)
+        self.assertEqual((out["actual"]["gain"], out["diff"]), (-1_200_000, 200_000))
+        self.assertEqual(self.boss(out, "狮子")["rule"], {"stake": 50_000, "mixed": True, "cost": 1_000_000, "reward": 0})
+        self.assertIsNone(out["stopped"])
+
+    def test_no_target_or_no_chase_keeps_the_base(self) -> None:
+        """没设「赚了就停」的不追；追分是 0 的也不追：12 下都是 5 万。"""
+        session = self.lion(12).write(self.store)
+        for the_plan in (plan(50_000, chase=5), plan(50_000, gain=20), plan(50_000, loss=500, chase=5)):
+            with self.subTest(plan=the_plan):
+                self.assertEqual(lanes(self.run_one(session, the_plan)), [(50_000, 12)])
+
+    def test_not_above_the_cap_and_not_below_the_stake_of_the_rules(self) -> None:
+        """最高档 10 万：第 7 下起都是 10 万。起始档 20 万：追分只往上加，一直是 20 万。"""
+        session = self.lion(12).write(self.store)
+        self.assertEqual(lanes(self.run_one(session, plan(50_000, cap=100_000, **self.CHASE))),
+                         [(50_000, 6), (100_000, 6)])
+        self.assertEqual(lanes(self.run_one(session, plan(200_000, **self.CHASE))), [(200_000, 12)])
+
+    def test_on_top_of_the_stake_the_rules_give(self) -> None:
+        """规则给的档是底，追分只在它上面加。两只狮子各 4 下：第一只按 5 万（差 20–35 万），超时，规则升到 10 万；
+        第二只开打时亏 20 万、差 40–70 万，到不了 20 万的门槛，按规则的 10 万点 4 下。没有这条规则时，第二只前两下
+        差 40、45 万，还是 5 万，差到 50 万才用 10 万。"""
+        scene = Scene()
+        scene.add(10.125, 4, name="狮子", slot=-3)
+        scene.add(30.125, 4, name="狮子", slot=-3)
+        session = scene.write(self.store)
+        self.assertEqual(lanes(self.run_one(session, plan(50_000, TIMEOUT_UP, **self.CHASE))),
+                         [(50_000, 4), (100_000, 4)])
+        self.assertEqual(lanes(self.run_one(session, plan(50_000, **self.CHASE))),
+                         [(50_000, 4), (50_000, 2), (100_000, 2)])
+
+    def test_the_stake_in_use_is_kept_a_little_longer_on_the_same_boss(self) -> None:
+        """第 12 下（12.875，20 万）之后来了一把钥匙：12.9 出现，13.0 进账 30 万（1000 档 300 倍，不随档位缩放）。
+        第 13 下之前亏 70 万、差 90 万，不到 20 万的门槛 100 万，但还在它的八成以上：接着打同一只，留在 20 万。
+        之后又一路亏，20 下打完是 5 万 × 6、10 万 × 5、20 万 × 9。"""
+        scene = self.lion(20)
+        scene.key(12.9, 1_000, 300, credit=0.1)
+        out = self.run_one(scene.write(self.store), plan(50_000, **self.CHASE))
+        self.assertEqual(lanes(out), [(50_000, 6), (100_000, 5), (200_000, 9)])
+
+    def test_a_new_boss_starts_from_the_usual_stake(self) -> None:
+        """狮子点 12 下，钥匙在它打完以后（13.9 出现，14.0 进账 30 万）。下一只白熊 30.125 起，出来时狮子早判定了：
+        游戏里已经调回平时的倍率，不多留 20 万。白熊开打时亏 70 万、差 90 万：第 1 下用 10 万；之后差 100 万，用 20 万。"""
+        scene = self.lion(12)
+        scene.key(13.9, 1_000, 300, credit=0.1)
+        scene.add(30.125, 6, name="白熊", slot=-2)
+        out = self.run_one(scene.write(self.store), plan(50_000, **self.CHASE))
+        self.assertEqual(lanes(out), [(50_000, 6), (100_000, 5), (200_000, 1), (100_000, 1), (200_000, 5)])
+
+    def test_overlapping_bosses_keep_the_stake_in_use(self) -> None:
+        """同上，白熊在狮子还没判定时就出来了（13.25 起，1.5 秒前出现）：游戏里的倍率一直没调回去，留在 20 万。"""
+        scene = self.lion(12)
+        scene.key(13.0, 1_000, 300, credit=0.1)
+        scene.add(13.25, 6, name="白熊", slot=-2)
+        out = self.run_one(scene.write(self.store), plan(50_000, **self.CHASE))
+        self.assertEqual(lanes(out), [(50_000, 6), (100_000, 5), (200_000, 7)])
+
+    def test_a_reward_on_its_way_does_not_count_yet(self) -> None:
+        """追分看的是画面上的余额，和实时一样：奖励还没进余额就不算。狮子点 12 下以后亏 100 万；白熊 20.125 一下
+        （差 120 万，按 20 万）打掉，3 倍，奖励 60 万要到 27.625 才进余额。另一只狮子 22.25 起点 4 下：余额上亏 120 万、
+        差 140 万，按 20 万；要是把还在路上的 60 万算进去，差 80 万，只该用 10 万。"""
+        scene = self.lion(12)
+        scene.add(20.125, 1, end="killed", payout=3, name="白熊", slot=-2)
+        scene.add(22.25, 4, name="狮子", slot=-4)
+        out = self.run_one(scene.write(self.store), plan(50_000, **self.CHASE))
+        self.assertEqual(lanes(out), [(50_000, 6), (100_000, 5), (200_000, 1), (200_000, 5)])
+        self.assertEqual(self.boss(out, "白熊")["rule"], {"stake": 200_000, "mixed": False, "cost": 200_000,
+                                                         "reward": 600_000})
+
+    def test_a_tap_at_the_usual_stake_in_between_starts_over(self) -> None:
+        """同一只上，中间有一下是按平时的倍率点的（桌上来了人）：游戏里的倍率调下来过，不多留。狮子第 13 下按 1000
+        点（照实际），钥匙进账后第 14 下差约 90 万：用 10 万；之后差 100 万以上，用 20 万。"""
+        scene = Scene()
+        scene.add(10.125, 20, stake=(100_000,) * 12 + (1_000,) + (100_000,) * 7, name="狮子", slot=-3)
+        scene.key(13.0, 1_000, 300, credit=0.1)
+        out = self.run_one(scene.write(self.store), plan(50_000, **self.CHASE))
+        self.assertEqual(lanes(out), [(50_000, 6), (100_000, 5), (200_000, 1), (1_000, 1), (100_000, 1), (200_000, 6)])
+
+    def test_stepping_down_before_the_loss_line(self) -> None:
+        """「亏到 95 万就停」：第 12 下追分要 20 万，点了就亏到 100 万，退到 10 万（亏到 90 万）。第 13 下要 20 万，
+        退到 10 万也要亏到 100 万，退到规则给的 5 万正好亏到 95 万：停在第 13 下之前，亏 90 万。"""
+        out = self.run_one(self.lion(20).write(self.store), plan(50_000, loss=95, **self.CHASE))
+        self.assertEqual(lanes(out), [(50_000, 6), (100_000, 6)])
+        self.assertEqual((out["stopped"]["why"], out["rule"]["gain"], out["rule"]["taps"]), ("loss", -900_000, 12))
+        self.assertAlmostEqual(out["stopped"]["t"], 13.125, delta=0.006)
+
+    def test_stepping_down_when_the_money_runs_short(self) -> None:
+        """不管余额（余额倍数 0）、本金 85 万，实际按 1 万档点：第 12 下追分要 20 万，手里只剩 5 万（亏了 80 万），
+        退到 5 万正好够；第 13 下手里是 0，退到规则给的 5 万也点不起：停。"""
+        scene = self.lion(20, Scene(start=850_000, boss=10_000), stake=10_000)
+        out = self.run_one(scene.write(self.store), plan(50_000, **self.CHASE))
+        self.assertEqual(lanes(out), [(50_000, 6), (100_000, 5), (50_000, 1)])
+        self.assertEqual((out["stopped"]["why"], out["rule"]["gain"], out["rule"]["taps"]), ("broke", -850_000, 12))
+
+    def test_the_block_account_chases_too(self) -> None:
+        """按只算的账：每只开打时定一档。三只各 10 下超时：差 20 万用 5 万（−50 万）；差 70 万用 10 万（−150 万）；
+        差 170 万用 20 万（−350 万）。「亏到 200 万就停」时第三只照样开打（开打前离线还够点一下 20 万）。"""
+        blocks = [replay.Block(TIMEOUT, 10, 10, None, 0.0)] * 3
+        self.assertEqual(replay.block_run(blocks, plan(50_000, **self.CHASE), low=1_000, start=None), -3_500_000)
+        self.assertEqual(replay.block_run(blocks, plan(50_000, loss=200, **self.CHASE), low=1_000, start=None),
+                         -3_500_000)
+        # 离线只够点一下 10 万：第三只退到 10 万
+        self.assertEqual(replay.block_run(blocks, plan(50_000, loss=165, **self.CHASE), low=1_000, start=None),
+                         -2_500_000)
+        # 本金 160 万：第三只开打时只剩 10 万，20 万点不起，退到 10 万
+        self.assertEqual(replay.block_run(blocks, plan(50_000, **self.CHASE), low=1_000, start=1_600_000), -2_500_000)
+        # 最高档 10 万：第三只追到 20 万也只用 10 万
+        self.assertEqual(replay.block_run(blocks, plan(50_000, cap=100_000, **self.CHASE), low=1_000, start=None),
+                         -2_500_000)
+        # 没设「赚了就停」：不追
+        self.assertEqual(replay.block_run(blocks, plan(50_000, chase=5), low=1_000, start=None), -1_500_000)
+
+
+class GainShareCase(ReplayCase):
+    """「赚到本金的百分之几就停」：和「赚到多少万就停」哪个先到按哪个；追分的目标也是近的那一条。"""
+
+    def test_the_nearer_line_stops(self) -> None:
+        """本金 1000 万，three() 按 10 万档：白熊 12.375 判定时账上 +140 万（奖励还没进余额）。赚 10%（100 万）就停：
+        停在这里。再加一条「赚到 500 万就停」：还是 100 万先到。只设 20%（200 万）：一直没到，不停。"""
+        session = three(Scene(start=10_000_000)).write(self.store)
+        for the_plan in (plan(100_000, pct=10), plan(100_000, gain=500, pct=10), plan(100_000, gain=100, pct=20)):
+            with self.subTest(plan=the_plan):
+                out = self.run_one(session, the_plan)
+                self.assertEqual((out["stopped"]["why"], out["stopped"]["boss_id"], out["rule"]["gain"]),
+                                 ("gain", out["bosses"][0]["id"], 1_400_000))
+        out = self.run_one(session, plan(100_000, pct=20))
+        self.assertIsNone(out["stopped"])
+        self.assertEqual(out["rule"]["gain"], 200_000)
+
+    def test_the_chase_aims_at_the_nearer_line(self) -> None:
+        """本金 1000 万的狮子（12 下）：赚 2%（20 万）就停、追分 5 倍，和「赚到 20 万就停」一样。赚到 500 万就停
+        再加上 2%：近的是 2%，也一样。"""
+        scene = Scene(start=10_000_000)
+        scene.add(10.125, 12, name="狮子", slot=-3)
+        session = scene.write(self.store)
+        for the_plan in (plan(50_000, pct=2, chase=5), plan(50_000, gain=500, pct=2, chase=5)):
+            with self.subTest(plan=the_plan):
+                self.assertEqual(lanes(self.run_one(session, the_plan)), [(50_000, 6), (100_000, 5), (200_000, 1)])
 
 
 class VaultCase(ReplayCase):
