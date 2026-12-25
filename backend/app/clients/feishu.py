@@ -1,18 +1,26 @@
-"""飞书：拿着应用的凭据调开放接口（回话、往一个会话发消息、查名字）。
+"""飞书：往群的自定义机器人发消息，和拿着应用的凭据调开放接口（回话、查名字）。
 
-应用（App）——飞书「企业自建应用」，带着「机器人」能力：用 App ID、App Secret 换一个 tenant_access_token（约两小时
-有效），带着它在一条消息下面回一句、往一个会话主动发一句、查一个人的名字。收消息的那条长连接在
-app.clients.feishu_ws。收指令、回话、发通知都是这一个机器人。
+群的自定义机器人——在飞书的群里：设置 → 群机器人 → 添加机器人 → 自定义机器人，得到一个 Webhook 地址
+（https://open.feishu.cn/open-apis/bot/v2/hook/…）。机器人的安全设置可以选自定义关键词（消息里要带着它）、
+签名校验（请求体里带上时间戳和用密钥算出的签名）、IP 白名单。这里管签名；关键词由写消息的人保证带上。
+每个机器人每分钟最多 100 条、每秒最多 5 条，超了会被限流一阵。
 
-飞书拒绝时怎么回答（2026-12-19 用编的凭据实际问到的）：换 token 的接口是 HTTP 200，JSON 里的 code 不是 0；
-带 token 的开放接口是 HTTP 400，同样带着 code 和 msg。
+应用（App）——飞书「企业自建应用」：用 App ID、App Secret 换一个 tenant_access_token（约两小时有效），带着它
+回一条消息、查一个人的名字。收消息的那条长连接在 app.clients.feishu_ws。
+
+飞书拒绝时怎么回答（2026-12-19 用编的凭据实际问到的）：自定义机器人、换 token 的接口是 HTTP 200，JSON 里的 code
+不是 0；带 token 的开放接口是 HTTP 400，同样带着 code 和 msg。
 
 只用标准库：发一条消息不值得多一个依赖。
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
+import re
 import ssl
 import threading
 import time
@@ -23,8 +31,10 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 HOST = "https://open.feishu.cn"
+WEBHOOK_KEYWORD = "来财"
+WEBHOOK_PREFIX = HOST + "/open-apis/bot/v2/hook/"
+_WEBHOOK = re.compile(re.escape(WEBHOOK_PREFIX) + r"[0-9A-Za-z_-]{8,200}")
 TOKEN_URL = HOST + "/open-apis/auth/v3/tenant_access_token/internal"
-MESSAGES_URL = HOST + "/open-apis/im/v1/messages"
 # 2026-12-19 在开着系统代理的开发机上量：一次请求 1.5–4 秒，偶尔一次十几秒
 TIMEOUT_S = 15.0
 _TOKEN_S = 7200.0  # 飞书没说 token 能用多久时按这个算
@@ -149,6 +159,74 @@ def _tail(code: object, message: str) -> str:
     return f"（飞书的回答：{message[:_SAID] or '没有说明'}，code {code}）"
 
 
+# -- 群的自定义机器人 ----------------------------------------------------------------------------
+
+
+def webhook_problem(webhook: str) -> str | None:
+    """这个地址为什么不是飞书自定义机器人的 Webhook；是的时候为 None。只认飞书自己的地址：这里填什么，后端就往
+    哪里发请求。"""
+    if _WEBHOOK.fullmatch(webhook):
+        return None
+    if not webhook.startswith(WEBHOOK_PREFIX):
+        return f"飞书机器人的 Webhook 地址要以 {WEBHOOK_PREFIX} 开头：在群的机器人设置里复制整条地址"
+    return "飞书机器人的 Webhook 地址不对：hook/ 后面是一串字母、数字和短横线，要整条复制，后面不带别的东西"
+
+
+def sign(secret: str, timestamp_s: int) -> str:
+    """签名校验用的签名：以「时间戳\\n密钥」为密钥，对空的内容算 HMAC-SHA256，再做 Base64。时间戳是秒；飞书只认
+    前后一小时以内的。"""
+    key = f"{timestamp_s}\n{secret}".encode("utf-8")
+    return base64.b64encode(hmac.new(key, b"", hashlib.sha256).digest()).decode("ascii")
+
+
+# 飞书不收时的 code → 是哪一种毛病（19001 是 2026-12-19 实际问到的，其余来自飞书的文档）
+_WEBHOOK_CODES = {19001: "address", 19021: "sign", 19022: "ip", 19024: "keyword", 11232: "fast"}
+_WEBHOOK_HINTS = {
+    "keyword": f"机器人的安全设置是「自定义关键词」，消息里没有带着它：把关键词设成「{WEBHOOK_KEYWORD}」",
+    "sign": "签名校验没对上：机器人开了「签名校验」就把密钥填到页面上；已经填了，检查有没有抄全、电脑的时间准不准",
+    "ip": "机器人的安全设置是「IP 白名单」，这台电脑的出口地址不在里面",
+    "address": "Webhook 地址不对，或者这个机器人已经被删掉了",
+    "fast": "发得太频繁被限流了（每个机器人每分钟最多 100 条），过一会儿再试",
+}
+
+
+def _refusal(code: object, message: str) -> str:
+    """飞书不收时回的 msg 是英文的：常见的几种写成该去改哪里，原话附在后面。"""
+    kind = _WEBHOOK_CODES.get(code) if isinstance(code, int) else None
+    if kind is None:
+        lowered = message.lower()
+        if "key words" in lowered or "keyword" in lowered:
+            kind = "keyword"
+        elif "sign" in lowered or "timestamp" in lowered:
+            kind = "sign"
+        elif "ip not allowed" in lowered or "whitelist" in lowered:
+            kind = "ip"
+        elif "token" in lowered:
+            kind = "address"
+        elif "frequen" in lowered or "too many" in lowered or "rate limit" in lowered:
+            kind = "fast"
+    return _WEBHOOK_HINTS.get(kind or "", "飞书没有收下这条消息") + _tail(code, message)
+
+
+def send_text(webhook: str, secret: str, text: str, *, timeout: float = TIMEOUT_S, post: Post = _post,
+              now: Callable[[], float] = time.time) -> None:
+    """把 text 发到这个机器人所在的群。secret：安全设置开了「签名校验」时的密钥，没开就给空的。发不出去、飞书不收
+    时抛 FeishuError；这要等网络，别在不能等的线程里调。"""
+    problem = webhook_problem(webhook)
+    if problem is not None:
+        raise FeishuError(problem)
+    body: dict[str, Any] = {"msg_type": "text", "content": {"text": text}}
+    if secret:
+        timestamp = int(now())
+        body = {"timestamp": str(timestamp), "sign": sign(secret, timestamp), **body}
+    answer = call(webhook, body, timeout=timeout, post=post)
+    code = answer.get("code", answer.get("StatusCode"))
+    if code is None:
+        raise FeishuError("飞书的回答看不懂，消息可能没发出去")
+    if code != 0:
+        raise FeishuError(_refusal(code, str(answer.get("msg") or answer.get("StatusMessage") or "")))
+
+
 # -- 应用 --------------------------------------------------------------------------------------
 
 
@@ -156,33 +234,6 @@ def _denied(code: object, message: str) -> bool:
     """飞书说的是「应用没有这个权限」。"""
     lowered = message.lower()
     return code == 99991672 or "access denied" in lowered or "scope" in lowered
-
-
-_NO_SCOPE = ("应用没有发消息的权限：到飞书开放平台的应用里「权限管理」开通「以应用的身份发消息」"
-             "（im:message:send_as_bot），再发布一个版本")
-# 飞书不收一条消息时的 code → 该去改哪里（飞书「发送消息」接口文档里的错误码，2026-12-24 读的）
-_UNSENT_HINTS = {
-    230002: "机器人不在那个群里了：把它重新拉进群",
-    232009: "那个群已经解散了",
-    230006: "应用还没有开「机器人」能力：到飞书开放平台的应用里「添加应用能力」加上机器人，再发布一个版本",
-    230013: "这个人不在应用的可用范围里：到飞书开放平台的应用里改「可用范围」，再发布一个版本",
-    230018: "那个群的设置不让机器人发言（比如只有指定的人能发言）",
-    230035: "机器人在那个会话里发不了言：群禁言了，或者对方屏蔽了它",
-    230053: "对方在飞书里设了不再接收这个机器人的消息",
-    230020: "发得太频繁被限流了（同一个人、同一个群每秒最多 5 条），过一会儿再试",
-    230027: "应用缺发消息的权限（往外部群发还要先给机器人开「对外共享」）",
-    230034: "飞书不认这个会话的 ID",
-}
-_TOKEN_BARRED = 21001  # 换 token 时飞书说 Access denied due to platform policy（2026-12-24 实际遇到的）
-
-
-def _unsent(code: object, message: str, fallback: str) -> str:
-    """飞书不收一条消息时回的 msg 是英文的：常见的几种写成该去改哪里，原话附在后面。"""
-    if _denied(code, message):
-        hint = _NO_SCOPE
-    else:
-        hint = _UNSENT_HINTS.get(code, fallback) if type(code) is int else fallback
-    return hint + _tail(code, message)
 
 
 class App:
@@ -209,12 +260,7 @@ class App:
                           timeout=self._timeout, post=self._post)
             code, token, expire = answer.get("code"), answer.get("tenant_access_token"), answer.get("expire")
             if code not in (0, None):
-                message = str(answer.get("msg") or "")
-                if code == _TOKEN_BARRED or "access denied" in message.lower():
-                    # 凭据写错了得到的是另一种回答（app id not exists 之类）：这一种改凭据没有用
-                    raise FeishuError("飞书拒绝给这个应用发调接口用的 token：不是 App ID、App Secret 写错了，是飞书按平台的"
-                                      "规定拦下了，要到飞书开放平台看这个应用的状态，或者问飞书的客服" + _tail(code, message))
-                raise FeishuError("飞书不认这组 App ID 和 App Secret" + _tail(code, message))
+                raise FeishuError("飞书不认这组 App ID 和 App Secret" + _tail(code, str(answer.get("msg") or "")))
             if not isinstance(token, str) or not token:
                 raise FeishuError("飞书的回答看不懂，没有拿到调接口用的 token")
             lasts = float(expire) if isinstance(expire, (int, float)) and not isinstance(expire, bool) else _TOKEN_S
@@ -241,19 +287,14 @@ class App:
         url = f"{HOST}/open-apis/im/v1/messages/{urllib.parse.quote(message_id, safe='')}/reply"
         answer = self._ask(url, {"msg_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False)})
         code, message = answer.get("code"), str(answer.get("msg") or "")
-        if code != 0:
-            raise FeishuError(_unsent(code, message, "飞书没有收下这句回话"))
-
-    def send_text(self, chat_id: str, text: str) -> None:
-        """往一个会话主动发一句文字。chat_id 是那个会话的 ID：和机器人的单聊、机器人所在的群各有一个，收到的消息里
-        带着（feishu_ws.BotMessage.chat_id）。发不出去、飞书不收时抛 FeishuError。应用要有「以应用的身份发消息」
-        （im:message:send_as_bot）的权限，机器人要还在那个会话里：单聊的那个人在应用的可用范围里，群里还有这个机器人。
-        飞书的限制：同一个人、同一个群每秒最多 5 条。"""
-        answer = self._ask(MESSAGES_URL + "?receive_id_type=chat_id", {
-            "receive_id": chat_id, "msg_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False)})
-        code, message = answer.get("code"), str(answer.get("msg") or "")
-        if code != 0:
-            raise FeishuError(_unsent(code, message, "飞书没有收下这条消息"))
+        if code == 0:
+            return
+        if _denied(code, message):
+            hint = ("应用没有发消息的权限：到飞书开放平台的应用里「权限管理」开通「以应用的身份发消息」"
+                    "（im:message:send_as_bot），再发布一个版本")
+        else:
+            hint = "飞书没有收下这句回话"
+        raise FeishuError(hint + _tail(code, message))
 
     def user_name(self, open_id: str) -> str:
         """这个人在飞书里的名字（open_id 是他在这个应用下的 ID）；飞书没给名字为空。查不了时抛 FeishuError：应用

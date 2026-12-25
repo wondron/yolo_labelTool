@@ -395,7 +395,7 @@ def whack_stake_unreadable(detail: str) -> AppError:
 
 
 def whack_notify_failed(detail: str) -> AppError:
-    """消息没发出去：连不上飞书，或者飞书不收（应用没有发消息的权限、机器人不在那个会话里了）。"""
+    """消息没发出去：连不上飞书，或者飞书不收（地址、关键词、签名不对）。"""
     return AppError("WHACK_NOTIFY_FAILED", detail)
 
 

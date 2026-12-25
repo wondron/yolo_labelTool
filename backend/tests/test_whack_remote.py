@@ -1,7 +1,6 @@
-"""在飞书里和来财说话：和飞书的长连接怎么说话（app.clients.feishu_ws）、回话、往一个会话发消息和问名字怎么调接口
-（app.clients.feishu.App）、一句话怎么认成指令和怎么做（app.services.whack.remote）、通知发到哪个会话和对话里改
-通知设置的那几句话、页面用的几个接口。
-这里从不真的连飞书：要连接、连上、回话、发消息、问名字那几步都换成了假的。"""
+"""用飞书给打地鼠发指令：和飞书的长连接怎么说话（app.clients.feishu_ws）、回话和问名字怎么调接口
+（app.clients.feishu.App）、一句话怎么认成指令和怎么做（app.services.whack.remote）、页面用的几个接口。
+这里从不真的连飞书：要连接、连上、回话、问名字那几步都换成了假的。"""
 
 from __future__ import annotations
 
@@ -25,7 +24,6 @@ from app.clients import feishu, feishu_ws
 from app.clients.feishu import FeishuError
 from app.clients.feishu_ws import CONTROL, DATA, BotMessage, Endpoint, Frame, WsClient, WsError
 from app.services.whack.config import ConfigFiles
-from app.services.whack.notify import PREFIX, NotifyConfig
 from app.services.whack.remote import (
     COMMANDS,
     HELP,
@@ -34,9 +32,7 @@ from app.services.whack.remote import (
     RemoteConfig,
     RemoteUser,
     amount,
-    chat_text,
     explain,
-    notify_text,
     parse,
     remote_from_json,
     remote_problem,
@@ -227,15 +223,12 @@ class WsWordsCase(unittest.TestCase):
     def test_a_message_read(self) -> None:
         message = feishu_ws.bot_message(EVENT)
         self.assertEqual(message, BotMessage(msg_id=MESSAGE_ID, sender_id="ou_boss", kind="text", text="状态",
-                                             group=False, created_ms=1700000000000, reply_to=MESSAGE_ID,
-                                             chat_id="oc_chat"))
+                                             group=False, created_ms=1700000000000, reply_to=MESSAGE_ID))
         # 群里 @机器人：@ 的那一段是个记号，去掉
         mentions = [{"key": "@_user_1", "id": {"open_id": "ou_bot"}, "name": "打地鼠"}]
         in_group = feishu_ws.bot_message(event(chat_type="group", mentions=mentions,
                                                content=json.dumps({"text": "@_user_1 倍率  5万"}, ensure_ascii=False)))
-        self.assertEqual((in_group.group, in_group.text, in_group.chat_id), (True, "倍率 5万", "oc_chat"))
-        # 飞书没给会话的 ID：消息照收，只是往那个会话主动发不了
-        self.assertEqual(feishu_ws.bot_message(event(chat_id=None)).chat_id, "")
+        self.assertEqual((in_group.group, in_group.text), (True, "倍率 5万"))
         # 群里没有 @ 任何人的话不是对机器人说的
         self.assertIsNone(feishu_ws.bot_message(event(chat_type="group")))
         picture = feishu_ws.bot_message(event(message_type="image", content='{"image_key":"img_1"}'))
@@ -409,7 +402,7 @@ SENT = packed({"code": 0, "msg": "success", "data": {"message_id": "om_reply"}})
 
 
 class AppCase(unittest.TestCase):
-    """拿着应用的凭据调开放接口：换 token、回一句话、往一个会话发一句、问一个人的名字。"""
+    """拿着应用的凭据调开放接口：换 token、回一句话、问一个人的名字。"""
 
     def test_answering(self) -> None:
         asked, post = answers(TOKEN, SENT, SENT)
@@ -424,60 +417,6 @@ class AppCase(unittest.TestCase):
         self.assertEqual(headers, {"Authorization": "Bearer t-1"})
         self.assertEqual(len(asked), 3)  # token 只换了一次
         self.assertEqual(json.loads(asked[2][1]["content"]), {"text": "已停止点击。"})
-
-    def test_telling_a_chat(self) -> None:
-        """主动发一句（通知走它）：发到一个会话，不是回在哪条消息下面。"""
-        asked, post = answers(TOKEN, SENT, SENT)
-        app = feishu.App("cli_app", "s3cret", post=post)
-        app.send_text("oc_chat", "【来财】自动停止 · 第 7 场总结\n本场用时 5 分")
-        app.reply_text(MESSAGE_ID, "开始点击了。")
-        where, body, headers = asked[1]
-        self.assertEqual(where, "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id")
-        self.assertEqual(set(body), {"receive_id", "msg_type", "content"})
-        self.assertEqual((body["receive_id"], body["msg_type"]), ("oc_chat", "text"))
-        self.assertEqual(json.loads(body["content"]), {"text": "【来财】自动停止 · 第 7 场总结\n本场用时 5 分"})
-        self.assertEqual(headers, {"Authorization": "Bearer t-1"})
-        self.assertEqual(len(asked), 3)  # 和回话用的是同一个 token
-
-    def test_what_stops_a_message(self) -> None:
-        """飞书不收时说的是英文：常见的几种写成该去改哪里，原话也在。"""
-        for code, msg, said in (
-            (230002, "The bot can not be outside the group.", "机器人不在那个群里了"),
-            (232009, "Your request specifies a chat which has already been dissolved.", "已经解散"),
-            (230006, "Bot ability is not activated.", "「机器人」能力"),
-            (230013, "Bot has NO availability to this user.", "可用范围"),
-            (230018, "These operations are NOT allowed at current group settings.", "不让机器人发言"),
-            (230035, "Send Message Permission deny.", "发不了言"),
-            (230053, "The user has stopped the bot from sending messages.", "不再接收"),
-            (230020, "This operation triggers the frequency limit.", "太频繁"),
-            (230027, "Lack of necessary permissions.", "权限"),
-            (230034, "The receive_id is invalid.", "会话的 ID"),
-            (99991672, "Access denied. One of the following scopes is required: [im:message:send_as_bot].",
-             "以应用的身份发消息"),
-            (230001, "Your request contains an invalid request parameter.", "没有收下这条消息"),
-        ):
-            with self.subTest(code=code), self.assertRaises(FeishuError) as caught:
-                refusal = http_error(400, packed({"code": code, "msg": msg}))
-                feishu.App("cli_app", "s3cret", post=answers(TOKEN, refusal)[1]).send_text("oc_chat", "x")
-            self.assertIn(said, caught.exception.detail)
-            self.assertIn(msg, caught.exception.detail)
-            self.assertIn(str(code), caught.exception.detail)
-
-    def test_a_token_that_feishu_will_not_give(self) -> None:
-        """2026-12-24 实际遇到的回答：凭据是对的（长连接连得上），换 token 时被飞书按平台的规定拦下。说成「凭据不对」
-        会让人白改一遍凭据。"""
-        barred = packed({"code": 21001, "msg": "Access denied due to platform policy. If you have questions, "
-                                               "contact customer support for help."})
-        for call in (lambda app: app.send_text("oc_chat", "x"), lambda app: app.reply_text(MESSAGE_ID, "x"),
-                     lambda app: app.user_name("ou_boss")):
-            asked, post = answers(barred)
-            with self.assertRaises(FeishuError) as caught:
-                call(feishu.App("cli_app", "s3cret", post=post))
-            self.assertIn("飞书拒绝给这个应用发调接口用的 token", caught.exception.detail)
-            self.assertNotIn("飞书不认这组", caught.exception.detail)
-            self.assertIn("Access denied due to platform policy", caught.exception.detail)
-            self.assertIn("21001", caught.exception.detail)
-            self.assertEqual(len(asked), 1)  # 没有 token：消息那一步没去问
 
     def test_the_message_id_cannot_lead_elsewhere(self) -> None:
         asked, post = answers(TOKEN, SENT)
@@ -521,22 +460,17 @@ class AppCase(unittest.TestCase):
         self.assertIn("im:message:send_as_bot", caught.exception.detail)
         self.assertLess(len(caught.exception.detail), 400)  # 飞书那句很长的原话只抄开头
         with self.assertRaises(FeishuError) as caught:
-            feishu.App("cli_app", "s3cret", post=answers(TOKEN, packed({"code": 230001, "msg": "invalid request parameter"}))[1]
+            feishu.App("cli_app", "s3cret", post=answers(TOKEN, packed({"code": 230002, "msg": "Bot/User can NOT be out of the chat."}))[1]
                        ).reply_text(MESSAGE_ID, "x")
         self.assertIn("没有收下这句回话", caught.exception.detail)
-        self.assertIn("230001", caught.exception.detail)
-        with self.assertRaises(FeishuError) as caught:  # 认得的那几种和主动发消息时说的一样
-            feishu.App("cli_app", "s3cret", post=answers(TOKEN, packed({"code": 230002, "msg": "The bot can not be outside the group."}))[1]
-                       ).reply_text(MESSAGE_ID, "x")
-        self.assertIn("机器人不在那个群里了", caught.exception.detail)
+        self.assertIn("230002", caught.exception.detail)
         # 2026-12-19 用编的凭据实际问到的回答
         with self.assertRaises(FeishuError) as caught:
             feishu.App("cli_x", "y", post=answers(packed({"code": 10014, "msg": "app id not exists"}))[1]).reply_text(MESSAGE_ID, "x")
         self.assertIn("飞书不认这组 App ID 和 App Secret", caught.exception.detail)
         self.assertIn("app id not exists", caught.exception.detail)
-        for reply, said in ((urllib.error.URLError("timed out"), "连不上飞书（timed out）"),
-                            (http_error(502, b"<html>"), "HTTP 502"), (b"{}", "看不懂"), (b"<html>", "看不懂"),
-                            (b"[]", "看不懂")):
+        for reply, said in ((urllib.error.URLError("timed out"), "连不上飞书"), (http_error(502, b"<html>"), "HTTP 502"),
+                            (b"{}", "看不懂")):
             with self.subTest(said=said), self.assertRaises(FeishuError) as caught:
                 feishu.App("cli_app", "s3cret", post=answers(reply)[1]).reply_text(MESSAGE_ID, "x")
             self.assertIn(said, caught.exception.detail)
@@ -759,22 +693,6 @@ class ParseCase(unittest.TestCase):
             "大怪倍率 多少": Command("bad_amount"),
             "自动倍率 开": Command("stake_auto", True), "自动倍率关": Command("stake_auto", False),
             "自动倍率": Command("unknown", "自动倍率"),
-            "通知": Command("notify"), "通知设置": Command("notify"),
-            "通知 开": Command("notify_on", True), "通知开": Command("notify_on", True), "打开通知": Command("notify_on", True),
-            "通知 关": Command("notify_on", False), "通知 OFF": Command("notify_on", False),
-            "关闭通知": Command("notify_on", False),
-            "测试通知": Command("notify_test"), "通知 测试": Command("notify_test"), "通知测试": Command("notify_test"),
-            "通知 一下": Command("unknown", "通知 一下"),
-            "盈亏提醒 300": Command("notify_boss_net", 300), "盈亏提醒300": Command("notify_boss_net", 300),
-            "大怪盈亏提醒 1千": Command("notify_boss_net", 1_000), "盈亏提醒 0": Command("notify_boss_net", 0),
-            "盈亏提醒 关": Command("notify_boss_net", 0), "盈亏提醒 关闭": Command("notify_boss_net", 0),
-            "盈亏提醒 200万": Command("notify_boss_net", 2_000_000),  # 太大的由做的时候说
-            "盈亏提醒": Command("bad_threshold"), "盈亏提醒 开": Command("bad_threshold"),
-            "盈亏提醒 1.5": Command("bad_threshold"),
-            "停止通知 开": Command("notify_kind", ("on_stop", True)), "停止通知关": Command("notify_kind", ("on_stop", False)),
-            "自动停止通知 关": Command("notify_kind", ("on_stop", False)),
-            "出错通知 开": Command("notify_kind", ("on_error", True)), "错误通知 关": Command("notify_kind", ("on_error", False)),
-            "停止通知": Command("unknown", "停止通知"), "出错通知 也许": Command("unknown", "出错通知 也许"),
             "帮我看看": Command("unknown", "帮我看看"), "换 房间": Command("unknown", "换 房间"),
         }.items():
             with self.subTest(text=text):
@@ -784,16 +702,6 @@ class ParseCase(unittest.TestCase):
         self.assertEqual(parse("停止", ["停止", "急停"]), Command("stop"))
         self.assertEqual(parse("急停", ["停止", "急停"]), Command("estop"))
         self.assertEqual(parse("动作 停止", ["停止"]), Command("flow", "停止"))
-        self.assertEqual(parse("通知", ["通知", "测试通知"]), Command("notify"))
-        self.assertEqual(parse("测试通知", ["通知", "测试通知"]), Command("notify_test"))
-        # 「通知 …」「盈亏提醒 …」那几种排在动作的名字后面
-        self.assertEqual(parse("通知 开", ["通知 开"]), Command("flow", "通知 开"))
-
-    def test_no_sentence_about_notices_starts_or_stops_the_tapping(self) -> None:
-        """「停止通知 关」「开始通知」里有「停止」「开始」：这两个词要整句才算数。"""
-        for text in ("停止通知 关", "停止通知", "停止 通知", "开始通知", "开始 通知", "通知 开始", "通知 停止"):
-            with self.subTest(text=text):
-                self.assertNotIn(parse(text).kind, ("start", "stop", "estop", "connect", "disconnect"))
 
     def test_every_command_listed_is_understood_as_it_is_written(self) -> None:
         """指令表里写的每个例子，照抄着发过去都认得：表和认话的地方没有对不上的。"""
@@ -816,14 +724,6 @@ class ParseCase(unittest.TestCase):
             "龙头倍率 7": (False, "倍率只能是 100、1,000、10,000、50,000、100,000、200,000"),
             "自动倍率 关": (True, "关掉自动倍率"),
             "倍率 很大": (False, "没看懂倍率是多少：写成「倍率 5万」或「倍率 50000」这样"),
-            "通知": (True, "回一段通知的设置：开没开、发到哪个会话、哪几种会发"),
-            "通知 开": (True, "打开通知，之后发到说这句话的会话"), "通知 关": (True, "关掉通知：之后什么都不发"),
-            "测试通知": (True, "往通知的会话发一条测试消息"),
-            "盈亏提醒 300": (True, "大怪盈亏每多赚或多亏 300 提醒一次"), "盈亏提醒 关": (True, "关掉大怪盈亏提醒"),
-            "盈亏提醒 200万": (False, "每多少提醒一次要是 1 到 1,000,000 之间的整数（「盈亏提醒 关」关掉）"),
-            "盈亏提醒 很多": (False, "没看懂每多少提醒一次：写成「盈亏提醒 300」这样，「盈亏提醒 关」关掉"),
-            "停止通知 开": (True, "自动停止后发本场总结"), "停止通知 关": (True, "自动停止后不发总结"),
-            "出错通知 开": (True, "点击中出错、设备断开时发一条"), "出错通知 关": (True, "点击中出错、设备断开时不发"),
             "今天天气怎么样": (False, "没看懂这一句"),
         }.items():
             with self.subTest(text=text):
@@ -867,7 +767,7 @@ class RemoteConfigCase(unittest.TestCase):
                                  "users": [{"id": " ou_boss ", "name": "老板"}, {"name": "没有 id"}, "x", {"id": 5}]})
         self.assertEqual(read, ON)
         self.assertEqual(remote_from_json(ON.to_json()), ON)
-        # 开着却没有凭据、名单有重复：整份不要，机器人就是关着
+        # 开着却没有凭据、名单有重复：整份不要，遥控就是关着
         self.assertEqual(remote_from_json({"enabled": True}), RemoteConfig())
         self.assertEqual(remote_from_json({"enabled": "yes", "app_id": "a", "app_secret": "b"}),
                          RemoteConfig(app_id="a", app_secret="b"))
@@ -927,11 +827,9 @@ class Names:
         return self.known[sender_id]
 
 
-def said(text: str, *, sender: str = "ou_boss", kind: str = "text", msg_id: str = "", age: float = 0.0,
-         chat: str = "", group: bool = False) -> BotMessage:
-    """一条发给机器人的消息。chat：在哪个会话里发的（空着：消息里没带会话的 ID，通知的会话不会跟着它定）。"""
-    return BotMessage(msg_id=msg_id, sender_id=sender, kind=kind, text=text, group=group,
-                      created_ms=round((time.time() - age) * 1000), reply_to=MESSAGE_ID, chat_id=chat)
+def said(text: str, *, sender: str = "ou_boss", kind: str = "text", msg_id: str = "", age: float = 0.0) -> BotMessage:
+    return BotMessage(msg_id=msg_id, sender_id=sender, kind=kind, text=text, group=False,
+                      created_ms=round((time.time() - age) * 1000), reply_to=MESSAGE_ID)
 
 
 class Idle:
@@ -1206,234 +1104,6 @@ class RemoteCase(WhackCase):
         self.assertTrue(wait_until(lambda: self.remote.status()["unsent"] is None))
 
 
-P2P = "oc_boss_p2p"  # 老板和机器人的单聊
-GROUP = "oc_team_group"  # 机器人所在的一个群
-NOTE = "\n\n之后来财的通知也发到这个会话（发「通知」看都发什么，「通知 关」关掉）。"
-KINDS = ("自动停止后的本场总结：发（「停止通知 关」改）\n点击中出错、设备断开：发（「出错通知 关」改）\n"
-         "大怪盈亏提醒：关着（「盈亏提醒 300」打开）")
-
-
-class NotifyWordsCase(unittest.TestCase):
-    """通知的设置怎么说给人听。"""
-
-    def test_the_chat_in_words(self) -> None:
-        self.assertEqual(chat_text(NotifyConfig(chat_id=P2P, chat_by="老板")), "和「老板」的单聊")
-        self.assertEqual(chat_text(NotifyConfig(chat_id=GROUP, chat_group=True, chat_by="老板")), "「老板」定的一个群")
-        self.assertEqual(chat_text(NotifyConfig(chat_id=P2P)), "和机器人的单聊")
-        self.assertEqual(chat_text(NotifyConfig(chat_id=GROUP, chat_group=True)), "一个群")
-
-    def test_the_settings_in_words(self) -> None:
-        here = NotifyConfig(chat_id=P2P, chat_by="老板")
-        self.assertEqual(notify_text(here, P2P), "通知开着，发到这个会话。\n" + KINDS)
-        self.assertEqual(notify_text(here, GROUP).split("\n")[0],
-                         "通知开着，发到另一个会话（和「老板」的单聊）。要改到这里，在这里发「通知 开」。")
-        self.assertEqual(notify_text(NotifyConfig(), P2P).split("\n")[0], "通知开着，还没定发到哪个会话。发「通知 开」定在这里。")
-        off = NotifyConfig(enabled=False, chat_id=P2P, on_stop=False, on_error=False, boss_net_threshold=1500)
-        self.assertEqual(notify_text(off, P2P).split("\n"), [
-            "通知关着，什么都不发。发「通知 开」打开。",
-            "自动停止后的本场总结：不发（「停止通知 开」改）",
-            "点击中出错、设备断开：不发（「出错通知 开」改）",
-            "大怪盈亏提醒：每多赚或多亏 1,500 提醒一次（「盈亏提醒 关」关掉）",
-        ])
-
-
-class RemoteNotifyCase(WhackCase):
-    """通知和指令是同一个机器人、同一个对话：通知发到哪个会话、哪几种要发，都是在飞书里对它说的。"""
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.remote, self.notify = self.engine.remote, self.engine.notify
-        self.remote.open_link = self.links = Links()
-        self.remote.reply = self.replies = Replies()
-        self.remote.send = self.told = Replies()  # 机器人主动发的：(发到哪个会话, 文字)
-        self.remote.name_of = self.names = Names({"ou_wang": "小王"})
-        self.remote.set_config(RemoteConfig(enabled=True, app_id="cli_app", app_secret="s3cret",
-                                            users=(BOSS, RemoteUser("ou_li"))))
-
-    def tell(self, text: str, **more) -> str:
-        return self.remote.handle(said(text, **{"chat": P2P, **more}))
-
-    def test_the_first_chat_an_allowed_person_writes_from_gets_the_notices(self) -> None:
-        self.assertEqual(self.notify.config, NotifyConfig())
-        # 名单外的人、隔了太久才到的、不是文字的：不算数，会话也不跟着定
-        self.assertIn("还没有允许你", self.tell("状态", sender="ou_wang", chat="oc_wang"))
-        self.assertIn("隔得太久", self.tell("状态", age=600))
-        self.assertIn("只认文字指令", self.tell("", kind="image"))
-        self.assertEqual(self.notify.config, NotifyConfig())
-        with logs_on(), self.assertLogs("whack", level="INFO") as logs:
-            self.assertEqual(self.tell("状态"), "没有连接设备" + NOTE)
-        self.assertIn("飞书机器人：通知的会话定在 老板 发指令的这个单聊", "\n".join(logs.output))
-        self.assertEqual(self.notify.config, NotifyConfig(chat_id=P2P, chat_by="老板"))
-        self.assertEqual(self.remote.status()["recent"][0]["reply"], "没有连接设备")  # 页面上只留第一行
-        # 定了以后不再提，别的会话来的指令也不动它
-        self.assertEqual(self.tell("状态"), "没有连接设备")
-        self.assertEqual(self.tell("状态", chat=GROUP, group=True), "没有连接设备")
-        self.assertEqual(self.notify.config.chat_id, P2P)
-        # 重启以后还在
-        saved = json.loads((self.temp / "whack" / "notify.json").read_text(encoding="utf-8"))
-        self.assertEqual((saved["chat_id"], saved["chat_group"], saved["chat_by"]), (P2P, False, "老板"))
-
-    def test_the_first_sentence_may_itself_be_about_the_notices(self) -> None:
-        """第一句就是「通知」「通知 关」：回答自己说了发到哪里，不再多一句。"""
-        self.assertEqual(self.tell("通知"), "通知开着，发到这个会话。\n" + KINDS)
-        self.assertEqual(self.notify.config.chat_id, P2P)
-        self.notify.forget_chat()
-        self.assertEqual(self.tell("通知 关"), "通知关掉了，之后什么都不发。要再开，发「通知 开」。")
-        self.assertEqual((self.notify.config.enabled, self.notify.config.chat_id), (False, P2P))
-        # 关着的时候，别的会话来的指令不会把它定过去，也不提
-        self.notify.forget_chat()
-        self.assertEqual(self.tell("状态", chat=GROUP, group=True), "没有连接设备")
-        self.assertEqual(self.notify.config, NotifyConfig(enabled=False))
-
-    def test_a_message_without_a_chat_changes_nothing(self) -> None:
-        self.assertEqual(self.tell("状态", chat=""), "没有连接设备")
-        self.assertEqual(self.tell("通知 开", chat=""), "没做成：这条消息里没有会话的 ID，定不了通知发到哪里。")
-        self.assertEqual(self.notify.config, NotifyConfig())
-        self.assertEqual(self.tell("通知", chat="").split("\n")[0], "通知开着，还没定发到哪个会话。发「通知 开」定在这里。")
-
-    def test_someone_whose_name_is_not_known_is_told_by_the_id(self) -> None:
-        self.tell("帮助", sender="ou_li")
-        self.assertEqual(self.notify.config, NotifyConfig(chat_id=P2P, chat_by="ou_li"))
-        self.assertEqual(self.tell("通知", chat=GROUP).split("\n")[0],
-                         "通知开着，发到另一个会话（和「ou_li」的单聊）。要改到这里，在这里发「通知 开」。")
-
-    def test_switching_on_brings_them_here(self) -> None:
-        self.tell("帮助")
-        self.assertEqual(self.tell("通知 开", chat=GROUP, group=True), "通知打开了，之后发到这个会话。\n" + KINDS)
-        self.assertEqual(self.notify.config, NotifyConfig(chat_id=GROUP, chat_group=True, chat_by="老板"))
-        self.assertEqual(self.tell("通知").split("\n")[0],
-                         "通知开着，发到另一个会话（「老板」定的一个群）。要改到这里，在这里发「通知 开」。")
-        self.assertEqual(self.tell("通知", chat=GROUP, group=True).split("\n")[0], "通知开着，发到这个会话。")
-        self.assertEqual(self.tell("通知 关"), "通知关掉了，之后什么都不发。要再开，发「通知 开」。")
-        self.assertEqual((self.notify.config.enabled, self.notify.config.chat_id), (False, GROUP))  # 关了不动会话
-        self.assertEqual(self.tell("通知").split("\n")[0], "通知关着，什么都不发。发「通知 开」打开。")
-        self.assertEqual(self.tell("打开通知").split("\n")[0], "通知打开了，之后发到这个会话。")
-        self.assertEqual(self.notify.config, NotifyConfig(chat_id=P2P, chat_by="老板"))
-
-    def test_what_is_told_and_how_often(self) -> None:
-        self.tell("帮助")
-        self.assertEqual(self.tell("盈亏提醒 300"), "改好了：大怪盈亏每多赚或多亏 300 提醒一次。")
-        self.assertEqual(self.tell("停止通知 关"), "改好了：自动停止后不发总结。")
-        self.assertEqual(self.tell("出错通知 关"), "改好了：点击中出错、设备断开时不发。")
-        self.assertEqual(self.notify.config, NotifyConfig(chat_id=P2P, chat_by="老板", on_stop=False, on_error=False,
-                                                          boss_net_threshold=300))
-        self.assertEqual(self.tell("通知").split("\n")[1:], [
-            "自动停止后的本场总结：不发（「停止通知 开」改）",
-            "点击中出错、设备断开：不发（「出错通知 开」改）",
-            "大怪盈亏提醒：每多赚或多亏 300 提醒一次（「盈亏提醒 关」关掉）",
-        ])
-        self.assertEqual(self.tell("停止通知 开"), "改好了：自动停止后发本场总结。")
-        self.assertEqual(self.tell("出错通知 开"), "改好了：点击中出错、设备断开时发一条。")
-        self.assertEqual(self.tell("盈亏提醒 关"), "大怪盈亏提醒关掉了。")
-        self.assertEqual(self.tell("大怪盈亏提醒 1千"), "改好了：大怪盈亏每多赚或多亏 1,000 提醒一次。")
-        self.assertEqual(self.notify.config, NotifyConfig(chat_id=P2P, chat_by="老板", boss_net_threshold=1_000))
-        # 看不懂的、太大的：不改
-        self.assertEqual(self.tell("盈亏提醒 很多"), "没看懂每多少提醒一次。写成「盈亏提醒 300」这样；「盈亏提醒 关」关掉。")
-        self.assertEqual(self.tell("盈亏提醒 200万"),
-                         "没做成：每多少提醒一次要是 1 到 1,000,000 之间的整数（「盈亏提醒 关」关掉）。")
-        self.assertEqual(self.notify.config.boss_net_threshold, 1_000)
-        # 通知关着时照样能改，只是提一句
-        self.tell("通知 关")
-        self.assertEqual(self.tell("盈亏提醒 500"),
-                         "改好了：大怪盈亏每多赚或多亏 500 提醒一次。（通知现在关着，发「通知 开」打开才会发）")
-        self.assertEqual(self.notify.config.boss_net_threshold, 500)
-        recent = self.remote.status()["recent"][0]
-        self.assertEqual((recent["name"], recent["text"]), ("老板", "盈亏提醒 500"))
-
-    def test_notices_go_out_through_this_robot_to_that_chat(self) -> None:
-        """引擎那头排一条通知：由收指令的这个机器人发到定下的会话，带着「【来财】」。机器人关了就不发。"""
-        self.assertFalse(self.notify.post("stop", "自动停止 · 第 1 场总结"))  # 还没定发到哪个会话
-        self.tell("帮助")
-        self.assertTrue(self.notify.post("stop", "自动停止 · 第 1 场总结"))
-        self.assertEqual(self.told.wait(1), [PREFIX + "自动停止 · 第 1 场总结"])
-        self.assertEqual(self.told.sent[0][0], P2P)
-        self.assertEqual(self.replies.sent, [])  # 不是回在哪条消息下面
-        self.assertTrue(wait_until(lambda: self.notify.last is not None))
-        body = self.client.get("/api/whack/remote").json()
-        self.assertEqual(body["notify"]["chat"], {"group": False, "by": "老板"})
-        self.assertEqual((body["notified"]["kind"], body["notified"]["ok"]), ("stop", True))
-        # 页面上把机器人关了：通知也不发了
-        response = self.client.put("/api/whack/remote", json={"enabled": False})
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertFalse(self.notify.post("stop", "自动停止 · 第 2 场总结"))
-        self.assertFails(self.client.post("/api/whack/remote/notify/test"), 422, "VALIDATION_ERROR")
-        time.sleep(0.2)
-        self.assertEqual(len(self.told.sent), 1)
-        self.assertEqual(self.notify.config.chat_id, P2P)  # 关了不忘会话：再打开接着发
-        self.client.put("/api/whack/remote", json={"enabled": True})
-        self.assertTrue(self.notify.post("error", "点击中出错，已经停下：设备断开了"))
-        self.assertEqual(self.told.wait(2)[1], PREFIX + "点击中出错，已经停下：设备断开了")
-
-    def test_a_test_notice(self) -> None:
-        self.tell("帮助")
-        self.assertEqual(self.tell("测试通知"), "测试通知发出去了，发到这个会话。")
-        [(chat_id, text)] = self.told.sent
-        self.assertEqual(chat_id, P2P)
-        self.assertTrue(text.startswith("【来财】测试消息"))
-        self.assertEqual(self.tell("通知 测试", chat=GROUP, group=True), "测试通知发出去了，发到和「老板」的单聊。")
-        self.assertEqual([chat_id for chat_id, _ in self.told.sent], [P2P, P2P])
-        self.told.fail = "机器人不在那个群里了"
-        self.assertEqual(self.tell("测试通知"), "测试通知没发出去：机器人不在那个群里了")
-        self.told.fail = None
-        self.tell("通知 关")
-        self.assertEqual(self.tell("测试通知"), "通知现在关着，先发「通知 开」。")
-        self.assertEqual(len(self.told.sent), 3)
-        # 页面上的按钮走的是同一条路
-        self.tell("通知 开")
-        response = self.client.post("/api/whack/remote/notify/test")
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(self.told.sent[-1][0], P2P)
-
-    def test_another_app_does_not_inherit_the_chat(self) -> None:
-        """会话是原来那个机器人的：换了一个应用，新的机器人发不进去。不再往那里发，等新的机器人收到第一条指令。"""
-        self.tell("帮助")
-        config = self.remote.config
-        self.remote.set_config(RemoteConfig(enabled=True, app_id="cli_app", app_secret="another", users=config.users))
-        self.assertEqual(self.notify.config.chat_id, P2P)  # 只换了 App Secret：还是那个机器人
-        with logs_on(), self.assertLogs("whack", level="INFO") as logs:
-            self.remote.set_config(RemoteConfig(enabled=True, app_id="cli_other", app_secret="another",
-                                                users=config.users))
-        self.assertIn("换了一个飞书应用", "\n".join(logs.output))
-        self.assertEqual(self.notify.config, NotifyConfig())
-        self.assertFalse(self.notify.post("stop", "停了"))
-        self.assertEqual(self.tell("状态", chat="oc_new"), "没有连接设备" + NOTE)
-        self.assertEqual(self.notify.config.chat_id, "oc_new")
-
-    def test_settings_that_cannot_be_written_are_said_and_change_nothing(self) -> None:
-        self.notify._files.save_notify = mock.Mock(side_effect=OSError("disk full"))  # type: ignore[method-assign]
-        self.assertEqual(self.tell("状态"), "没有连接设备")  # 会话没记下来：指令照做，下一条再记
-        self.assertEqual(self.tell("通知 开"), "没做成：通知的设置没存下，详情在后端日志里。")
-        self.assertEqual(self.tell("盈亏提醒 300"), "没做成：通知的设置没存下，详情在后端日志里。")
-        self.assertEqual(self.notify.config, NotifyConfig())
-
-    def test_saving_the_robot_does_not_keep_the_loop_waiting_for_the_disk(self) -> None:
-        """循环的线程每排一条通知都要问一句机器人开没开着：存机器人设置的人卡在磁盘上的时候，这一问照样马上回来。"""
-        self.tell("帮助")
-        files = self.remote._files
-        writing, go_on = threading.Event(), threading.Event()
-        write = files.save_remote
-
-        def slow(data: dict) -> None:
-            writing.set()
-            go_on.wait(3.0)
-            write(data)
-
-        files.save_remote = slow  # type: ignore[method-assign]
-        users = (BOSS, RemoteUser("ou_li"), RemoteUser("ou_wang", "小王"))
-        changed = RemoteConfig(enabled=True, app_id="cli_app", app_secret="s3cret", users=users)
-        saver = threading.Thread(target=self.remote.set_config, args=(changed,))
-        saver.start()
-        self.addCleanup(saver.join, 5.0)
-        self.addCleanup(go_on.set)
-        self.assertTrue(writing.wait(2.0))
-        started = time.monotonic()
-        self.assertTrue(self.notify.post("stop", "停了"))
-        self.assertLess(time.monotonic() - started, 0.5)
-        go_on.set()
-        saver.join(5.0)
-        self.assertEqual(self.remote.config, changed)
-
-
 class RemoteStakeCase(StakeCase):
     """倍率的几种指令：游戏里的那一档，和自动倍率用的那几档（参数）。"""
 
@@ -1499,7 +1169,6 @@ class RemoteApiCase(WhackCase):
                          ("off", None, None, [], None))
         self.assertEqual([(spec["group"], spec["usage"], spec["what"]) for spec in body["commands"]],
                          [(spec.group, spec.usage, spec.what) for spec in COMMANDS])
-        self.assertEqual([spec["group"] for spec in body["commands"]][-6:], ["通知"] * 6)
 
     def test_trying_a_sentence_does_nothing(self) -> None:
         self.put_flows([ROOM_SWITCH])

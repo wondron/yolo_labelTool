@@ -14,7 +14,7 @@ from app.services.whack.config import (
     MAX_SKIP_NAME,
     UNCERTAIN_REASONS,
 )
-from app.services.whack.notify import Kind
+from app.services.whack.notify import MAX_BOSS_NET_THRESHOLD, MAX_SECRET, MAX_WEBHOOK, Kind
 from app.services.whack.remote import MAX_APP, MAX_USER_ID, MAX_USER_NAME, MAX_USERS
 from app.services.whack.flows import (
     FLOW_LIMITS,
@@ -224,20 +224,33 @@ class WhackConfigResponse(BaseModel):
 # -- 通知 --------------------------------------------------------------------------------------
 
 
-class WhackNotifyChat(BaseModel):
-    group: bool = Field(description="是群；false：和机器人的单聊")
-    by: str = Field(description="是谁定在那里的（名字，没问到名字时是 open_id）")
-
-
 class WhackNotifyItem(BaseModel):
-    """通知的设置：在飞书里对机器人说出来的（「通知 开」「盈亏提醒 300」…），页面上只看不改。"""
-
-    enabled: bool = Field(description="通知开着；关了什么都不发")
-    chat: WhackNotifyChat | None = Field(
-        description="发到哪个会话；还没定（名单上还没有人给机器人发过指令）为 null")
+    feishu_webhook: str = Field(description="飞书群自定义机器人的 Webhook 地址；空的：不发")
+    feishu_secret: str = Field(description="机器人的安全设置开了「签名校验」时的密钥；没开就空着")
     on_stop: bool = Field(description="自动停止点击时发一条")
     on_error: bool = Field(description="点击中出错、设备断开时发一条")
     boss_net_threshold: int = Field(description="本次大怪盈亏每多赚或多亏这么多就提醒一次，0 关闭")
+
+
+class WhackNotifyPatch(BaseModel):
+    """只包含要改动的内容。地址给空的就是不发。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    feishu_webhook: Annotated[str, Field(max_length=MAX_WEBHOOK)] | None = None
+    feishu_secret: Annotated[str, Field(max_length=MAX_SECRET)] | None = None
+    on_stop: bool | None = None
+    on_error: bool | None = None
+    boss_net_threshold: Annotated[int, Field(strict=True, ge=0, le=MAX_BOSS_NET_THRESHOLD)] | None = None
+
+
+class WhackNotifyTestRequest(BaseModel):
+    """发一条测试消息用的地址和密钥；不给的用存着的。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    feishu_webhook: Annotated[str, Field(max_length=MAX_WEBHOOK)] | None = None
+    feishu_secret: Annotated[str, Field(max_length=MAX_SECRET)] | None = None
 
 
 class WhackNotifySentItem(BaseModel):
@@ -247,7 +260,13 @@ class WhackNotifySentItem(BaseModel):
     error: str | None = Field(None, description="没发出去的原因")
 
 
-# -- 飞书机器人：发指令和通知 ----------------------------------------------------------------
+class WhackNotifyResponse(BaseModel):
+    ok: bool = True
+    notify: WhackNotifyItem
+    last: WhackNotifySentItem | None = Field(None, description="后端启动以来最近一次发送的结果；还没发过为 null")
+
+
+# -- 遥控 --------------------------------------------------------------------------------------
 
 
 class WhackRemoteUser(BaseModel):
@@ -260,7 +279,7 @@ class WhackRemoteUser(BaseModel):
 
 
 class WhackRemoteItem(BaseModel):
-    enabled: bool = Field(description="开着：后端连着飞书收指令，有事也发通知；关着两样都不做")
+    enabled: bool = Field(description="开着：后端连着飞书收指令")
     app_id: str = Field(description="飞书应用的 App ID（cli_ 开头）")
     app_secret: str = Field(description="飞书应用的 App Secret")
     users: list[WhackRemoteUser] = Field(description="允许发指令的人；别人发来的一概不做")
@@ -303,7 +322,7 @@ class WhackRemoteUnsent(BaseModel):
 
 
 class WhackRemoteCommand(BaseModel):
-    group: str = Field(description="归在哪一类：查看、点击、设备、动作、倍率、通知")
+    group: str = Field(description="归在哪一类：查看、点击、设备、动作、倍率")
     usage: str = Field(description="怎么写（一个例子）")
     what: str = Field(description="做什么")
 
@@ -318,9 +337,6 @@ class WhackRemoteResponse(BaseModel):
     unsent: WhackRemoteUnsent | None = Field(
         None, description="最近一句回话没发出去时是它（指令照做了，只是飞书里看不到回答）；之后回成了一句就又是 null")
     commands: list[WhackRemoteCommand] = Field(description="能发哪些指令，按类排好了：页面上的指令表照它画")
-    notify: WhackNotifyItem = Field(description="通知的设置：机器人有事时往哪个会话发、哪几种会发")
-    notified: WhackNotifySentItem | None = Field(
-        None, description="后端启动以来最近一次发通知的结果；还没发过为 null")
 
 
 class WhackRemoteTryRequest(BaseModel):

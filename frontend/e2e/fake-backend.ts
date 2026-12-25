@@ -5,15 +5,16 @@ import type {
   LabelCheckDifferenceWire, LabelCheckFrameWire, LabelCheckJobWire,
   SaveAnnotationRequestWire, StartAutoLabelRequestWire, StartExportRequestWire, StartLabelCheckRequestWire,
   StartTrainRequestWire, TrainExportJobWire, VideoItemWire, WhackBalanceResponseWire, WhackConfigPatchWire,
-  WhackEventWire, WhackGainRowWire, WhackKeyframesDeleteRequestWire, WhackNotifySentWire, WhackNotifyWire,
+  WhackEventWire, WhackGainRowWire, WhackKeyframesDeleteRequestWire, WhackNotifyPatchWire, WhackNotifySentWire,
+  WhackNotifyTestRequestWire, WhackNotifyWire,
   WhackFlowWire, WhackRemoteCommandWire, WhackRemoteHeardWire, WhackRemoteLinkWire, WhackRemotePatchWire,
-  WhackRemotePendingWire, WhackRemoteResponseWire, WhackRemoteTryRequestWire, WhackRemoteUnsentWire, WhackRemoteWire,
+  WhackRemotePendingWire, WhackRemoteTryRequestWire, WhackRemoteUnsentWire, WhackRemoteWire,
 } from '../src/shared/api'
 import { WHACK_CONFIG } from './whack-config'
 import { whackData } from './whack-data'
 import { WHACK_EVENTS, WHACK_GAINS, WHACK_SESSIONS, WHACK_STATS } from './whack-stats'
 
-/** 飞书机器人的指令表：真后端那张表里的几条。 */
+/** 飞书遥控的指令表：真后端那张表里的几条。 */
 const WHACK_REMOTE_COMMANDS: WhackRemoteCommandWire[] = [
   { group: '查看', usage: '状态', what: '现在在做什么、余额、倍率' },
   { group: '查看', usage: '帮助', what: '列出能发的指令' },
@@ -21,8 +22,6 @@ const WHACK_REMOTE_COMMANDS: WhackRemoteCommandWire[] = [
   { group: '点击', usage: '停止', what: '停止点击' },
   { group: '动作', usage: '动作 换房间', what: '执行叫这个名字的动作' },
   { group: '倍率', usage: '倍率 5万', what: '把游戏里的倍率调到这一档' },
-  { group: '通知', usage: '通知 开', what: '打开通知，之后发到说这句话的会话；「通知 关」关掉' },
-  { group: '通知', usage: '盈亏提醒 300', what: '大怪盈亏每多赚或多亏 300 提醒一次；「盈亏提醒 关」关掉' },
 ]
 
 /** An 800×400 grey picture; size matters because boxes are fractions of it. */
@@ -152,32 +151,31 @@ export class FakeBackend {
   readonly whackConfigPuts: WhackConfigPatchWire[] = []
   /** 给了时，保存参数的请求等它放行才回（看请求还在路上时页面怎么样）。 */
   whackConfigHold: Promise<void> | null = null
-  /**
-   * 通知的设置：真后端里是在飞书里对机器人说出来的（页面只读），这里由测试直接改；chat 是发到哪个会话，还没定为 null。
-   * 整个为 null：通知另外配置的旧后端，机器人的状态里没有这一块。
-   */
-  whackNotify: WhackNotifyWire | null = { enabled: true, chat: null, on_stop: true, on_error: true, boss_net_threshold: 0 }
-  /** 最近一次发通知的结果。 */
-  whackNotified: WhackNotifySentWire | null = null
-  /** 点了几次「发一条测试通知」。 */
-  whackNotifyTests = 0
-  /** 给了时，测试通知发不出去，这是飞书不收的原因。 */
+  /** 通知的设置：现在保存的，和最近一次发送的结果。 */
+  whackNotify: WhackNotifyWire = {
+    feishu_webhook: '', feishu_secret: '', on_stop: true, on_error: true, boss_net_threshold: 0,
+  }
+  whackNotifyLast: WhackNotifySentWire | null = null
+  /** 保存通知设置、发测试消息时发来的，按先后。 */
+  readonly whackNotifyPuts: WhackNotifyPatchWire[] = []
+  readonly whackNotifyTests: WhackNotifyTestRequestWire[] = []
+  /** 给了时，测试消息发不出去，这是飞书不收的原因。 */
   whackNotifyRefusal: string | null = null
-  /** 飞书机器人：现在保存的设置、和飞书的连接、等着被允许的人、最近的指令（最新的在前）。 */
+  /** 飞书遥控：现在保存的设置、和飞书的连接、等着被允许的人、最近的指令（最新的在前）。 */
   whackRemote: WhackRemoteWire = { enabled: false, app_id: '', app_secret: '', users: [] }
   whackRemoteLink: WhackRemoteLinkWire = { state: 'off', error: null, since: '2026-12-18T22:00:00' }
   whackRemotePending: WhackRemotePendingWire | null = null
   whackRemoteRecent: WhackRemoteHeardWire[] = []
   /** 给了时，最近一句回话没发出去，这是原因。 */
   whackRemoteUnsent: WhackRemoteUnsentWire | null = null
-  /** 保存机器人设置时发来的，按先后。 */
+  /** 保存遥控设置时发来的，按先后。 */
   readonly whackRemotePuts: WhackRemotePatchWire[] = []
-  /** 给了时，打开机器人后飞书不让连，这是原因；点了「重新连接」就连上。 */
+  /** 给了时，打开遥控后飞书不让连，这是原因；点了「重新连接」就连上。 */
   whackRemoteRefusal: string | null = null
   /** 点了几次「重新连接」；「试一句」发来的话，按先后。 */
   whackRemoteReconnects = 0
   readonly whackRemoteTries: string[] = []
-  /** 存着的动作：给机器人发名字就执行的那些。 */
+  /** 存着的动作：遥控发名字就执行的那些。 */
   whackFlows: WhackFlowWire[] = []
   /** 统计页「每一只」每次读记录时的条件，按先后。 */
   readonly whackEventQueries: URLSearchParams[] = []
@@ -417,15 +415,6 @@ export class FakeBackend {
     }
   }
 
-  /** 机器人的状态：它的设置和现在的情况；通知的设置和最近一次发通知的结果也在里面（旧后端没有这两样）。 */
-  private whackRemoteAnswer(): Omit<WhackRemoteResponseWire, 'ok'> {
-    return {
-      remote: this.whackRemote, link: this.whackRemoteLink, pending: this.whackRemotePending,
-      recent: this.whackRemoteRecent, unsent: this.whackRemoteUnsent, commands: WHACK_REMOTE_COMMANDS,
-      ...(this.whackNotify ? { notify: this.whackNotify, notified: this.whackNotified } : {}),
-    }
-  }
-
   async install(page: Page): Promise<void> {
     // Not '**/api/**': that also catches the source files under src/shared/api
     await page.route(url => url.pathname.startsWith('/api/'), route => this.answer(route))
@@ -583,29 +572,25 @@ export class FakeBackend {
         this.whackConfig.config = structuredClone(this.whackConfig.defaults)
       }
       await ok(this.whackConfig)
-    } else if (path === '/whack/remote/notify/test' && method === 'POST') {
-      // 和真后端一样：机器人没开着、通知关着、还没定会话时不发；发了的，发没发出去都记成最近一次
-      this.whackNotifyTests++
-      const notify = this.whackNotify
-      const refusal = this.whackNotifyRefusal
-      if (!notify) await fail(404, 'NOT_FOUND', path)
-      else if (!this.whackRemote.enabled || !this.whackRemote.app_id || !this.whackRemote.app_secret) {
-        await fail(422, 'VALIDATION_ERROR', '飞书机器人没开着：先填好凭据、打开它')
-      } else if (!notify.enabled) await fail(422, 'VALIDATION_ERROR', '通知关着：在飞书里给机器人发一句「通知 开」')
-      else if (!notify.chat) await fail(422, 'VALIDATION_ERROR', '还没定通知发到哪个会话：在飞书里给机器人发一句「通知 开」')
-      else {
-        this.whackNotified = { at: '2026-12-18T21:30:05', kind: 'test', ok: refusal === null, error: refusal }
-        if (refusal !== null) await fail(502, 'WHACK_NOTIFY_FAILED', refusal)
-        else await ok(this.whackRemoteAnswer())
+    } else if (path === '/whack/notify') {
+      if (method === 'PUT') {
+        const body = request.postDataJSON() as WhackNotifyPatchWire
+        this.whackNotifyPuts.push(body)
+        Object.assign(this.whackNotify, body)
       }
+      await ok({ notify: this.whackNotify, last: this.whackNotifyLast })
+    } else if (path === '/whack/notify/test' && method === 'POST') {
+      // 和真后端一样：用发来的地址和密钥，不改保存的；发没发出去都记成最近一次
+      this.whackNotifyTests.push(request.postDataJSON() as WhackNotifyTestRequestWire)
+      const refusal = this.whackNotifyRefusal
+      this.whackNotifyLast = { at: '2026-12-18T21:30:05', kind: 'test', ok: refusal === null, error: refusal }
+      if (refusal !== null) await fail(502, 'WHACK_NOTIFY_FAILED', refusal)
+      else await ok({ notify: this.whackNotify, last: this.whackNotifyLast })
     } else if (path === '/whack/remote') {
       if (method === 'PUT') {
         const body = request.postDataJSON() as WhackRemotePatchWire
         this.whackRemotePuts.push(body)
-        const app = this.whackRemote.app_id
         Object.assign(this.whackRemote, body)
-        // 和真后端一样：换了一个应用，原来定的通知会话不再用
-        if (this.whackNotify && this.whackRemote.app_id !== app) this.whackNotify.chat = null
         // 和真后端一样：开着就去连（这里算马上有了结果），关了就断；被允许了的人不再等着
         const refusal = this.whackRemote.enabled ? this.whackRemoteRefusal : null
         this.whackRemoteLink = {
@@ -615,13 +600,19 @@ export class FakeBackend {
         const pending = this.whackRemotePending
         if (pending && this.whackRemote.users.some(user => user.id === pending.id)) this.whackRemotePending = null
       }
-      await ok(this.whackRemoteAnswer())
+      await ok({
+        remote: this.whackRemote, link: this.whackRemoteLink, pending: this.whackRemotePending,
+        recent: this.whackRemoteRecent, unsent: this.whackRemoteUnsent, commands: WHACK_REMOTE_COMMANDS,
+      })
     } else if (path === '/whack/remote/reconnect' && method === 'POST') {
       // 人在飞书那边改好了：这一次连上
       this.whackRemoteReconnects++
       this.whackRemoteRefusal = null
       if (this.whackRemote.enabled) this.whackRemoteLink = { state: 'connected', error: null, since: '2026-12-18T22:40:00' }
-      await ok(this.whackRemoteAnswer())
+      await ok({
+        remote: this.whackRemote, link: this.whackRemoteLink, pending: this.whackRemotePending,
+        recent: this.whackRemoteRecent, unsent: this.whackRemoteUnsent, commands: WHACK_REMOTE_COMMANDS,
+      })
     } else if (path === '/whack/remote/try' && method === 'POST') {
       // 只认不做：表里的一句、存着的动作的名字认得，别的不认得
       const { text } = request.postDataJSON() as WhackRemoteTryRequestWire

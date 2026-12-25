@@ -564,9 +564,9 @@ DEFAULT_HOLES = Holes(frame_width=1280, frame_height=592, radius=0.09, points=DE
 class ConfigFiles:
     """数据目录中的 config.json、holes.json 和 flows.json（动作和触发条件）；整体写入，然后重命名
     （绝不会写一半）。hud.json，如果有人放了一个在那里，说明在另一种形状的屏幕上游戏的控件在哪里
-    （见 app.services.whack.hud）；它只被读取。notify.json 是通知的设置（发到飞书的哪个会话、哪几种要发，见
-    app.services.whack.notify）：和 config.json 分开，恢复默认参数不动它。remote.json 是飞书机器人的设置
-    （凭据、允许的人，app.services.whack.remote），也一样分开存。replay_plans.json 是「来财复盘」里存的倍率方案
+    （见 app.services.whack.hud）；它只被读取。notify.json 是通知的设置（往哪里发消息，见
+    app.services.whack.notify）：和 config.json 分开，恢复默认参数不动它。remote.json 是飞书遥控的设置
+    （app.services.whack.remote），也一样分开存。replay_plans.json 是「来财复盘」里存的倍率方案
     （app.services.whack.stake_rules）：只用于重放，引擎不读它。"""
 
     def __init__(self, directory: Path) -> None:
@@ -620,17 +620,10 @@ class ConfigFiles:
         return self._read("notify.json")
 
     def save_notify(self, data: dict[str, Any]) -> None:
-        """第一版的 notify.json（往飞书群自定义机器人的 Webhook 发，里面填着地址和签名密钥）第一次被盖掉之前，
-        原样另存为 notify.v1.json：新的格式里没有那两项，要回到旧版本的程序时地址还找得到。"""
-        backup = self.directory / "notify.v1.json"
-        if not backup.exists():
-            old = self._read("notify.json")
-            if isinstance(old, dict) and old.get("feishu_webhook"):
-                shutil.copyfile(self.directory / "notify.json", backup)
         self._write("notify.json", data)
 
     def load_remote(self) -> Any:
-        """飞书机器人的设置，照文件里写的原样给出（没有这个文件为 None）；怎么解释见 app.services.whack.remote。"""
+        """飞书遥控的设置，照文件里写的原样给出（没有这个文件为 None）；怎么解释见 app.services.whack.remote。"""
         return self._read("remote.json")
 
     def save_remote(self, data: dict[str, Any]) -> None:

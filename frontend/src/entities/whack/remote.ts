@@ -4,12 +4,12 @@ import type {
   WhackRemoteWire,
 } from '../../shared/api'
 import { asOneOf, asText, untrusted } from '../../shared/lib'
-import { clockText, toWhackNotify, toWhackNotifySent, type WhackNotify, type WhackNotifySent } from './notify'
+import { clockText } from './notify'
 
 /**
- * 来财的飞书机器人（后端 app/services/whack/remote.py）：在飞书里给它发一句话（「开始」「停止」「换房间」
- * 「倍率 5万」…），后端照着做再回一句；来财的通知（./notify.ts）也由它发到和它对话的会话里。机器人是飞书
- * 「企业自建应用」的机器人。只有名单上的人发的才做。
+ * 用飞书给来财发指令（后端 app/services/whack/remote.py）：在飞书里给机器人发一句话（「开始」「停止」「换房间」
+ * 「倍率 5万」…），后端照着做再回一句。机器人是飞书「企业自建应用」的机器人，和发通知的群机器人不是一个。
+ * 只有名单上的人发的才做。
  */
 
 export interface WhackRemoteUser {
@@ -20,7 +20,7 @@ export interface WhackRemoteUser {
 }
 
 export interface WhackRemote {
-  /** 开着：后端连着飞书收指令，通知也发；关了两样都不做。 */
+  /** 开着：后端连着飞书收指令。 */
   enabled: boolean
   appId: string
   appSecret: string
@@ -80,10 +80,6 @@ export interface WhackRemoteState {
   unsent: WhackRemoteUnsent | null
   /** 能发哪些指令：后端加一种，这里就多一条。 */
   commands: WhackRemoteCommand[]
-  /** 通知的设置（在飞书里对机器人说的，这里只读）；后端还是通知另外配置的那一版、或者读不懂时为 null。 */
-  notify: WhackNotify | null
-  /** 后端启动以来最近一次发通知的结果；还没发过为 null。 */
-  notified: WhackNotifySent | null
 }
 
 /** 「试一句」的结果：这一句会被认成什么。 */
@@ -156,13 +152,11 @@ export function toWhackRemoteState(value: unknown): WhackRemoteState | null {
   return {
     remote: { enabled: remote.enabled, appId: remote.app_id, appSecret: remote.app_secret, users },
     link: { state, error: asText(link.error) ?? null, since: asText(link.since) ?? '' },
-    // 下面几样只是说明：读不懂就当没有，设置照样能用
+    // 下面四样只是说明：读不懂就当没有，设置照样能用
     pending: body.pending === undefined || body.pending === null ? null : toPending(body.pending),
     recent: listOf(body.recent, toHeard),
     unsent: body.unsent === undefined || body.unsent === null ? null : toUnsent(body.unsent),
     commands: listOf(body.commands, toCommand),
-    notify: toWhackNotify(body.notify),
-    notified: body.notified === undefined || body.notified === null ? null : toWhackNotifySent(body.notified),
   }
 }
 
@@ -195,7 +189,7 @@ export function remoteUserText(user: WhackRemoteUser): string {
 /** 和飞书的连接现在怎么样，一句话。 */
 export function linkText(link: WhackRemoteLink): string {
   switch (link.state) {
-    case 'off': return '没开：不连飞书，不收指令，也不发通知'
+    case 'off': return '没开：不连飞书，不收指令'
     case 'connecting': return '正在连飞书…'
     case 'connected': return `连着飞书，可以发指令了（${clockText(link.since)} 起）`
     case 'failed': return `没连上：${link.error ?? '没有说明原因'}`
@@ -219,7 +213,7 @@ export function groupCommands(commands: readonly WhackRemoteCommand[]): { group:
 }
 
 /**
- * 机器人设置到了哪一步（页面上的四步）：0 还没填应用的凭据；1 填了，还没打开；2 开着，还没连上飞书；3 连上了，
+ * 遥控走到了哪一步（页面上的四步）：0 还没填应用的凭据；1 填了，还没打开；2 开着，还没连上飞书；3 连上了，
  * 还没有允许任何人；4 都好了。
  */
 export function remoteStage(state: WhackRemoteState): 0 | 1 | 2 | 3 | 4 {

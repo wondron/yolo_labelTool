@@ -7,6 +7,7 @@ import {
 } from './data'
 import { toFlowsBody, toOperateBody, toWhackFlows, type WhackFlowBook, type WhackFlowStep } from './flows'
 import { toWhackGains, type WhackGainRow } from './gains'
+import { toNotifyPatch, toWhackNotifyState, type WhackNotify, type WhackNotifyState } from './notify'
 import {
   toRemotePatch, toWhackRemoteState, toWhackRemoteTry, type WhackRemote, type WhackRemoteState, type WhackRemoteTry,
 } from './remote'
@@ -78,24 +79,37 @@ export async function resetWhackConfig(): Promise<WhackConfigState> {
   return checked(toWhackConfigState(await requestJson('/api/whack/config', { method: 'DELETE', action })), action)
 }
 
-/** 飞书机器人的设置和现在的情况；通知的设置（只读）和最近一次发通知的结果也在里面。 */
+export async function getWhackNotify(signal?: AbortSignal): Promise<WhackNotifyState> {
+  const action = '读取通知设置'
+  return checked(toWhackNotifyState(await requestJson('/api/whack/notify', { signal, action })), action)
+}
+
+export async function putWhackNotify(patch: Partial<WhackNotify>): Promise<WhackNotifyState> {
+  const action = '保存通知设置'
+  return checked(toWhackNotifyState(await requestJson('/api/whack/notify', {
+    method: 'PUT', json: toNotifyPatch(patch), action,
+  })), action)
+}
+
+/** 现在就发一条测试消息，发完才返回；用给的地址和密钥，不改存着的设置。 */
+export async function testWhackNotify(webhook: string, secret: string): Promise<WhackNotifyState> {
+  const action = '发测试消息'
+  return checked(toWhackNotifyState(await requestJson('/api/whack/notify/test', {
+    method: 'POST', json: toNotifyPatch({ feishuWebhook: webhook, feishuSecret: secret }), action,
+  })), action)
+}
+
 export async function getWhackRemote(signal?: AbortSignal): Promise<WhackRemoteState> {
-  const action = '读取飞书机器人的设置'
+  const action = '读取飞书遥控的设置'
   return checked(toWhackRemoteState(await requestJson('/api/whack/remote', { signal, action })), action)
 }
 
 /** 只传要改的；users 整个替换。开关或凭据变了后端会换一条和飞书的连接，可能要等几秒。 */
 export async function putWhackRemote(patch: Partial<WhackRemote>): Promise<WhackRemoteState> {
-  const action = '保存飞书机器人的设置'
+  const action = '保存飞书遥控的设置'
   return checked(toWhackRemoteState(await requestJson('/api/whack/remote', {
     method: 'PUT', json: toRemotePatch(patch), action,
   })), action)
-}
-
-/** 现在就让机器人往通知的会话里发一条测试消息，发完才返回。机器人没开着、通知关着、还没定会话时后端不发。 */
-export async function testWhackNotify(): Promise<WhackRemoteState> {
-  const action = '发测试通知'
-  return checked(toWhackRemoteState(await requestJson('/api/whack/remote/notify/test', { method: 'POST', action })), action)
 }
 
 /** 重新连一次飞书：凭据不对之类的拒绝之后后端不会自己再试，在飞书那边改好了用它。 */

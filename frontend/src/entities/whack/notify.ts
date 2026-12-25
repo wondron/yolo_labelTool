@@ -1,31 +1,24 @@
-import type { WhackNotifyChatWire, WhackNotifyKindWire, WhackNotifySentWire, WhackNotifyWire } from '../../shared/api'
+import type {
+  WhackNotifyKindWire, WhackNotifyPatchWire, WhackNotifyResponseWire, WhackNotifySentWire, WhackNotifyWire,
+} from '../../shared/api'
 import { asCount, asOneOf, asText, untrusted } from '../../shared/lib'
 
 /**
- * 把来财的事发到手机上（后端 app/services/whack/notify.py）：大怪盈亏达标、自动停止、点击中出错或设备断开时，收指令的
- * 那个飞书机器人往和它对话的会话里发一条消息。发到哪个会话、哪几种要发，都是在飞书里对机器人说的（「通知 开」
- * 「盈亏提醒 300」…），页面上只看不改；它们随机器人的状态一起读（GET /api/whack/remote）。
+ * 把来财的事发到手机上（后端 app/services/whack/notify.py）：大怪盈亏达标、自动停止、点击中出错或设备断开时，往飞书群的
+ * 自定义机器人发一条消息。设置和可调参数分开存，恢复默认参数不动它。
  */
 
-/** 通知发到的那个会话：只知道它是单聊还是群、是谁定在那里的。 */
-export interface WhackNotifyChat {
-  /** 是群；false：和机器人的单聊。 */
-  group: boolean
-  /** 是谁定在那里的（名字，没问到名字时是一串 ID）；空的：不知道。 */
-  by: string
-}
-
 export interface WhackNotify {
-  /** 通知开着；关了什么都不发。 */
-  enabled: boolean
-  /** 发到哪个会话；还没定（名单上还没有人给机器人发过指令）为 null。 */
-  chat: WhackNotifyChat | null
+  /** 飞书群自定义机器人的 Webhook 地址；空的：不发。 */
+  feishuWebhook: string
+  /** 机器人的安全设置开了「签名校验」时的密钥；没开就空着。 */
+  feishuSecret: string
   /** 自动停止点击时发一条。 */
   onStop: boolean
   /** 点击中出错、设备断开时发一条。 */
   onError: boolean
-  /** 本次大怪盈亏每多赚或多亏这么多就提醒一次，0 关闭。 */
-  bossNetThreshold: number
+  /** 本次大怪盈亏每多赚或多亏一个阈值就提醒一次，0 关闭。旧后端没有这一项。 */
+  bossNetThreshold?: number
 }
 
 export type WhackNotifyKind = WhackNotifyKindWire
@@ -36,7 +29,7 @@ export const NOTIFY_KIND_LABELS: Readonly<Record<WhackNotifyKind, string>> = {
   boss_net: '大怪盈亏提醒', stop: '自动停止的消息', error: '出错的消息', test: '测试消息',
 }
 
-/** 一次发通知的结果。 */
+/** 一次发送的结果。 */
 export interface WhackNotifySent {
   /** 发的时刻（本地时间，ISO 8601）。 */
   at: string
@@ -46,10 +39,20 @@ export interface WhackNotifySent {
   error: string | null
 }
 
+export interface WhackNotifyState {
+  notify: WhackNotify
+  /** 后端启动以来最近一次发送的结果；还没发过为 null。 */
+  last: WhackNotifySent | null
+}
+
+/** 飞书自定义机器人的地址都以它开头；后端只往这样的地址发。 */
+export const FEISHU_WEBHOOK_PREFIX = 'https://open.feishu.cn/open-apis/bot/v2/hook/'
+
+const WEBHOOK = /^https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[0-9A-Za-z_-]{8,200}$/
+const MAX_SECRET = 200
 export const MAX_BOSS_NET_THRESHOLD = 1_000_000
 
-/** 一次发通知的结果；读不懂为 null。 */
-export function toWhackNotifySent(value: unknown): WhackNotifySent | null {
+function toSent(value: unknown): WhackNotifySent | null {
   const body = untrusted<WhackNotifySentWire>(value)
   const at = asText(body?.at)
   const kind = asOneOf(body?.kind, KINDS)
@@ -57,38 +60,53 @@ export function toWhackNotifySent(value: unknown): WhackNotifySent | null {
   return { at, kind, ok: body.ok, error: body.ok ? null : asText(body.error) ?? '没有说明原因' }
 }
 
-function toChat(value: unknown): WhackNotifyChat | null {
-  const body = untrusted<WhackNotifyChatWire>(value)
-  if (!body || typeof body.group !== 'boolean') return null
-  return { group: body.group, by: typeof body.by === 'string' ? body.by : '' }
-}
-
-/** 通知的设置；读不懂（或者后端还是通知另外配置的那一版，没有这一块）为 null。 */
-export function toWhackNotify(value: unknown): WhackNotify | null {
-  const body = untrusted<WhackNotifyWire>(value)
-  const threshold = asCount(body?.boss_net_threshold)
+export function toWhackNotifyState(value: unknown): WhackNotifyState | null {
+  const body = untrusted<WhackNotifyResponseWire>(value)
+  const notify = untrusted<WhackNotifyWire>(body?.notify)
+  const threshold = notify?.boss_net_threshold === undefined ? undefined : asCount(notify.boss_net_threshold)
   if (
-    !body || typeof body.enabled !== 'boolean' || typeof body.on_stop !== 'boolean' || typeof body.on_error !== 'boolean'
-    || threshold === null || threshold > MAX_BOSS_NET_THRESHOLD
+    !body || !notify || typeof notify.feishu_webhook !== 'string' || typeof notify.feishu_secret !== 'string'
+    || typeof notify.on_stop !== 'boolean' || typeof notify.on_error !== 'boolean'
+    || threshold === null || (threshold !== undefined && threshold > MAX_BOSS_NET_THRESHOLD)
   ) {
     return null
   }
-  // 会话写了却读不懂：整份不认，免得页面上说「还没定」而其实在往别处发
-  const chat = body.chat === undefined || body.chat === null ? null : toChat(body.chat)
-  if (body.chat !== undefined && body.chat !== null && chat === null) return null
-  return { enabled: body.enabled, chat, onStop: body.on_stop, onError: body.on_error, bossNetThreshold: threshold }
+  // 最近一次的结果只是说明：读不懂就当没有，设置照样能用
+  const last = body.last === undefined || body.last === null ? null : toSent(body.last)
+  return {
+    notify: {
+      feishuWebhook: notify.feishu_webhook, feishuSecret: notify.feishu_secret,
+      onStop: notify.on_stop, onError: notify.on_error, bossNetThreshold: threshold,
+    },
+    last,
+  }
 }
 
-/** 通知的会话，给人看的说法：「和「老板」的单聊」「「老板」定的一个群」。和机器人在飞书里回的说法一样。 */
-export function notifyChatText(chat: WhackNotifyChat): string {
-  const who = chat.by ? `「${chat.by}」` : ''
-  if (chat.group) return who ? `${who}定的一个群` : '一个群'
-  return who ? `和${who}的单聊` : '和机器人的单聊'
+export function toNotifyPatch(patch: Partial<WhackNotify>): WhackNotifyPatchWire {
+  const body: WhackNotifyPatchWire = {}
+  if (patch.feishuWebhook !== undefined) body.feishu_webhook = patch.feishuWebhook.trim()
+  if (patch.feishuSecret !== undefined) body.feishu_secret = patch.feishuSecret.trim()
+  if (patch.onStop !== undefined) body.on_stop = patch.onStop
+  if (patch.onError !== undefined) body.on_error = patch.onError
+  if (patch.bossNetThreshold !== undefined) body.boss_net_threshold = patch.bossNetThreshold
+  return body
 }
 
-/** 设置里要不要发哪一种都不发：两种都关着，盈亏提醒也没开。 */
-export function notifyWantsNothing(notify: WhackNotify): boolean {
-  return !notify.onStop && !notify.onError && notify.bossNetThreshold === 0
+/** 填的地址为什么不是飞书机器人的 Webhook；空着（不发）和填对了为 null。和后端查的一样。 */
+export function webhookProblem(text: string): string | null {
+  const webhook = text.trim()
+  if (webhook === '' || WEBHOOK.test(webhook)) return null
+  if (!webhook.startsWith(FEISHU_WEBHOOK_PREFIX)) {
+    return `地址要以 ${FEISHU_WEBHOOK_PREFIX} 开头：在群的机器人设置里复制整条 Webhook 地址`
+  }
+  return '地址不对：hook/ 后面是一串字母、数字和短横线，要整条复制，后面不带别的东西'
+}
+
+/** 填的签名密钥为什么不对；空着（没开签名校验）和填对了为 null。 */
+export function secretProblem(text: string): string | null {
+  const secret = text.trim()
+  if (secret.length > MAX_SECRET || /\s/.test(secret)) return '签名密钥是一串字母和数字，中间没有空格'
+  return null
 }
 
 /** 后端给的时刻（ISO 8601）写成「12-18 21:30」；读不懂的原样给出。 */

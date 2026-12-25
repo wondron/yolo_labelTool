@@ -161,7 +161,7 @@ export function CommandsCard({ commands, onActions }: {
 /** 「最近的指令」：机器人收到了什么、回了什么，最新的在上面。 */
 export function RecentCard({ recent, listening }: {
   recent: readonly WhackRemoteHeard[]
-  /** 机器人开着：这一块在自动刷新。 */
+  /** 遥控开着：这一块在自动刷新。 */
   listening: boolean
 }) {
   return (
@@ -177,7 +177,7 @@ export function RecentCard({ recent, listening }: {
       <div className="fs-card-body">
         {recent.length === 0 ? (
           <p className="fs-none">
-            {listening ? '还没有收到过指令。在飞书里给机器人发一句「状态」试试。' : '还没有收到过指令。机器人打开并连上以后，收到的会列在这里。'}
+            {listening ? '还没有收到过指令。在飞书里给机器人发一句「状态」试试。' : '还没有收到过指令。遥控打开并连上以后，收到的会列在这里。'}
           </p>
         ) : (
           <ol className="fs-recent">
